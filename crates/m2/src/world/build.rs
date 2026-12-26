@@ -294,14 +294,14 @@ pub fn place_around(ents: &mut std::collections::BTreeMap<super::Id, super::Ent>
 #[allow(clippy::type_complexity)]
 pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, mesh: Option<&mut LandMesh>, e: &super::Ent) -> (Vec<(usize, i16)>, Option<[i64; 4]>, Option<[f32; 4]>, Option<(Vec<usize>, Vec<usize>)>) {
     let Some(area) = e.def.build_area else { return (Vec::new(), None, None, None) };
-    flatten_site(terrain, hm, mesh, e.pos, e.fwd, area, e.def.build_axis)
+    flatten_site(terrain, hm, mesh, e.pos, e.fwd, area, e.def.build_axis, false)
 }
 
 /// [`flatten_under_box`] for an owner at `pos` facing `fwd` with the
 /// `build_area` obb2 `area` (center x, y, half extent x, y) and `axis`:
 /// a building, or a map's "buildground" dummy ([`ground_dummies`]).
 #[allow(clippy::type_complexity)]
-pub fn flatten_site(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, mesh: Option<&mut LandMesh>, pos: V2, fwd: V2, area: [f32; 4], axis: [f32; 2]) -> (Vec<(usize, i16)>, Option<[i64; 4]>, Option<[f32; 4]>, Option<(Vec<usize>, Vec<usize>)>) {
+pub fn flatten_site(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, mesh: Option<&mut LandMesh>, pos: V2, fwd: V2, area: [f32; 4], axis: [f32; 2], load: bool) -> (Vec<(usize, i16)>, Option<[i64; 4]>, Option<[f32; 4]>, Option<(Vec<usize>, Vec<usize>)>) {
     let [cx, cy, ex, ey] = area;
     let l = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
     let f = if l > 1e-6 { V2::new(fwd.x / l, fwd.y / l) } else { V2::new(1.0, 0.0) };
@@ -334,8 +334,8 @@ pub fn flatten_site(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::H
     // 0x54e8b0 calls UpdateHeightmap twice with the box (0x54eee8 and,
     // after the re-placing, 0x54efac) [O; R flat-36804: two calls per
     // flatten], so the box's last column and row take two more LOD passes.
-    let (mut changed, r) = update_heightmap(terrain, hm, &mesh.drawn, area);
-    let (again, _) = update_heightmap(terrain, hm, &mesh.drawn, area);
+    let (mut changed, r) = update_heightmap(terrain, hm, &mesh.drawn, area, load);
+    let (again, _) = update_heightmap(terrain, hm, &mesh.drawn, area, load);
     let mut seen: std::collections::BTreeMap<usize, i16> = changed.iter().copied().collect();
     seen.extend(again);
     changed = seen.into_iter().collect();
@@ -347,13 +347,15 @@ pub fn flatten_site(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::H
 /// the type only when the source's type bits are not 0, but the fill left
 /// 0 there, so the result is the source's type either way; on the first
 /// row it is sample (0, 0)'s, as at load. A source at or below 0 cm is not
-/// written: the fill, height 0, type 1.
-pub fn updated_cell(hm: &m2_terrain::Heightmap, pp: &[u8; 256], i: usize, drawn: bool) -> (i16, u16) {
+/// written: the fill, height 0, type 1; except for the map's buildground
+/// dummies at load (`load`), whose boxes keep such samples as an Include
+/// into an empty map writes them (see [`update_heightmap`]).
+pub fn updated_cell(hm: &m2_terrain::Heightmap, pp: &[u8; 256], i: usize, drawn: bool, load: bool) -> (i16, u16) {
     let src = hm.cells[i];
     // The source grid holds the file's heights after its BuildLODData,
     // and drawn triangles' heights as written.
     let s = if drawn { src.height } else { super::nav::lod_height(src.height) };
-    if s <= 0 {
+    if s <= 0 && !load {
         return (0, super::nav::FILL_TYPE);
     }
     let ty = hm.cells[if i < hm.width as usize { 0 } else { i }];
@@ -368,10 +370,18 @@ pub fn updated_cell(hm: &m2_terrain::Heightmap, pp: &[u8; 256], i: usize, drawn:
 /// the one there (0 after the fill): then the type (when the source's
 /// type bits are not 0; on the first row sample (0, 0)'s, as at load) and
 /// [`super::nav::include_height`] [O, REA decompile of 0x100b5e70 at 0x100b66b5].
-/// A source at or below 0 cm stays as the fill (height 0, type 1). Returns the samples
-/// whose height or type changed and their rectangle (normals rebuilt
-/// there).
-pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::Heightmap, drawn: &std::collections::BTreeSet<usize>, area: [f32; 4]) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {
+/// A source at or below 0 cm stays as the fill (height 0, type 1).
+/// At load (`load`, the map's buildground dummies) it does not: there the
+/// game's network keeps such samples as the source has them, as an
+/// Include into an empty map (0x100b5e70 with no LOD data: every sample
+/// written) or `eLand::Rebuild` (0x100a4d60) would [R pnet13-25476:
+/// 13_giant_ogre's logovo_skeleton dummy 2477, whose box reaches the
+/// lake's shallow water at (-171.5, 84), leaves those samples shallow
+/// water; all 10,815 terrain regions then match, single_01's 5,520 and
+/// single_03's still match; which of the two the game runs is [I]].
+/// Returns the samples whose height or type changed and their rectangle
+/// (normals rebuilt there).
+pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::Heightmap, drawn: &std::collections::BTreeSet<usize>, area: [f32; 4], load: bool) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {
     let inv = 1.0 / 0.5f32;
     let [ox, oy] = hm.params;
     let pp = super::nav::pp_table(hm);
@@ -385,7 +395,7 @@ pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::H
     for y in y0..y1 {
         for x in x0..x1 {
             let i = (y * w + x) as usize;
-            let (nh, bits) = updated_cell(hm, &pp, i, drawn.contains(&i));
+            let (nh, bits) = updated_cell(hm, &pp, i, drawn.contains(&i), load);
             let c = &mut terrain.cells[i];
             let changed = c.height_cm != nh || c.bits & 0xf != bits;
             c.height_cm = nh;

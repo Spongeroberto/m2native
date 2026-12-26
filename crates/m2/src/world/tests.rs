@@ -3472,3 +3472,18 @@ fn install_pnet_input_against_recording() {
         eprintln!("  blocks with different edges: {diff}");
     }
 }
+
+/// 13_giant_ogre's logovo_skeleton dummy (2477) flattens a box that
+/// reaches the lake's shallow water at (-171.5, 84); the game's networks
+/// keep those samples shallow water (cost 2.5) [R pnet13-25476], so the
+/// load's flattening keeps a source at or below 0 cm as it is.
+#[test]
+fn install_load_flattening_keeps_shallow_water_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let w = World::load(Arc::new(vfs), "map/campaign_01/13_giant_ogre", 0.0, 1).unwrap();
+    let f = &w.terrain;
+    let at = |x: f32, y: f32| f.cell(((x + f.off[0]) / f.cell).round() as usize, ((y + f.off[1]) / f.cell).round() as usize);
+    for (x, y) in [(-171.97638, 84.02362), (-171.47638, 84.02362), (-171.47638, 83.52362), (-170.97638, 84.52362)] {
+        assert_eq!(at(x, y).pp(), 3, "({x}, {y}) is not shallow water");
+    }
+}
