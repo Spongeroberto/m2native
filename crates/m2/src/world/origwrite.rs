@@ -815,7 +815,12 @@ impl World {
         use m2_game::mission::Cmd;
         let now = self.now();
         Some(match cmd {
-            Cmd::Delay(d) => (fmt_f((*d as f64 - (until - now) as f64 / 1000.0).clamp(0.0, *d as f64)), vec![format!("{{data int {}}}", fmt_f(*d as f64))]),
+            // A whole number of seconds is an `int`, any other a `float`
+            // [R: `delay 0.1` in 09_exp_03].
+            Cmd::Delay(d) => (
+                fmt_f((*d as f64 - (until - now) as f64 / 1000.0).clamp(0.0, *d as f64)),
+                vec![format!("{{data {} {}}}", if d.fract() == 0.0 { "int" } else { "float" }, fmt_f(*d as f64))],
+            ),
             Cmd::DelayDays(d) => {
                 let left = ((until - self.days.deadline) as f64 / (super::LONG_DAY as f64 * 1000.0)).round() as i64 + 1;
                 ((*d as i64 - left).max(0).to_string(), vec![format!("{{data int {}}}", d)])
@@ -856,15 +861,15 @@ impl World {
     /// `entity.spawn` in it leaves `{data}` (its `with` atom's value), and
     /// the thread ends with `{context 1 0x<id>}`, the entity the body runs
     /// for [R: 33_lich's double_1_dies at its `delay 1`, one entity
-    /// selected]. The entities still to come are the body block frame's
-    /// state: eEntityForEach's execute (scene.dll 0x100ebe70) returns its
-    /// body atom (+0x20) with the entity list as the frame's state, popping
-    /// the entity it runs for off the back and pushing that one as the
-    /// context, and the list's store 0x100eb790 writes each entity's id
-    /// (+0xa8) in hex, front to back [O; the one-entity save's empty list
-    /// fits, R]. `subjects` is each `entity.for_each` level's entity and
-    /// those still to come (last first); two levels are not written (no
-    /// shipped mission nests them).
+    /// selected]. The entities still to come are not saved: eEntityForEach's
+    /// execute (scene.dll 0x100ebe70) returns its body atom (+0x20) with the
+    /// entity list as that frame's state and pushes the entity it runs for
+    /// as the context [O], but the body block frame carries nothing after
+    /// `1 1` with 29 entities left, and the context of an entity the body
+    /// deleted reads 0xffff [R: 09_exp_03's temple1_is_destroyed, 44
+    /// `zaval1` entities, saved 0.5 s in]. `subjects` is each
+    /// `entity.for_each` level's entity and those still to come (left
+    /// out); two levels are not written (no shipped mission nests them).
     fn synth_thread(&self, owner: &str, path: &[usize], subjects: &[(u32, Vec<u32>)], until: i64) -> Option<String> {
         use m2_game::mission::Cmd;
         let pending = |c: &Cmd| match c {
@@ -889,22 +894,17 @@ impl World {
             for j in (i + 1..cmds.len()).rev() {
                 evals.push(format!("{} {base} 0 0{}", ids[j], pending(&cmds[j])));
             }
-            let mut list = String::new();
             if matches!(cmds.get(i)?, Cmd::ForEach { .. }) {
-                let [(id, rest)] = subjects else { return None };
+                let [(id, _)] = subjects else { return None };
                 if context.is_some() {
                     return None;
                 }
-                context = Some(*id);
-                // Deleted entities leave the list with their links.
-                for r in rest.iter().rev().filter(|r| self.ents.contains_key(&(**r as super::Id))) {
-                    list += &format!(" 0x{r:x}");
-                }
+                context = Some(if self.ents.contains_key(&(*id as super::Id)) { *id } else { 0xffff });
             }
             finished.extend(cmds[..i].iter().map(data_of));
             let (block, body, bids) = super::orignodes::body_ids(ids[i], cmds.get(i)?)?;
             base += i;
-            evals.push(format!("{block} {base} 1 1{list}"));
+            evals.push(format!("{block} {base} 1 1"));
             cmds = body;
             ids = bids;
         }
@@ -1478,8 +1478,11 @@ mod thread_tests {
             let (dir, map, ed) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap_or("0"));
             let ed = match ed { "0" => m2_vfs::Edition::Base, n => m2_vfs::Edition::Expansion(n.parse().unwrap()) };
             let vfs = Arc::new(m2_vfs::Vfs::mount_install(base.install(), ed).unwrap());
-            let w = World::load(vfs, map, 0.0, 1).unwrap();
             let save = m2_origsave::OrigSave::open(std::path::Path::new(dir), &key).unwrap();
+            // The save's own world: an `entity.for_each` subject may be an
+            // entity spawned since the map's start.
+            let w = World::from_original(vfs, &save, 0.0, 1).unwrap().world;
+            assert!(w.dir.eq_ignore_ascii_case(map), "{} is not {map}", w.dir);
             let text = String::from_utf8_lossy(&save.texts[2]).into_owned();
             let tree = Tree::parse(text.as_bytes());
             let threads: Vec<&Span> = tree.nodes.iter().find(|n| n.head == "trigger.script_threads").and_then(|n| n.child("inherited")).map(|i| i.children.iter().filter(|c| c.head == "thread").collect()).unwrap();

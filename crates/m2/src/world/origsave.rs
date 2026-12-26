@@ -744,8 +744,7 @@ struct ThreadNode {
     strings: Vec<String>,
     ints: Vec<f64>,
     /// `{context 1 0x<id>}`: the entity an `entity.for_each` body runs
-    /// for (origwrite.rs synth_thread) [R]. (Hex values read as ints, so
-    /// an `entity.for_each` body block frame's list is in its `evals`.)
+    /// for (origwrite.rs synth_thread) [R].
     context: Vec<u32>,
 }
 
@@ -845,27 +844,20 @@ fn read_threads(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> Vec<
             let ids = super::orignodes::command_ids(root, cmds)?;
             let path = super::orignodes::find_path(cmds, &ids, *deep.first()? as u32)?;
             let mut list: &[Cmd] = cmds;
-            let mut lids = ids;
-            // An `entity.for_each` body block frame's state is the list of
-            // entities still to come, front to back (0x100eb790) [O].
-            let mut rests = Vec::new();
             for &i in &path[..path.len() - 1] {
-                let (block, body, bids) = super::orignodes::body_ids(lids[i], &list[i])?;
-                if let Cmd::ForEach { .. } = &list[i] {
-                    let f = t.evals.iter().find(|e| e.first() == Some(&(block as f64)))?;
-                    rests.push(f.iter().skip(4).rev().map(|v| *v as u32).collect::<Vec<u32>>());
-                }
-                list = body;
-                lids = bids;
+                list = match &list[i] {
+                    Cmd::If { body, .. } | Cmd::While { body, .. } | Cmd::ForEach { body, .. } => body,
+                    _ => return None,
+                };
             }
             let c = &list[*path.last()?];
-            (suspends(c) && fits(c)).then_some((ti, path, rests))
+            (suspends(c) && fits(c)).then_some((ti, path))
         })();
         let pick = by_ids.or_else(|| {
             let found: Vec<(usize, usize)> = lists.iter().enumerate().filter_map(|(li, l)| matches(l.1).map(|i| (li, i))).collect();
-            found.iter().find(|(li, _)| lists[*li].2).or(found.first()).copied().map(|(li, i)| (li, vec![i], Vec::new()))
+            found.iter().find(|(li, _)| lists[*li].2).or(found.first()).copied().map(|(li, i)| (li, vec![i]))
         });
-        let Some((li, path, rests)) = pick else {
+        let Some((li, path)) = pick else {
             notes.push(format!("script thread {k} (frames {:?}) matches no action list: not restored", t.evals.iter().map(|e| e[0] as i64).collect::<Vec<_>>()));
             continue;
         };
@@ -878,7 +870,9 @@ fn read_threads(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> Vec<
         }
         let i = *path.last().unwrap();
         // The entity of each `entity.for_each` on the way, from `{context}`
-        // [R: one level], and those still to come.
+        // (0xffff once the body deleted it, so no entity) [R: one level].
+        // The save keeps none of the entities still to come, so the loaded
+        // loop ends with this one [R list; I that the game's does too].
         let fors = {
             let mut l: &[Cmd] = &cmds;
             let mut n = 0;
@@ -892,11 +886,11 @@ fn read_threads(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> Vec<
             }
             n
         };
-        if fors != t.context.len() || fors != rests.len() || t.context.iter().any(|id| !w.ents.contains_key(&(*id as Id))) {
+        if fors != t.context.len() {
             notes.push(format!("script thread {k} of {owner}: inside {fors} entity.for_each with context {:?}: not restored", t.context));
             continue;
         }
-        let subjects: Vec<(u32, Vec<u32>)> = t.context.iter().copied().zip(rests).collect();
+        let subjects: Vec<(u32, Vec<u32>)> = t.context.iter().map(|&id| (id, Vec::new())).collect();
         let resume = |w: &mut World, until: i64, waiting: bool| {
             if path.len() == 1 {
                 w.mission.resume(cmds.clone(), owner.clone(), i + 1, until, waiting);
