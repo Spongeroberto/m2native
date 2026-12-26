@@ -1,0 +1,111 @@
+// One sandbox run for several docs/gaps.md rows (155, 169, 205, 166/167,
+// 107): what the game does on a building's temporary action and a hero's
+// class upgrade, on a production cancel, when a new building fells trees,
+// which events add event-log rows, and how the jailer rehomes heroes.
+// Drive it with exec.js (`recruit`, `cancelprod`, `invent`, `buytmp`,
+// `unitup`, `buildat`, `bldhp`...). Load after unpause.js. Only reads
+// memory.
+//
+// Lines of <tmp>/m2oracle-<pid>-bldrows.jsonl (t = quant counter):
+//   {ev:"new", e, name, pos}            a unit seen first (0x4ebb90)
+//   {ev:"tmp_add"|"tmp_start"|"tmp_remove"|"pets_cast"|"pets_remove", ...}
+//       temporary action holder add 0x565e30 (ret), start 0x5657f0,
+//       remove 0x5658b0, ActionManager cast 0x70d6f0, removePets 0x4a1d30
+//   {ev:"upg_exec", ph, money}         UpgradeUnitActionUserAction 0x636c40
+//   {ev:"upg_swap", e, name}           the swap 0x564720
+//   {ev:"cancel", id, name, req, price, started, refund, count0, count1}
+//       DeleteProductionRequestUserAction 0x636060: the request 0x5af970
+//       found (+0x54 price, +0x58), the refund 0x656080, the per-building
+//       count 0x5800a0 before and after
+//   {ev:"spawnfx", ecx, args}          BuildingSpawnEffect_WoodCutter 0x42f8f0
+//   {ev:"fell", e, name, pos}          a tree falls (0x65d850)
+//   {ev:"evlog", id, data}             EventLogPanel handler 0x5ccca0
+//   {ev:"row", fn, ecx, args}          a row added (0x5cf930 / 0x5cfb10)
+//                                      while the handler runs
+//   {ev:"findhome", e, name, ret, rname} FindHome 0x7172c0
+//   {ev:"sethome", ecx, args}          0x716fc0
+'use strict';
+const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
+// A second load in the same process appends to the same file.
+const out = new File(dir + '/m2oracle-' + Process.id + '-bldrows.jsonl', 'a');
+const log = (o) => { out.write(JSON.stringify(o) + '\n'); out.flush(); };
+const sc = Process.getModuleByName('scene.dll');
+let qc = null;
+const now = () => { try { return qc ? qc.add(0x40).readU32() : -1; } catch (e) { return -1; } };
+Interceptor.attach(sc.getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ'), { onEnter() { qc = this.context.ecx; } });
+function stdString(s) {
+  try { return (s.add(0x18).readU32() >= 16 ? s.add(4).readPointer() : s.add(4)).readCString(); } catch (e) { return null; }
+}
+const nameOf = (e) => { try { return e.isNull() ? null : stdString(e.add(0x84)); } catch (x) { return null; } };
+const pos = (e) => { try { return [e.add(0x54).readFloat(), e.add(0x58).readFloat(), e.add(0x5c).readFloat()]; } catch (x) { return null; } };
+const words = (sp, n) => { const a = []; for (let i = 1; i <= n; i++) { try { a.push(sp.add(4 * i).readU32()); } catch (e) { a.push(null); } } return a; };
+const hex = (p) => p.toString();
+// eExtender::Owner (scene.dll export): the entity an extender belongs to.
+const ownerExp = sc.enumerateExports().find((x) => x.name.indexOf('Owner@eExtender@xEntity') >= 0);
+const ownerFn = ownerExp ? new NativeFunction(ownerExp.address, 'pointer', ['pointer'], 'thiscall', { exceptions: 'propagate' }) : null;
+const owner = (x) => { try { return ownerFn ? ownerFn(x) : ptr(0); } catch (e) { return ptr(0); } };
+const who = (x) => { const o = owner(x); return o.isNull() ? null : { e: hex(o), id: o.add(0xa8).readU16(), name: nameOf(o), pos: pos(o) }; };
+const bits = (f) => { const b = Memory.alloc(4); b.writeFloat(f); return b.readU32(); };
+const attach = (va, h) => { try { Interceptor.attach(ptr(va), h); } catch (e) { log({ ev: 'hookfail', va: hex(ptr(va)), err: String(e) }); } };
+
+// units seen
+const seen = new Set();
+attach(0x4ebb90, { onEnter() { try { const o = this.context.ecx.add(0x14).readPointer(); const k = o.toString(); if (seen.has(k)) return; seen.add(k); log({ ev: 'new', t: now(), e: k, name: nameOf(o), pos: pos(o) }); } catch (e) {} } });
+
+// row 155
+for (const [va, ev] of [[0x5657f0, 'tmp_start'], [0x4a1d30, 'pets_remove']]) {
+  attach(va, { onEnter() { log({ ev, t: now(), ecx: hex(this.context.ecx), args: words(this.context.esp, 3), ret: hex(this.returnAddress) }); } });
+}
+attach(0x565e30, { onEnter() { this.r = { ev: 'tmp_add', t: now(), ecx: hex(this.context.ecx), args: words(this.context.esp, 3) }; }, onLeave(rv) { this.r.ret = rv.toUInt32(); log(this.r); } });
+const nf = (a, r, args, abi) => new NativeFunction(ptr(a), r, args, abi, { exceptions: 'propagate' });
+const seGet = new NativeFunction(ptr(0x87d79c).readPointer(), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
+const money = () => { try { const ks = seGet(ptr(0xacfeec)); const k = ks.add(0x18).readPointer().add(4 * ks.add(0x24).readS32()).readPointer(); return k.add(4).readU32(); } catch (e) { return null; } };
+attach(0x636c40, { onEnter() { log({ ev: 'upg_exec', ph: 'in', t: now(), money: money() }); }, onLeave() { log({ ev: 'upg_exec', ph: 'out', t: now(), money: money() }); } });
+attach(0x564720, { onEnter() { const e = this.context.ecx; log({ ev: 'upg_swap', t: now(), e: hex(e), name: nameOf(e), args: words(this.context.esp, 3) }); } });
+
+// row 169
+let cancel = null;
+attach(0x636060, {
+  onEnter(a) { cancel = { ev: 'cancel', t: now(), id: null, name: null, money0: money() }; try { cancel.id = a[0].readU16(); cancel.name = stdString(a[1]); } catch (e) {} },
+  onLeave() { const c = cancel; cancel = null; if (!c) return; try { if (c.countp) c.count1 = ptr(c.countp).readS32(); } catch (e) {} c.money1 = money(); log(c); },
+});
+attach(0x5af970, { onLeave(rv) { if (!cancel || cancel.req !== undefined) return; cancel.req = hex(rv); if (!rv.isNull()) { try { cancel.price = rv.add(0x54).readFloat(); cancel.started = rv.add(0x58).readU32(); } catch (e) {} } } });
+attach(0x656080, { onEnter() { if (cancel) cancel.refund = { ecx: hex(this.context.ecx), args: words(this.context.esp, 2) }; } });
+attach(0x5800a0, { onLeave(rv) { if (!cancel) return; cancel.countp = hex(rv); try { cancel.count0 = rv.readS32(); } catch (e) {} } });
+
+// row 205
+attach(0x42f8f0, { onEnter() { const sp = this.context.esp; const a = words(sp, 3); let b = null; try { const o = ptr(a[0]); b = { e: hex(o), id: o.add(0xa8).readU16(), name: nameOf(o), pos: pos(o) }; } catch (e) {} log({ ev: 'spawnfx', t: now(), ecx: hex(this.context.ecx), args: a, b }); } });
+// The WoodCutter's query (0x42f8a0): the eObb2 it builds from the build
+// area zone (four floats, then the two half extents already times 1.5).
+attach(0x42f8a0, { onEnter() { try { const b = this.context.esp.add(4).readPointer(); log({ ev: 'fellbox', t: now(), box: [0, 1, 2, 3, 4, 5].map((i) => b.add(4 * i).readFloat()) }); } catch (e) { log({ ev: 'fellbox', t: now(), err: String(e) }); } } });
+// ActionManager steps for the call-to-arms count: start 0x70d1f0, state 1->2
+// 0x70c6c0, execute 0x70ca60, end 0x70bf90; ECX +0x38 action, +0x3c state.
+for (const [va, ev] of [[0x70d1f0, 'am_start'], [0x70c6c0, 'am_s12'], [0x70ca60, 'am_exec'], [0x70bf90, 'am_end']]) {
+  attach(va, {
+    onEnter() { const c = this.context.ecx; this.r = { ev, t: now(), ecx: hex(c) }; try { this.r.act = c.add(0x38).readS32(); this.r.st = c.add(0x3c).readS32(); this.r.busy = c.add(0x4c).readU8(); this.r.tgt = hex(c.add(0x40).readPointer()); } catch (e) {} },
+    onLeave(rv) { const c = ptr(this.r.ecx); try { this.r.st2 = c.add(0x3c).readS32(); } catch (e) {} this.r.ret = rv.toInt32(); log(this.r); },
+  });
+}
+attach(0x4a1cc0, { onLeave(rv) { log({ ev: 'pet_canuse', t: now(), ret: rv.toInt32() & 0xff }); } });
+// The summon handler (effect type 2), reached through a runtime table.
+attach(0x4a94e0, { onEnter() { log({ ev: 'summon', t: now(), ecx: hex(this.context.ecx), args: words(this.context.esp, 4) }); } });
+attach(0x65d850, { onEnter() { log({ ev: 'fell', t: now(), ext: hex(this.context.ecx), tree: who(this.context.ecx) }); } });
+
+// rows 166/167
+let inLog = 0;
+attach(0x5ccca0, {
+  onEnter(a) { inLog++; const ev = a[0]; let id = null, w = null; try { w = [ev.readU32(), ev.add(4).readU32(), ev.add(8).readU32()]; } catch (e) {} log({ ev: 'evlog', t: now(), p: hex(ev), w }); },
+  onLeave() { inLog--; },
+});
+for (const [va, fn] of [[0x5cf930, '5cf930'], [0x5cfb10, '5cfb10']]) {
+  attach(va, { onEnter() { if (!inLog) return; const sp = this.context.esp; const args = words(sp, 4); const strs = args.map((x) => { try { return stdString(ptr(x)); } catch (e) { return null; } }); log({ ev: 'row', t: now(), fn, ecx: hex(this.context.ecx), args, strs }); } });
+}
+
+// row 107
+attach(0x7172c0, {
+  onEnter() { this.r = { ev: 'findhome', t: now(), ecx: hex(this.context.ecx), unit: who(this.context.ecx), args: words(this.context.esp, 3) }; },
+  onLeave(rv) { this.r.ret = hex(rv); try { this.r.retAsExt = who(rv); } catch (x) {} log(this.r); },
+});
+attach(0x716fc0, { onEnter() { const a = words(this.context.esp, 3); let b = null; try { const o = ptr(a[0]); b = { e: hex(o), id: o.add(0xa8).readU16(), name: nameOf(o) }; } catch (e) {} log({ ev: 'sethome', t: now(), ecx: hex(this.context.ecx), unit: who(this.context.ecx), args: a, arg0: b }); } });
+log({ ev: 'loaded', t: now() });
+send({ bldrows: 'recording' });
