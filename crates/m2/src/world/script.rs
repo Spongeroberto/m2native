@@ -912,6 +912,10 @@ impl MissionWorld for Adapter<'_> {
         out
     }
 
+    fn entity_exists(&self, id: u32) -> bool {
+        self.w.ents.contains_key(&(id as super::Id))
+    }
+
     fn random(&mut self, n: u32) -> u32 {
         draw(&mut self.w.rng, n.max(1) as usize) as u32
     }
