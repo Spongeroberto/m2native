@@ -2056,6 +2056,49 @@ fn install_jailer_rehomes_heroes_in_the_castle() {
     assert_eq!(w.jailer_built(), 0);
 }
 
+/// Run 44612 [R] (record_bldrows.js, `M2_ORACLE_BLDROWS` = its
+/// bldrows.jsonl): a hero_warrior hire on 13_giant_ogre's warrior guild
+/// cancelled by its queue key (0x636060, entry found through 0x57ddb0)
+/// refunds the request's price through 0x656080. The port's hire costs that
+/// price and `cancel_production` pays it back.
+#[test]
+fn oracle_cancel_refunds_the_hire() {
+    use m2_game::economy::treasure::Keeper;
+    let (Ok(path), Some(vfs)) = (std::env::var("M2_ORACLE_BLDROWS"), m2_game::install::vfs()) else { return };
+    let text = std::fs::read_to_string(&path).expect("recording");
+    let refund = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|r| r["ev"] == "cancel" && r["queueEntry"].as_str().is_some_and(|q| q != "0x0"))
+        .find_map(|r| r["refund"]["args"][1].as_u64())
+        .map(|b| f32::from_bits(b as u32))
+        .expect("a cancel with a refund");
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/13_giant_ogre", 0.0, 1).expect("13_giant_ogre loads");
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    w.kingdoms.list[k].add(Treasure::Money, 50000.0).unwrap();
+    let cpos = w.ents[&castle].pos;
+    let at = free_spot(&mut w, "guild_warrior", cpos).expect("room for a guild");
+    w.run_tick(&frame(1, &[Command::Build { seller: castle, raw: "guild_warrior".into(), x: at.x, y: at.y, fx: 1.0, fy: 0.0 }]));
+    let g = w.owned(k, "guild_warrior").next().expect("the guild stands").id;
+    // The recording queued the hire through ApplyUserAction on the guild
+    // under construction; the port's button check (CheckRecruitAction)
+    // wants it built, so it is finished here.
+    let e = w.ents.get_mut(&g).unwrap();
+    e.in_build = false;
+    e.site = None;
+    let money = |w: &World| w.kingdoms.list[k].treasure().get(Treasure::Money);
+    let m0 = money(&w);
+    w.command(&Command::Hire { guild: g, raw: "hero_warrior".into() });
+    let m1 = money(&w);
+    assert_eq!(w.ents[&g].hire.len(), 1, "the hire is queued");
+    assert_eq!(m0 - m1, refund, "hire price");
+    assert!(w.cancel_production(g, 0));
+    assert!(w.ents[&g].hire.is_empty());
+    assert_eq!(money(&w), m0, "refunded {refund}");
+}
+
 /// EmotionsManager: heroes (`.emotiocons`) carry one, others do not; an
 /// AttackEntity start sets `attack`, its end clears it; the state survives
 /// a save.
