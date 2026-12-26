@@ -80,9 +80,10 @@ pub type Id = u32;
 /// `12_tradepost.mi`, named after the level).
 thread_local! {
     /// The last map load on this thread: the generator's counter after the
-    /// entities' loading draws and before the first path network, and its
-    /// state then (for tests against a recording).
-    pub static LOAD_DRAWS: std::cell::Cell<(u32, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+    /// entities' loading draws and before the first path network, its state
+    /// then, and its counter and state after the networks' builds (for
+    /// tests against a recording).
+    pub static LOAD_DRAWS: std::cell::Cell<(u32, u32, u32, u32, u32)> = const { std::cell::Cell::new((0, 0, 0, 0, 0)) };
 }
 
 pub fn mission_file(vfs: &Vfs, dir: &str) -> String {
@@ -979,6 +980,7 @@ impl World {
         let mut map_upgrade_cap = HashMap::new();
         let mut outlines = Vec::new();
         let mut owner_of: Vec<i64> = Vec::new();
+        let mut actors: Vec<bool> = Vec::new();
         let mut max_id = 0i64;
         let mut permits = Vec::new();
         let mut trees = Vec::new();
@@ -1032,6 +1034,7 @@ impl World {
                 };
                 outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts, class: o.class });
                 owner_of.push(id);
+                actors.push(d.actor);
             }
             if d.permit_body && !d.obstacles.is_empty() {
                 permits.push((V2::new(x, y), d.radius * e.scale.max(1e-3)));
@@ -1228,7 +1231,7 @@ impl World {
             }
         }
         let grass_draws = rng.counter;
-        LOAD_DRAWS.with(|c| c.set((poly_draws, grass_draws, rng.state)));
+        LOAD_DRAWS.with(|c| c.set((poly_draws, grass_draws, rng.state, 0, 0)));
         let t0 = std::time::Instant::now();
         // A network builds as it is made (ctor 0x100fb190 -> Build
         // 0x100faee0), from the zones already in the path storage
@@ -1239,7 +1242,8 @@ impl World {
         // already) [R av2-33868]. The port's BSP gives 64,683 from the same
         // zones since its grid has Build's block count (31x31 here; it was
         // 30x30 and 3.4k short) [O].
-        let (mut nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut rng);
+        let (mut nav, idx) = Nav::build(clip_world, clip_pather, &outlines, &actors, Some(&terrain), &mut rng);
+        LOAD_DRAWS.with(|c| c.set((poly_draws, grass_draws, c.get().2, rng.counter, rng.state)));
         nav.edited = false;
         // The first quant's draws [R av2-9676; I: their order]: each
         // creatures_anim (frogs, rabbits) starts in state 4 and draws its

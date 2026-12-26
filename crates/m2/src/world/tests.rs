@@ -3614,7 +3614,7 @@ fn install_v37_save_restores_with_the_old_grass() {
 /// load) the entities' views and polyhedra, then the 71 fx sprite starts
 /// (14,054), then each entity's notify 7 in load order: dummies' grass,
 /// FX delays and script frames (11,780), reaching the game's state at its
-/// first Build, 4,070,352,907.
+/// first Build, 4,070,352,907, and its state after the seventh.
 #[test]
 fn install_load_draws_reach_the_first_build_13() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -3622,6 +3622,10 @@ fn install_load_draws_reach_the_first_build_13() {
     seed.next_raw();
     seed.next_raw();
     World::load(Arc::new(vfs), "map/campaign_01/13_giant_ogre", 0.0, seed.state).unwrap();
-    let (poly, grass, state) = super::LOAD_DRAWS.with(|c| c.get());
+    let (poly, grass, state, c1, s1) = super::LOAD_DRAWS.with(|c| c.get());
     assert_eq!((poly, grass - poly, state), (14_054, 11_780, 4_070_352_907));
+    // Then the seven networks' BSP draws block by block as the game's,
+    // with the zones in the path storage's order and the actors' unit bit
+    // (Nav::build), to the game's state after its last Build.
+    assert_eq!((c1 + 2, s1), (161_428, 996_911_139));
 }
