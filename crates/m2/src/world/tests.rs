@@ -3715,3 +3715,37 @@ fn install_lord_summon_matches_the_game() {
     assert_eq!(open.lords.len(), 1);
     assert_eq!((open.lords[0].level, open.lords[0].exp), (15, 248.933));
 }
+/// Run loadsteps13j-44792 [R]: from the game's state after the networks,
+/// mission_started's zone spawn puts the three elves on the game's points
+/// (the 'place' lines) and Protect entity pairs them with the game's
+/// targets (the 'protect' lines: elf 1 the magic tower at (-24.74, -48.85),
+/// elf 2 the elf guild, elf 3 the other tower).
+#[test]
+fn install_load_quant_spawn_and_protect_follow_the_game_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 460_778_348).unwrap();
+    let l = super::LOAD_DRAWS.with(|c| c.get());
+    assert_eq!((l.3 + 2, l.4), (161_841, 2_218_819_607));
+    w.quant(TICK_MS);
+    let mut elves: Vec<&Ent> = w.ents.values().filter(|e| e.def.name == "hero_elf").collect();
+    elves.sort_by_key(|e| e.id);
+    let got: Vec<((f32, f32), Option<Id>)> = elves
+        .iter()
+        .map(|e| {
+            let t = match e.unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| &t.body) {
+                Some(ai::Body::Scripted(orders::Run::Protect { target, .. })) => Some(*target),
+                _ => None,
+            };
+            ((e.pos.x, e.pos.y), t)
+        })
+        .collect();
+    let want = [((-16.666_42, -29.548_445), 1754), ((-13.106_044, -30.563_549), 3359), ((-20.108_713, -26.124_407), 1617)];
+    assert_eq!(got.len(), 3);
+    for (g, w) in got.iter().zip(want) {
+        assert!((g.0 .0 - w.0 .0).abs() < 1e-4 && (g.0 .1 - w.0 .1).abs() < 1e-4, "{g:?} {w:?}");
+        assert_eq!(g.1, Some(w.1));
+    }
+}

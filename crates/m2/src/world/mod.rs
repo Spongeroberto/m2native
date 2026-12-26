@@ -627,6 +627,17 @@ pub struct World {
     pub rng_std: Lcg,
     /// Task internals (destinations); see `ai`.
     pub task_rng: Lcg,
+    /// Load-quant draws still due after the first quant's script run (the
+    /// creatures' idle times); 0 after it and in a restored world.
+    pub load_tail: u32,
+    /// The map's tagged entities in the order of their first `tags` line,
+    /// the order of scene.dll's tagged-entity list (`eTaggedEntities`: an
+    /// entity is appended when it gets its first tag, 0x10064570, and
+    /// erased in place when it has none left, 0x10064250; read in order by
+    /// `GetEntitiesByTag` 0x10063f60 [O, REA decompile]). Made again by
+    /// every load, so not saved; entities tagged later follow in id order
+    /// [I].
+    pub tag_rank: HashMap<Id, u32>,
     pub ents: BTreeMap<Id, Ent>,
     next_id: Id,
     pub kingdoms: Kingdoms,
@@ -854,6 +865,7 @@ impl World {
         let (mut clip_world, mut clip_pather, mut clip_haze) = (None, None, None);
         let mut kingdoms = Kingdoms::default();
         let mut extra: HashMap<i64, Extra> = HashMap::new();
+        let mut tag_order: Vec<i64> = Vec::new();
         let mut zones = HashMap::new();
         let mut zone_order = Vec::new();
         let mut rnd_prohibited = Vec::new();
@@ -892,6 +904,9 @@ impl World {
                     "tags" => {
                         let vals: Vec<&Value> = n.values().collect();
                         if let Some(id) = vals.last().and_then(|v| v.as_i64()) {
+                            if !tag_order.contains(&id) {
+                                tag_order.push(id);
+                            }
                             let e = extra.entry(id).or_default();
                             e.tags.extend(vals[..vals.len() - 1].iter().filter_map(|v| v.as_str()).map(str::to_owned));
                         }
@@ -1257,7 +1272,14 @@ impl World {
         // kingdom's fogmap (0x4d2170, 2), SafetyField (0x501160, drawn by
         // the port with the safety fields), EntityOpacityHelper (0x6776c0)
         // and Quests (0x6675b0), 6 in all [R av2-33868].
-        let first_quant = creatures + 3 + kingdoms.list.len() as u32;
+        // Runs H, I and J on 13 give the load quant's order [R
+        // loadsteps13h-22716, 13i-30440, 13j-44792]: the 6 Periodic starts,
+        // one scene periodic-timer start (0x1001330a; which timer is [I]),
+        // then the triggers (mission_started's spawns and orders), and only
+        // then the creatures' idle draws among the other timer starts; the
+        // creatures' draws are `load_tail`, made after the first quant's
+        // script run.
+        let first_quant = 3 + kingdoms.list.len() as u32 + 1;
         for _ in 0..first_quant {
             rng.next_raw();
         }
@@ -1340,6 +1362,8 @@ impl World {
             grass,
             rng_std: Lcg::new(seed.rotate_left(13) ^ 0x9e37_79b9),
             task_rng: Lcg::new(seed.rotate_left(7) ^ 0x7f4a_7c15),
+            load_tail: creatures,
+            tag_rank: tag_order.iter().enumerate().map(|(i, id)| (*id as Id, i as u32)).collect(),
             ents,
             // Behaviour ports carry 16-bit object ids, as the game's do.
             next_id: (max_id as Id).saturating_add(1),
@@ -1774,6 +1798,9 @@ impl World {
         }
         self.script_quant(now);
         script::run(self, now);
+        for _ in 0..std::mem::take(&mut self.load_tail) {
+            self.rng.next_raw();
+        }
         if self.script.auto_close {
             while self.mission.close_message() {}
             self.script.boxes.clear();

@@ -33,6 +33,7 @@
 //      since the last Build or quant line are not empty and a Build ran in
 //      it or the line before was a Build's (the load quant's tail).
 //   's' on every 'b' line: the synced state then.
+//   'zq' on every 'b' line: the entities whose eZones::Quant timer starts.
 //   'place' / 'protect' lines: see the hooks below.
 //   'timers' on every 'b' line: the random-phase starts of scene.dll's
 //      periodic timers since the last line, by the caller of the check
@@ -100,7 +101,7 @@ for (const [name, pref, slotVa, list] of LIST) {
 }
 
 let d = {}, last = 'start', lastC = count();
-let sd = {}, seq = [], cut = 0, timers = {}, lastB = false;
+let sd = {}, seq = [], cut = 0, timers = {}, lastB = false, zq = [];
 function settle() {
   const c = count();
   const dc = (c - lastC) >>> 0;
@@ -115,9 +116,9 @@ function settle() {
 }
 function mark(at, net) {
   settle();
-  out.write(JSON.stringify({ ev: 'b', at, net: net.toString(), t: now(), c: lastC, s: synced.readU32(), d: sd, seq, cut, timers }) + '\n');
+  out.write(JSON.stringify({ ev: 'b', at, net: net.toString(), t: now(), c: lastC, s: synced.readU32(), d: sd, seq, cut, timers, zq }) + '\n');
   out.flush();
-  sd = {}; seq = []; cut = 0; timers = {};
+  sd = {}; seq = []; cut = 0; timers = {}; zq = [];
   lastB = at !== 'quant';
 }
 // The candidates go to the file before any probe goes in, then each probe
@@ -178,6 +179,21 @@ if (!scanOnly) {
         settle();
         const a0 = arg(this.context, 0), a1 = arg(this.context, 1);
         out.write(JSON.stringify({ ev: 'protect', t: now(), c: lastC, s: synced.readU32(), a0: a0.isNull() ? null : xy(a0.add(0x54)), a1: a1.isNull() ? null : xy(a1.add(0x54)), a1raw: a1.toString() }) + '\n');
+      },
+    });
+  }
+  // 'zq' on every 'b' line: the entities whose `eZones::Quant` (scene
+  // 0x10097d70, thiscall [O]) starts its timer (+0xb8 still 0), in order,
+  // as the owner's (+0x14) position (+0x54) and the synced counter then.
+  const zquant = sc.base.add(0x97d70);
+  if (zquant.readU8() !== 0xcc) {
+    Interceptor.attach(zquant, {
+      onEnter() {
+        const z = this.context.ecx;
+        if (z.add(0xb8).readU32() !== 0) return;
+        settle();
+        const e = z.add(0x14).readPointer();
+        if (zq.length < 5000) zq.push([lastC, e.isNull() ? null : xy(e.add(0x54))]);
       },
     });
   }
