@@ -990,7 +990,7 @@ impl World {
                     let p = m.transform([v.x, v.y, 0.0]);
                     V2::new(p[0], p[1])
                 });
-                outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts: verts.collect() });
+                outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts: verts.collect(), class: o.class });
                 owner_of.push(id);
             }
             if d.permit_body && !d.obstacles.is_empty() {

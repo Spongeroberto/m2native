@@ -280,6 +280,7 @@ impl World {
             self.nav.edited = true;
             if s.nav_shadow.len() == self.nav.shadow.len() {
                 self.nav.shadow = s.nav_shadow;
+                self.nav.complete();
             }
             if let Some(a) = s.nav_areas {
                 self.nav.areas = a;

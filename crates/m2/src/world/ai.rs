@@ -216,9 +216,9 @@ impl Mover for WMover<'_> {
 pub(super) fn with_mover<R>(w: &mut World, id: Id, f: impl FnOnce(&mut WMover<'_>, &mut Lcg) -> R) -> Option<R> {
     let World { nav, ents, heightmap, water, task_rng, rng, cost_grid, nav_profile, .. } = w;
     let e = ents.get_mut(&id)?;
-    let (pos, fwd) = (e.pos, e.fwd);
+    let (pos, fwd, net) = (e.pos, e.fwd, e.def.path_net);
     let m = &mut e.unit.as_mut()?.motion;
-    let pass = super::nav::Passage { grid: cost_grid, tabs: super::nav::Passage::tables(nav_profile), rng };
+    let pass = super::nav::Passage { grid: cost_grid, tabs: super::nav::Passage::tables(nav_profile), rng, net };
     let mut mv = WMover { nav, pass, hm: heightmap, water: *water, m, pos, fwd };
     Some(f(&mut mv, task_rng))
 }

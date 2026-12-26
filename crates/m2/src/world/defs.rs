@@ -114,8 +114,12 @@ pub struct DefData {
     /// `spawner_extender`: (`spawn_progs`, `global_spawn_progs`).
     pub spawner: Option<(String, String)>,
     pub generator: Option<TreasuresGenerator>,
-    /// Obstacle outlines from the model's `zones` (model space).
+    /// Obstacle outlines from the model's `zones` (model space), with the
+    /// def's obstacle class.
     pub obstacles: Vec<Outline>,
+    /// The path network of the def's `pathprofile` (`nav::NETWORKS`
+    /// index; DEFAULT's "medium" without one).
+    pub path_net: usize,
     /// The selection marker's box (0x476800): the model's `selection_area`
     /// zone, else its `build_area` (`{obb2 {center x y} {extent w h}}`):
     /// centre and half extents, model space scaled by the def's scale.
@@ -372,7 +376,7 @@ fn zone_obstacles(doc: &m2_sdl::Document) -> Vec<Outline> {
                     })
                     .collect();
                 if verts.len() >= 3 {
-                    out.push(Outline { name, radius, verts });
+                    out.push(Outline { name, radius, verts, class: m2_sim::pather::obstacle::NONE });
                 }
             } else if let Some(b) = o.child("obb2") {
                 let get = |k: &str| b.child(k).map(floats).unwrap_or_default();
@@ -382,7 +386,7 @@ fn zone_obstacles(doc: &m2_sdl::Document) -> Vec<Outline> {
                     let (ax, ay) = (a[0] / l, a[1] / l);
                     let (px, py) = (-ay, ax);
                     let corner = |sx: f32, sy: f32| V2::new(c[0] + sx * e[0] * ax + sy * e[1] * px, c[1] + sx * e[0] * ay + sy * e[1] * py);
-                    out.push(Outline { name, radius: 0.0, verts: vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)] });
+                    out.push(Outline { name, radius: 0.0, verts: vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], class: m2_sim::pather::obstacle::NONE });
                 }
             }
         }
@@ -605,7 +609,19 @@ impl Defs {
                     }
                 }
                 let mut obstacles = zone_obstacles(doc);
+                // `ObstacleSelect` (scene 0x10097300): the def's
+                // `ObstacleID`, numbered as set/obstacles.set lists it;
+                // none or an unknown name is 0xFF (`ObstacleId` 0x10101520)
+                // [O].
+                let class = match m2_game::defs::obstacle(&def).map(|c| c.to_ascii_lowercase()).as_deref() {
+                    Some("nothing") => m2_sim::pather::obstacle::NOTHING,
+                    Some("fly_over") => m2_sim::pather::obstacle::FLY_OVER,
+                    Some("destructable") => m2_sim::pather::obstacle::DESTRUCTABLE,
+                    Some("no_pass") => m2_sim::pather::obstacle::NO_PASS,
+                    _ => m2_sim::pather::obstacle::NONE,
+                };
                 for o in &mut obstacles {
+                    o.class = class;
                     for v in &mut o.verts {
                         *v = V2::new(v.x * scale, v.y * scale);
                     }
@@ -806,6 +822,7 @@ impl Defs {
             }),
             building_value: def.component("building").and_then(|n| n.child("building_value")).and_then(|c| c.value(0)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
             slot_values,
+            path_net: find_node(&def.nodes, "pathprofile").and_then(|n| n.value(0)).and_then(Value::as_str).map_or(super::nav::MEDIUM, super::nav::network_of_profile),
             permit_body: m2_game::defs::zones(&def).iter().any(|z| z.permit.iter().any(|p| p.eq_ignore_ascii_case("body"))),
             citizens: find_node(&def.nodes, ".citizen_options").map(|n| m2_game::behaviour::data::CitizenOptionsDef::parse(n).infos).unwrap_or_default(),
             home: def.component("home").is_some(),
