@@ -12,12 +12,14 @@ pub enum Channel {
 }
 
 impl Channel {
-    /// `used_skill` in unit_actions.xml. "melee" and "ranged" sit in the
-    /// UnitAction loader's string pool (0x88c0c7, 0x88c14f); "magic" is
-    /// inferred. Any unknown skill string maps to melee.
+    /// `used_skill` in unit_actions.xml: the UnitAction loader (0x4a6590)
+    /// compares it with "melee" (0), "missile" (1) and "magic" (2); any
+    /// other string is 0 [O]. ("ranged" is the `b_ranged` key, not a skill:
+    /// reading it here left every missile action, the archers' and
+    /// snipers' among them, on the melee channel at the 1.0 dps floor.)
     pub fn from_skill(s: &str) -> Self {
         match s {
-            "ranged" => Channel::Missile,
+            "missile" => Channel::Missile,
             "magic" => Channel::Magic,
             _ => Channel::Melee,
         }
@@ -313,6 +315,15 @@ pub const MISSILE_VELOCITY: f32 = 13.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0x4a6590's used_skill strings [O]: "ranged" is not one of them.
+    #[test]
+    fn used_skill_channels() {
+        assert_eq!(Channel::from_skill("melee"), Channel::Melee);
+        assert_eq!(Channel::from_skill("missile"), Channel::Missile);
+        assert_eq!(Channel::from_skill("magic"), Channel::Magic);
+        assert_eq!(Channel::from_skill("ranged"), Channel::Melee);
+    }
 
     fn guard() -> Rpg {
         let mut b = Stats::ZERO_ADD;

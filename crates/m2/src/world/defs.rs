@@ -166,6 +166,16 @@ pub struct DefData {
     pub chest_point: Option<[f32; 3]>,
     /// Bounding radius of the obstacles (selection and spacing).
     pub radius: f32,
+    /// `xEntity::Radius` (scene.dll 0x1005df10) [O]: the `zones`
+    /// extender's +0xbc times the scale (+0x60), else 0.5 times the scale.
+    /// +0xbc is `eZones::UpdateRadius` (0x10097c30): the model's VISIBLE
+    /// volume boundary points (CONTACT ones when there are none) through
+    /// the entity matrix, `xGeometry::CalculateRadius` (geometry.dll
+    /// 0x10017c30: the largest |(x, y)|), 0.5 without points. The port takes
+    /// the selecting volume boxes in the bind pose [I: the volumes' own
+    /// visible/contact abilities and the pose at the first call are not
+    /// modelled]. `eZone::Inside` (0x100dc450) tests this circle.
+    pub zone_radius: f32,
     /// `{xform scale S}` of the def (1 without one). The entity's world
     /// matrix carries it (eEntity::LoadIt, scene.dll 0x10002730, entity+0x60),
     /// so `obstacles` and `door` above are already multiplied by it.
@@ -605,6 +615,8 @@ impl Defs {
             None => (Vec::new(), None),
         };
         let radius = obstacles.iter().flat_map(|o| o.verts.iter()).map(|v| (v.x * v.x + v.y * v.y).sqrt()).fold(0.0f32, f32::max);
+        let bound = volumes.iter().flat_map(|v| v.corners(&v.rest)).map(|c| (c[0] * c[0] + c[1] * c[1]).sqrt()).fold(0.0f32, f32::max);
+        let zone_radius = if bound > 0.0 { bound } else { 0.5 } * scale;
         let select_area = mdl.as_ref().and_then(|doc| zone_area(doc, "selection_area").or_else(|| zone_area(doc, "build_area"))).map(|a| a.map(|v| v * scale));
         let build_area = mdl.as_ref().and_then(|doc| zone_area(doc, "build_area")).map(|a| a.map(|v| v * scale));
         let build_axis = mdl.as_ref().and_then(|doc| zone_axis(doc, "build_area")).unwrap_or([1.0, 0.0]);
@@ -731,6 +743,7 @@ impl Defs {
             missile_point,
             missile_points,
             chest_point,
+            zone_radius,
             radius,
             scale,
             fog: m2_render::fog::FogDef::load(vfs, Some(&path)),

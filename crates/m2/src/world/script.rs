@@ -73,6 +73,19 @@ fn in_zone(p: V2, z: super::Zone) -> bool {
     dx * dx + dy * dy <= z.radius * z.radius
 }
 
+/// `eZone::Inside` (scene.dll 0x100dc450) [O]: the entity's circle (its
+/// position and `xEntity::Radius`, `Def::zone_radius`) meets the zone's
+/// area. The Arrival atoms test it (tagged 0x6faea0, named 0x6fab70). The
+/// circle-circle test is taken as an overlap [I: the eCircle2 intersector
+/// behind 0x100dc5f0 is not read; runB2-13-31660's boss_ogre fired
+/// `ogre_is_near` at 25.6 s, 28.7 m from small_village's centre (r 20),
+/// where its radius is 9.23 m] [R].
+fn ent_in_zone(e: &super::Ent, z: super::Zone) -> bool {
+    let (dx, dy) = (e.pos.x - z.center.x, e.pos.y - z.center.y);
+    let r = z.radius + e.def.zone_radius;
+    dx * dx + dy * dy <= r * r
+}
+
 impl Adapter<'_> {
     fn kingdom(&self, name: &str) -> Option<usize> {
         let name = name.trim();
@@ -342,7 +355,7 @@ impl MissionWorld for Adapter<'_> {
                     return Some(false);
                 };
                 let kingdom = p.str("kingdom").and_then(|k| self.kingdom(&k));
-                let inside = |e: &&super::Ent| e.alive && e.visible() && in_zone(e.pos, zone);
+                let inside = |e: &&super::Ent| e.alive && e.visible() && ent_in_zone(e, zone);
                 let n = match observe.as_str() {
                     "player unit" => {
                         let k = kingdom.or(w.script_player());
