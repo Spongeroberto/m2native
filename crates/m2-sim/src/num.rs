@@ -50,6 +50,7 @@ pub mod draw_sites {
     thread_local! {
         static ON: Cell<bool> = const { Cell::new(false) };
         static MAP: RefCell<BTreeMap<(&'static str, u32), u64>> = const { RefCell::new(BTreeMap::new()) };
+        static SEQ: RefCell<Vec<(&'static str, u32, u64)>> = const { RefCell::new(Vec::new()) };
     }
     pub fn enable(on: bool) {
         ON.with(|c| c.set(on));
@@ -60,6 +61,17 @@ pub mod draw_sites {
     }
     pub fn note(l: &'static Location<'static>) {
         MAP.with(|m| *m.borrow_mut().entry((l.file(), l.line())).or_default() += 1);
+        SEQ.with(|s| {
+            let mut s = s.borrow_mut();
+            match s.last_mut() {
+                Some(x) if x.0 == l.file() && x.1 == l.line() => x.2 += 1,
+                _ => s.push((l.file(), l.line(), 1)),
+            }
+        });
+    }
+    /// The draws since the last call in order, as runs of one source line.
+    pub fn take_seq() -> Vec<(String, u64)> {
+        SEQ.with(|s| std::mem::take(&mut *s.borrow_mut()).into_iter().map(|(f, l, n)| (format!("{f}:{l}"), n)).collect())
     }
     /// The tally since the last call, as `file:line` and count.
     pub fn take() -> Vec<(String, u64)> {

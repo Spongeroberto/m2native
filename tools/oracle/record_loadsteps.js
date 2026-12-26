@@ -32,6 +32,8 @@
 //   {ev:"b", at:"quant", ...}  the same at the end of a quant whose steps
 //      since the last Build or quant line are not empty and a Build ran in
 //      it or the line before was a Build's (the load quant's tail).
+//   's' on every 'b' line: the synced state then.
+//   'place' / 'protect' lines: see the hooks below.
 //   'timers' on every 'b' line: the random-phase starts of scene.dll's
 //      periodic timers since the last line, by the caller of the check
 //      0x10013410 (thiscall: the timer, float period [O, REA decompile]; a
@@ -113,7 +115,7 @@ function settle() {
 }
 function mark(at, net) {
   settle();
-  out.write(JSON.stringify({ ev: 'b', at, net: net.toString(), t: now(), c: lastC, d: sd, seq, cut, timers }) + '\n');
+  out.write(JSON.stringify({ ev: 'b', at, net: net.toString(), t: now(), c: lastC, s: synced.readU32(), d: sd, seq, cut, timers }) + '\n');
   out.flush();
   sd = {}; seq = []; cut = 0; timers = {};
   lastB = at !== 'quant';
@@ -154,6 +156,30 @@ if (!scanOnly) {
     });
   } else {
     out.write(JSON.stringify({ ev: 'timers-skip', b: check.readU8() }) + '\n');
+  }
+  // 'place' (0x421ac0(entity, pos, origin), cdecl [O]) and 'protect'
+  // (0x4c7f20(entity, target), ecx the params [O]) lines: the positions
+  // (+0x54) of the entities and points, read only, for the order of the
+  // spawns and the protector-target pairs of a script's Protect entity.
+  const xy = (p) => { try { return [p.readFloat(), p.add(4).readFloat()]; } catch (e) { return null; } };
+  const arg = (ctx, i) => ctx.esp.add(4 + 4 * i).readPointer();
+  const exe = Process.getModuleByName('Majesty2.exe').base;
+  if (exe.add(0x21ac0).readU8() !== 0xcc) {
+    Interceptor.attach(exe.add(0x21ac0), {
+      onEnter() {
+        settle();
+        out.write(JSON.stringify({ ev: 'place', t: now(), c: lastC, s: synced.readU32(), e: xy(arg(this.context, 0).add(0x54)), p: xy(arg(this.context, 1)), o: xy(arg(this.context, 2)) }) + '\n');
+      },
+    });
+  }
+  if (exe.add(0xc7f20).readU8() !== 0xcc) {
+    Interceptor.attach(exe.add(0xc7f20), {
+      onEnter() {
+        settle();
+        const a0 = arg(this.context, 0), a1 = arg(this.context, 1);
+        out.write(JSON.stringify({ ev: 'protect', t: now(), c: lastC, s: synced.readU32(), a0: a0.isNull() ? null : xy(a0.add(0x54)), a1: a1.isNull() ? null : xy(a1.add(0x54)), a1raw: a1.toString() }) + '\n');
+      },
+    });
   }
   const build = Process.getModuleByName('scene.dll').base.add(0xfaee0);
   Interceptor.attach(build, {

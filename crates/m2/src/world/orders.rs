@@ -193,14 +193,14 @@ pub fn give(w: &mut World, id: Id, order: Order) -> bool {
     }
     let Some(u) = w.ents.get_mut(&id).filter(|e| e.alive).and_then(|e| e.unit.as_deref_mut()) else { return false };
     let Some(b) = u.behaviour.as_mut() else { return false };
-    if !b.is_start {
-        // Not quanted yet: its first quant switches to golem and runs it
-        // (Behaviour::base_quant → switch_strategy → execute_order).
-        b.new_strategy = Strategy::Golem;
-        b.has_order = true;
-        w.script.orders.insert(id, order);
-        return true;
-    }
+    // A behaviour not quanted yet runs the order at once as well: the
+    // script's Protect entity on 13's three just-spawned elves (0x6be600 ->
+    // 0x4c7f20 -> ExecuteOrder 0x4b4e40) makes each ProtectEntityTask's
+    // Activate, OnStart and first ring point and path in the trigger's own
+    // run, before the next action's spawn [R loadsteps13h-22716: 0x517726,
+    // 0x518193, 0x5177e3, 0x517852 and PassageCost per elf, then the
+    // ogre's spawn and its waypoint path]. Its first quant then finds the
+    // golem strategy set and only starts its update timer.
     // ExecuteOrder 0x4b4e40: notify 0x57 first (GoSafetyBuildingTask's
     // OnNotify 0x511d00 clears its stay flag +0x117); a current task that
     // cannot stop (vt+0x30) keeps running and the order waits at +0x28
@@ -247,9 +247,32 @@ pub fn execute(w: &mut World, id: Id) {
         Order::GoSafety { building } => Run::GoSafety { building: *building, walk: None, inside: false, stay: true },
     };
     let waypoint = matches!(run, Run::Waypoint { .. });
+    let protect = matches!(run, Run::Protect { .. });
     ai::replace_task(w, id, Task::scripted(order.kind(), Body::Scripted(run)));
     if waypoint {
         start_waypoint_walk(w, id);
+    }
+    if protect {
+        start_protect(w, id);
+    }
+}
+
+/// ProtectEntityTask started by an order: Activate (0x5176e0, the side
+/// draw) and OnStart (0x518190, the angle draw), then its first Process
+/// (0x518300: the first ring point and the walk's path) at once, in the
+/// order's own run [R loadsteps13h-22716] (`protect_step` draws the ring
+/// when it has none).
+fn start_protect(w: &mut World, id: Id) {
+    let Some(mut t) = w.ents.get_mut(&id).and_then(|e| e.unit.as_deref_mut()).and_then(|u| u.task.take()) else { return };
+    let mut fight = t.fight.take();
+    if let Body::Scripted(Run::Protect { target, radius, walk, pe }) = &mut t.body {
+        protect_step(w, id, *target, *radius, pe, walk, &mut fight);
+    }
+    t.fight = fight;
+    if let Some(u) = w.ents.get_mut(&id).and_then(|e| e.unit.as_deref_mut()) {
+        if u.task.is_none() {
+            u.task = Some(t);
+        }
     }
 }
 
@@ -310,7 +333,7 @@ pub(super) fn protect_step(w: &mut World, id: Id, target: Id, inner: f32, pe: &m
     let (tp, unit) = (te.pos, te.is_unit());
     let now = w.now();
     if pe.ring.is_none() {
-        pe.ring = Some(m2_game::tasks::quests::ProtectRing::start(&mut w.task_rng));
+        pe.ring = Some(m2_game::tasks::quests::ProtectRing::start(&mut w.rng));
     }
     // 0x5175d0: AttackEntityInZone's offer.
     if let Some(e) = super::ability::zone_target(w, id, tp, inner, false) {
@@ -340,7 +363,7 @@ pub(super) fn protect_step(w: &mut World, id: Id, target: Id, inner: f32, pe: &m
         let delta = m2_game::tasks::consts::PROTECT_ENTITY_DELTA_DISTANCE.stock();
         if dist(me, V2::new(tp.x + off.0, tp.y + off.1)) >= delta {
             let off = *pe.offset.get_or_insert_with(|| {
-                let p = pe.ring.as_mut().unwrap().next_point(&mut w.task_rng, (tp.x, tp.y), inner);
+                let p = pe.ring.as_mut().unwrap().next_point(&mut w.rng, (tp.x, tp.y), inner);
                 (p.0 - tp.x, p.1 - tp.y)
             });
             pe.wait_until = 0;
@@ -359,7 +382,7 @@ pub(super) fn protect_step(w: &mut World, id: Id, target: Id, inner: f32, pe: &m
         pe.wait_until = now + 5_000;
     } else {
         // 0x517910: the next ring point.
-        let p = pe.ring.as_mut().unwrap().next_point(&mut w.task_rng, (tp.x, tp.y), inner);
+        let p = pe.ring.as_mut().unwrap().next_point(&mut w.rng, (tp.x, tp.y), inner);
         pe.wait_until = 0;
         *walk = walk_to(w, id, V2::new(p.0, p.1), -1.0);
     }
