@@ -850,9 +850,13 @@ impl World {
     }
 
     /// DeleteProductionRequestUserAction (ctor 0x636060): the request is
-    /// found by its tag (0x5af970), its kingdom is refunded the price the
-    /// request holds (+0x54, through 0x656080) and the request is erased
-    /// (0x5b0a30) [R]. The port refunds the shop's price of the hero or the
+    /// found by the building's id and the name (0x5af970), the player's
+    /// kingdom is refunded the price the request holds (+0x54; with no
+    /// request found, the shop's current price 0x57ddb0 / 0x57c6a0) through
+    /// 0x656080 when it is at least 1e-5, a request with +0x58 clear also
+    /// lowers a per-building count (map on extender 0xacfbbc, 0x5800a0;
+    /// meaning not traced), and the request is erased (0x5b0a30) [O]. The
+    /// port refunds the shop's price of the hero or the
     /// invention [I: the request's stored price is that price unless the
     /// shop changed it meanwhile].
     pub fn cancel_production(&mut self, building: Id, index: usize) -> bool {
