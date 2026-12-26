@@ -33,9 +33,12 @@
 //      since the last Build or quant line are not empty and a Build ran in
 //      it or the line before was a Build's (the load quant's tail).
 //   'timers' on every 'b' line: the random-phase starts of scene.dll's
-//      periodic timers (0x10013300 with its draw flag set, thiscall: the
-//      timer, float period, char draw [O, REA decompile]) since the last
-//      line, by return address.
+//      periodic timers since the last line, by the caller of the check
+//      0x10013410 (thiscall: the timer, float period [O, REA decompile]; a
+//      timer of 0 starts, 0x10013300 drawing its phase), keyed
+//      'synced ' or 'std ' (whether the synced counter moved in the call)
+//      plus 'module:address of the return' plus '/period'. (Run H hooked
+//      0x10013300, whose only caller is 0x10013410, so it saw one key.)
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-loadsteps.jsonl', 'w');
@@ -129,15 +132,28 @@ for (const [at, site] of scanOnly ? [] : readers) {
   try { Interceptor.attach(at, function () { settle(); last = site; }); } catch (e) { bad.push(site + ':' + e); }
 }
 if (!scanOnly) {
-  const tstart = Process.getModuleByName('scene.dll').base.add(0x13300);
-  if (tstart.readU8() === 0x83) {
-    Interceptor.attach(tstart, {
-      onEnter(args) {
-        if (this.context.esp.add(8).readU8() === 0) return;
-        const k = this.returnAddress.toString();
+  const sc = Process.getModuleByName('scene.dll');
+  const check = sc.base.add(0x13410);
+  if (check.readU8() === 0x51 || check.readU8() === 0x83 || check.readU8() === 0x8b || check.readU8() === 0x55) {
+    Interceptor.attach(check, {
+      onEnter() {
+        if (this.context.ecx.readU32() !== 0) return;
+        const ra = this.returnAddress;
+        const m = Process.findModuleByAddress(ra);
+        const per = this.context.esp.add(4).readFloat();
+        this.k = (m ? m.name.split('.')[0] + ':0x' + ra.sub(m.base).add(0x10000000).toString(16) : ra.toString()) + '/' + per.toFixed(4);
+        this.c = count();
+      },
+      onLeave() {
+        if (this.k === undefined) return;
+        // Synced when the synced counter moved in the call; else the
+        // variable pointed at xRnd::std (rendering).
+        const k = (count() !== this.c ? 'synced ' : 'std ') + this.k;
         timers[k] = (timers[k] || 0) + 1;
       },
     });
+  } else {
+    out.write(JSON.stringify({ ev: 'timers-skip', b: check.readU8() }) + '\n');
   }
   const build = Process.getModuleByName('scene.dll').base.add(0xfaee0);
   Interceptor.attach(build, {
