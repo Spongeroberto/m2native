@@ -244,7 +244,8 @@ impl Panels {
                     return;
                 }
             }
-            // 0x5ccca0 on 0x6ad13f (0x61a3f0 spawned a lord): the lord's
+            // 0x5ccca0 on 0x6ad13f (raised by 0x61a3f0, the lord preview
+            // maker; the port gives it on the summon [I]): the lord's
             // row `#ui_Log_lord<block>%s</block>` for any kingdom, as the
             // game does not check it; it replaces the hero's join row. The
             // game's advisor line #LordCame_Adviser_ask is left out [I].

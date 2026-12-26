@@ -586,7 +586,11 @@ pub enum Event {
     /// The script's "change fraction" moved an entity to `kingdom`
     /// (0x6988b0 raises 0x6ad0c3 per entity).
     KingdomChanged { id: Id, kingdom: usize },
-    /// A lord came out of the Hall of Lords (0x61a3f0 raises 0x6ad13f).
+    /// A lord came out of the Hall of Lords. The game's 0x6ad13f (the
+    /// lord row's event) is raised by 0x61a3f0, which makes a lord's
+    /// preview unit (transfer window, hero-list click 0x5d01b0); the summon
+    /// 0x4d9ed0 raises 0x32e4 instead [O]. The port raises this on the
+    /// summon [I].
     LordCame(Id),
     /// LootPickup::Open (0x725f70) opened a chest: sound event 0xd
     /// (chest_opening) through 0x679e30.

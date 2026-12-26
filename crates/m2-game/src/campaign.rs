@@ -409,6 +409,48 @@ mod tests {
     /// Every shipped campaign parses and its first levels are reachable;
     /// walking each campaign by always finishing the first available level
     /// ends with every level that has a map folder complete or closed.
+    /// The levels of Campaign_01 in a profile the game wrote: name, last
+    /// result, hidden.
+    fn profile_levels(text: &str) -> Vec<(String, i32, bool)> {
+        let start = text.find("{name \"Campaign_01\"}").expect("Campaign_01 in the profile");
+        let end = text[start..].find("{lord").map_or(text.len(), |e| start + e);
+        text[start..end]
+            .split("{level")
+            .skip(1)
+            .map(|b| {
+                let name = b.split('"').nth(1).unwrap_or_default().to_owned();
+                let r = b.split("{last_complete_result").nth(1).and_then(|x| x.split('}').next()).and_then(|x| x.trim().parse().ok()).unwrap_or(NO_MEDAL);
+                (name, r, b.contains("{hidden}"))
+            })
+            .collect()
+    }
+
+    /// Campaign_01 against the profiles the game wrote in the lords runs
+    /// (`M2_CAMPAIGN_PROFILES`: three profile files separated by `;`, from
+    /// [R lords-28268, lords-32864, lords-33436]): the sandbox profile with
+    /// only `intro` done, then after winning 12_tradepost (the win user
+    /// action, gold, result 3), then after winning 21_gasterbaters. Every
+    /// level's result and hidden flag is the port's after the same wins.
+    #[test]
+    fn install_campaign_progress_matches_the_game() {
+        let Ok(paths) = std::env::var("M2_CAMPAIGN_PROFILES") else { return };
+        let Some(vfs) = crate::install::vfs() else { return };
+        let c = Campaign::all(&vfs).into_iter().find(|c| c.name == "Campaign_01").unwrap();
+        let mut p = c.start();
+        let wins = [&["intro"][..], &["12_tradepost"], &["21_gasterbaters"]];
+        for (path, won) in paths.split(';').zip(wins) {
+            for w in won {
+                c.complete(&mut p, c.level(w).unwrap(), 3, &|_| true);
+            }
+            let game = profile_levels(&std::fs::read_to_string(path).unwrap());
+            assert_eq!(game.len(), c.levels.len(), "{path}");
+            for (name, result, hidden) in game {
+                let i = c.level(&name).unwrap();
+                assert_eq!((p.result[i], p.hidden[i]), (result, hidden), "{path}: {name}");
+            }
+        }
+    }
+
     #[test]
     fn install_campaigns() {
         let Some(vfs) = crate::install::vfs() else { return };

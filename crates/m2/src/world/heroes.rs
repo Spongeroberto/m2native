@@ -1259,11 +1259,14 @@ impl World {
             (h.door.or(h.approach).unwrap_or(h.pos), h.pos)
         };
         let id = self.spawn_unit_at(&rec.unit_type, at, Some(k), None)?;
+        // The direction as x87 code normalises it: the squared length
+        // stored as a float, root and quotients rounded once [R lords-33436:
+        // these are the game's bits; f32 division is an ulp off].
         let (fx, fy) = (at.x - hall_pos.x, at.y - hall_pos.y);
-        let l = (fx * fx + fy * fy).sqrt();
+        let l = ((fx as f64 * fx as f64 + fy as f64 * fy as f64) as f32 as f64).sqrt();
         if l > 0.01 {
             if let Some(e) = self.ents.get_mut(&id) {
-                e.fwd = V2::new(fx / l, fy / l);
+                e.fwd = V2::new((fx as f64 / l) as f32, (fy as f64 / l) as f32);
             }
         }
         self.apply_lord(id, &rec);
@@ -1325,14 +1328,28 @@ impl World {
     /// under its lord id, then `selected` (if any) becomes this mission's
     /// lord. The caller stores `roster` in the profile.
     pub fn commit_lords(&self, k: usize, selected: Option<Id>, roster: &mut LordRoster) {
+        self.capture_living_lords(k, roster);
+        if let Some(r) = selected.and_then(|s| self.capture_lord(s, &self.mission_name())) {
+            roster.commit(r);
+        }
+    }
+
+    /// Every living unit of kingdom `k` that is a lord whose id names a
+    /// record is captured into it (0x71f6e0), in unit order; the last one
+    /// wins. The game runs this when the transfer window opens (0x4d9d20,
+    /// from Open 0x61c7a0 and 0x613f40) and again at the head of the
+    /// commit 0x62e1c0 [O]. The commit's walk also meets the window's
+    /// preview units (0x61a3f0: made from the record, never in the scene,
+    /// in the player's kingdom, lord-tagged), after the real lord; each
+    /// gives back the record it was made from, so the port leaves them
+    /// out [R: lords-13228, the commit captured lord, preview, preview
+    /// with the same level 15 and exp 248.93].
+    pub fn capture_living_lords(&self, k: usize, roster: &mut LordRoster) {
         let living: Vec<(Id, String)> = self.ents.values().filter(|e| e.alive && e.kingdom == Some(k)).filter_map(|e| self.lord_id(e.id).map(|l| (e.id, l.to_owned()))).collect();
         for (id, m) in living {
             if let Some(r) = self.capture_lord(id, &m) {
                 roster.commit(r);
             }
-        }
-        if let Some(r) = selected.and_then(|s| self.capture_lord(s, &self.mission_name())) {
-            roster.commit(r);
         }
     }
 

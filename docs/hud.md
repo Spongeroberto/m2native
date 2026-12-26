@@ -150,7 +150,8 @@ last such row, a treasury at or under `min_catle_money` gives
 `#ui_Log_treasure` (the game adds an advisor line #MoreTaxes_Adviser_ask /
 #TreasuryEmplty_Adviser_ask drawn from xRnd::std; the port leaves it out
 so the world's draws stay untouched [I]). A summoned lord
-(0x61a3f0 raises 0x6ad13f) gives `#ui_Log_lord<block>%s</block>` with the
+gives (in the port [I]; the game's 0x6ad13f comes from 0x61a3f0, the
+lord preview maker, while the summon 0x4d9ed0 raises 0x32e4 [O]) `#ui_Log_lord<block>%s</block>` with the
 lord's name; a script `change fraction` (0x6988b0 raises 0x6ad0c3) of a
 building to the player gives `#ui_Log_buildingjoin` and of a hero
 `#ui_Log_herojoin` (handler 0x5ccca0, jump table 0x5cf4b8; tags "building"
