@@ -906,6 +906,7 @@ impl World {
             .map(|o| super::nav::Outline {
                 name: o.name.clone(),
                 radius: o.radius,
+                class: o.class,
                 verts: o.verts.iter().map(|v| V2::new(e.pos.x + v.x * e.fwd.x + v.y * side.x, e.pos.y + v.x * e.fwd.y + v.y * side.y)).collect(),
             })
             .collect()

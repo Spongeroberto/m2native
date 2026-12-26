@@ -31,6 +31,7 @@ pub mod mp;
 pub mod mstate;
 pub mod names;
 pub mod nav;
+pub mod navsave;
 pub mod orders;
 pub mod orignodes;
 pub mod origsave;
@@ -1003,7 +1004,7 @@ impl World {
                     let p = m.transform([v.x, v.y, 0.0]);
                     V2::new(p[0], p[1])
                 });
-                outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts: verts.collect() });
+                outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts: verts.collect(), class: o.class });
                 owner_of.push(id);
             }
             if d.permit_body && !d.obstacles.is_empty() {
@@ -1344,6 +1345,8 @@ impl World {
         }
         // The visors' first explore (their first NC_Quant).
         w.update_fog();
+        // What a save's network changes are made against.
+        w.nav.keep_base();
         Ok(w)
     }
 

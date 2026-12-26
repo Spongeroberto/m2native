@@ -39,8 +39,47 @@ const NETWORKS: [(&str, f32); 7] = [
 ];
 /// Cost of an impassable obstacle for the profile (`-1` in pp_profiles, as stored).
 pub const BLOCKED: f32 = 100000.0;
-/// Per-slot costs of a building obstacle (one network, impassable).
-const COSTS: [f32; 8] = [BLOCKED, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+/// The index of "medium" in [`NETWORKS`].
+pub const MEDIUM: usize = 1;
+
+/// The profile of each network (`set/pp_profiles.set`, one profile per
+/// network): DEFAULT medium, DEFAULT_1 medium_1, DEFAULT_0_5 medium_0_5,
+/// DEFAULT_1_5 medium_1_5, DEFAULT_DESTROYER medium_destroyer_1,
+/// DESTROYER_1_5 medium_destroyer_1_5, DONT_DELETE_MODIFY
+/// dont_delete_modify. A def names its profile with `pathprofile`
+/// (DEFAULT when it has none) [O data].
+pub fn network_of_profile(name: &str) -> usize {
+    match name.to_ascii_uppercase().as_str() {
+        "DONT_DELETE_MODIFY" => 0,
+        "DEFAULT_0_5" => 2,
+        "DEFAULT_1" => 3,
+        "DEFAULT_1_5" => 4,
+        "DEFAULT_DESTROYER" => 5,
+        "DESTROYER_1_5" => 6,
+        _ => MEDIUM,
+    }
+}
+
+/// The network's cost of an obstacle of `class` (`set/obstacles.set`:
+/// nothing 0, fly_over 1, destructable 2, no_pass 3). pp_profiles.set
+/// prices destructable 1 for the two destroyer profiles, but the game's
+/// seven networks of single_01 hold the same 5,770 obstacles at the same
+/// costs (100000 for every entity obstacle) [R m2oracle-pnet-10548, all
+/// 7 networks], so every class but `nothing` blocks in every network
+/// [I: which profile prices a network's slot is not traced]. Class 0xFF
+/// (no `ObstacleID`) blocks as before [I: 0x100f9fa0 skips it, but the
+/// port's load counts match the game's with it inserted].
+pub fn class_cost(_net: usize, class: u8) -> f32 {
+    match class {
+        m2_sim::pather::obstacle::NOTHING => 0.0,
+        _ => BLOCKED,
+    }
+}
+
+/// Per-slot costs of an obstacle of `class` in network `net` (one slot).
+fn costs(net: usize, class: u8) -> [f32; 8] {
+    [class_cost(net, class), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+}
 /// The tasks' cost limit (recorded `maxCost`, 100000): a search never
 /// crosses an obstacle.
 pub const MAX_COST: f32 = 100000.0;
@@ -52,23 +91,26 @@ pub struct Nav {
     pub rect: [f32; 4],
     pub obstacles: usize,
     /// The network changed since the map load (buildings raised or
-    /// destroyed): a save stores it whole, as it can no longer be rebuilt
-    /// from the map alone.
+    /// destroyed): a save stores the changes, as it can no longer be
+    /// rebuilt from the map alone.
     pub edited: bool,
     /// The other networks of pp_profiles.set (NETWORKS order without
-    /// "medium"): no path is searched in them, but they take every
-    /// obstacle and landscape change "medium" takes and rebuild their
-    /// blocks from the synced generator as the game's do.
+    /// "medium"), built in full: a walker searches its paths in its own
+    /// profile's network ([`Nav::net_of`]). They take every obstacle and
+    /// landscape change "medium" takes and rebuild their blocks from the
+    /// synced generator as the game's do.
     pub shadow: Vec<Shadow>,
     /// The entity areas the passage cost meets (`xSpatial` zones), as the
     /// outlines the obstacles were inflated from, by "medium" obstacle.
     pub areas: BTreeMap<u32, Vec<V2>>,
+    /// The networks as the map load left them (not saved): a save stores
+    /// only what changed since ([`super::navsave`]).
+    pub base: Option<std::rc::Rc<super::navsave::NavBase>>,
 }
 
-/// A network kept for its rebuild draws, with the index each "medium"
-/// obstacle has in it. It holds obstacles and block edges only: a
-/// block's BSP draws depend on its segments alone, so no tree, node or
-/// portal is made or saved.
+/// A network other than "medium", with the index each "medium" obstacle
+/// has in it. (Saves before 2026-12-26 kept obstacles and block edges
+/// only; [`Nav::complete`] builds those in full.)
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Shadow {
     pub net: Network,
@@ -82,6 +124,8 @@ pub struct Outline {
     pub name: String,
     pub radius: f32,
     pub verts: Vec<V2>,
+    /// The obstacle class (the def's `ObstacleID`, `m2_sim::pather::obstacle`).
+    pub class: u8,
 }
 
 impl Outline {
@@ -115,7 +159,7 @@ impl Outline {
     }
 
     fn ccw_shape(&self) -> Option<Shape> {
-        let mut o = Outline { name: String::new(), radius: self.radius, verts: self.verts.clone() };
+        let mut o = Outline { name: String::new(), radius: self.radius, verts: self.verts.clone(), class: self.class };
         if o.area2() < 0.0 {
             o.verts.reverse();
         }
@@ -148,25 +192,22 @@ impl Nav {
     /// The game builds one network per network name of `set/pp_profiles.set`,
     /// in sorted order (event 0x3305, missions.md §8.2: 7 BSP builds from the
     /// synced generator at level load, radius in the recorded inputs 1.0,
-    /// 0.8, 0.5, 1.0, 1.5, 1.0, 1.5 [R m2oracle-pnet]). The port searches
-    /// paths in "medium" only; the others are kept as [`Shadow`]s for
-    /// their rebuild draws in play [I: the destroyers' destructable cost 1
-    /// is taken as impassable, as the outlines carry no class].
+    /// 0.8, 0.5, 1.0, 1.5, 1.0, 1.5 [R m2oracle-pnet]). Each obstacle has
+    /// its class's cost in each network's profile ([`class_cost`]).
     pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Nav, Vec<Option<u32>>) {
         // The obstacles take no draws, so the seven networks get theirs at
         // once; the builds then draw in name order as the game's do.
         let mut nets: Vec<_> = std::thread::scope(|sc| {
-            let hs: Vec<_> = NETWORKS.iter().map(|&(_, r)| sc.spawn(move || Self::network(world, r, outlines, terrain))).collect();
+            let hs: Vec<_> = NETWORKS.iter().enumerate().map(|(k, &(_, r))| sc.spawn(move || Self::network(world, k, r, outlines, terrain))).collect();
             hs.into_iter().map(|h| h.join().expect("network obstacles")).collect()
         });
         let mut kept = None;
         let mut others = Vec::new();
         for ((name, _), (mut net, n, idx)) in NETWORKS.iter().zip(nets.drain(..)) {
+            net.build(rng);
             if *name == "medium" {
-                net.build(rng);
                 kept = Some((net, n, idx));
             } else {
-                net.build_draws(rng);
                 others.push((net, idx));
             }
         }
@@ -176,11 +217,11 @@ impl Nav {
             .map(|(s, sidx)| Shadow { net: s, links: idx.iter().zip(&sidx).filter_map(|(a, b)| Some(((*a)?, (*b)?))).collect() })
             .collect();
         let areas = idx.iter().zip(outlines).filter_map(|(i, o)| Some(((*i)?, o.ccw_shape().map(|_| o.ccw_verts())?))).collect();
-        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas }, idx)
+        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas, base: None }, idx)
     }
 
     /// One network with its obstacles, not built yet.
-    fn network(world: [f32; 4], radius: f32, outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>) -> (Network, usize, Vec<Option<u32>>) {
+    fn network(world: [f32; 4], k: usize, radius: f32, outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>) -> (Network, usize, Vec<Option<u32>>) {
         let nx = ((world[2] - world[0]) / GRID).ceil().max(1.0) as usize;
         let ny = ((world[3] - world[1]) / GRID).ceil().max(1.0) as usize;
         let mut net = Network {
@@ -203,7 +244,8 @@ impl Nav {
         let mut n = 0;
         let mut idx = Vec::with_capacity(outlines.len());
         for o in outlines {
-            let i = o.ccw_shape().and_then(|s| net.insert_shape(&s, &COSTS, false)).map(|i| i as u32);
+            let c = costs(k, o.class);
+            let i = if c[0] == 0.0 { None } else { o.ccw_shape().and_then(|s| net.insert_shape(&s, &c, false)).map(|i| i as u32) };
             n += i.is_some() as usize;
             idx.push(i);
         }
@@ -228,9 +270,14 @@ impl Nav {
         // 0x100fab60 inserts into every network in turn [O].
         for o in outlines {
             let Some(shape) = o.ccw_shape() else { continue };
-            let mine = net.insert_obstacle(&shape, &COSTS, false);
-            for sh in &mut self.shadow {
-                if let Some(j) = sh.net.insert_obstacle(&shape, &COSTS, false) {
+            let c = costs(MEDIUM, o.class);
+            let mine = if c[0] == 0.0 { None } else { net.insert_obstacle(&shape, &c, false) };
+            for (k, sh) in self.shadow.iter_mut().enumerate() {
+                let c = costs(Self::shadow_network(k), o.class);
+                if c[0] == 0.0 {
+                    continue;
+                }
+                if let Some(j) = sh.net.insert_obstacle(&shape, &c, false) {
                     if actor {
                         sh.net.obstacles[j].flags |= 2;
                     }
@@ -281,27 +328,64 @@ impl Nav {
         let n = self.shadow.len().min(1);
         let (first, rest) = self.shadow.split_at_mut(n);
         for sh in first {
-            sh.net.apply_pending_draws(rng);
+            sh.net.apply_pending(rng);
         }
         if let Some(net) = &mut self.net {
             net.apply_pending(rng);
         }
         for sh in rest {
-            sh.net.apply_pending_draws(rng);
+            sh.net.apply_pending(rng);
+        }
+    }
+
+    /// The [`NETWORKS`] index of shadow `k`.
+    pub fn shadow_network(k: usize) -> usize {
+        if k < MEDIUM { k } else { k + 1 }
+    }
+
+    /// Network `k` of [`NETWORKS`] ("medium" when `k` is out of range).
+    pub fn net_of(&self, k: usize) -> Option<&Network> {
+        match k {
+            MEDIUM => self.net.as_ref(),
+            k if k < MEDIUM => self.shadow.get(k).map(|s| &s.net).or(self.net.as_ref()),
+            k => self.shadow.get(k - 1).map(|s| &s.net).or(self.net.as_ref()),
+        }
+    }
+
+    /// The radius network `k` was built for (the walker's query radius).
+    pub fn radius(k: usize) -> f32 {
+        NETWORKS.get(k).map_or(PROFILE_RADIUS, |n| n.1)
+    }
+
+    /// Networks restored from a save that kept their obstacles and block
+    /// edges only (saves before per-profile paths): build their trees,
+    /// nodes and portals. [I: from a generator of their own, so the synced
+    /// one is untouched; the BSP is not the one the game would have.]
+    pub fn complete(&mut self) {
+        for sh in &mut self.shadow {
+            if sh.net.nodes.is_empty() && !sh.net.blocks.is_empty() {
+                let mut own = Lcg::new(0x5eed);
+                sh.net.build(&mut own);
+            }
         }
     }
 
     /// No network (straight paths only).
     #[cfg(test)]
     pub fn none(pather: [f32; 4]) -> Nav {
-        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new() }
+        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new(), base: None }
     }
 
     /// Inside an entity obstacle. The terrain regions (owned boxes) are
     /// left to [`super::World::blocked`], which reads the sample under the
     /// point instead of the block's hundreds of boxes.
     pub fn blocked(&self, p: V2) -> bool {
-        let Some(net) = &self.net else { return false };
+        self.blocked_in(MEDIUM, p)
+    }
+
+    /// [`Self::blocked`] in network `k`.
+    pub fn blocked_in(&self, k: usize, p: V2) -> bool {
+        let Some(net) = self.net_of(k) else { return false };
         let bx = ((p.x - net.origin.x) / net.size).floor() as i64;
         let by = ((p.y - net.origin.y) / net.size).floor() as i64;
         if bx < 0 || by < 0 || bx >= net.nx as i64 || by >= net.ny as i64 {
@@ -316,7 +400,12 @@ impl Nav {
 
     /// Waypoints from `from` to `to` (both included), or None when no path.
     pub fn path(&self, from: V2, to: V2, radius: f32) -> Option<Vec<V2>> {
-        let Some(net) = &self.net else { return Some(vec![from, to]) };
+        self.path_in(MEDIUM, from, to, radius)
+    }
+
+    /// [`Self::path`] in network `k`.
+    pub fn path_in(&self, k: usize, from: V2, to: V2, radius: f32) -> Option<Vec<V2>> {
+        let Some(net) = self.net_of(k) else { return Some(vec![from, to]) };
         // Recorded walk queries are all partial with the 100000 limit: the
         // unit walks as close as it can get.
         let q = Query { from, to, rect: self.rect, slot: 0, radius, partial: true, smooth: true, max_cost: MAX_COST };
@@ -343,10 +432,10 @@ impl Nav {
 /// find a path: the network locates its start in a node priced blocked.
 /// The game's repaths after a blocked step (n = repathCount > 0, which
 /// also widens the arrive radius) are not modelled.
-fn escape_path(nav: &Nav, pos: V2, dest: V2, radius: f32, rng: &mut Lcg) -> Option<Vec<V2>> {
+fn escape_path(nav: &Nav, net: usize, pos: V2, dest: V2, radius: f32, rng: &mut Lcg) -> Option<Vec<V2>> {
     for k in [0, 5] {
-        let from = escape_point(nav, pos, radius, k, 5, rng);
-        let tail = nav.path(from.unwrap_or(pos), dest, radius);
+        let from = escape_point(nav, net, pos, radius, k, 5, rng);
+        let tail = nav.path_in(net, from.unwrap_or(pos), dest, radius);
         if let Some(mut pts) = tail {
             // 0x4bb910: the straight leg out, then the normal search from
             // its end, attached.
@@ -362,7 +451,7 @@ fn escape_path(nav: &Nav, pos: V2, dest: V2, radius: f32, rng: &mut Lcg) -> Opti
 /// 0x4bae00: up to `tries` points around `pos`, two synced draws each:
 /// distance `((x>>8)*2^-25 + 0.5) * 1.7^k * radius`, angle
 /// `(x>>8)*2pi/2^24`; the first one not blocked [O].
-fn escape_point(nav: &Nav, pos: V2, radius: f32, k: u32, tries: u32, rng: &mut Lcg) -> Option<V2> {
+fn escape_point(nav: &Nav, net: usize, pos: V2, radius: f32, k: u32, tries: u32, rng: &mut Lcg) -> Option<V2> {
     // 1.7^k by squaring, in f32.
     let (mut base, mut pow, mut e) = (1.7f32, 1.0f32, k);
     loop {
@@ -380,7 +469,7 @@ fn escape_point(nav: &Nav, pos: V2, radius: f32, k: u32, tries: u32, rng: &mut L
         let a = (rng.next_raw() >> 8) as f32 * 3.745_070_4e-7;
         let a = a as f64;
         let p = V2::new(pos.x + (a.cos() as f32) * d, d * (a.sin() as f32) + pos.y);
-        if !nav.blocked(p) {
+        if !nav.blocked_in(net, p) {
             return Some(p);
         }
     }
@@ -429,6 +518,9 @@ impl Motion {
 
     /// FindPath + BuildLocomotion: a curve from `pos` (facing `fwd`) to `dest`.
     pub fn walk(&mut self, nav: &Nav, pos: V2, fwd: V2, dest: V2, stop_dist: f32, dest_ok: bool, mut pass: Option<&mut Passage<'_>>) -> u32 {
+        // The walker's network and its profile radius (the query's).
+        let net = pass.as_deref().map_or(MEDIUM, |p| p.net);
+        let radius = if net == MEDIUM { self.radius } else { Nav::radius(net) };
         let handle = self.handle();
         // The new curve starts where the unit stands, avoidance offset
         // included, so the offset starts again from zero ([I]: not traced).
@@ -436,10 +528,10 @@ impl Motion {
         let mut m = Move { handle, status: 0, stop_dist, segs: Vec::new(), ctl: None, armed: false, face: None };
         let pts = if !dest_ok {
             None
-        } else if let Some(p) = pass.as_deref_mut().filter(|_| nav.blocked(pos)) {
-            escape_path(nav, pos, dest, self.radius, p.rng)
+        } else if let Some(p) = pass.as_deref_mut().filter(|_| nav.blocked_in(net, pos)) {
+            escape_path(nav, net, pos, dest, radius, p.rng)
         } else {
-            nav.path(pos, dest, self.radius)
+            nav.path_in(net, pos, dest, radius)
         };
         match pts {
             None => m.status = bits::NOT_FOUND | bits::FAILED,
@@ -645,6 +737,9 @@ pub struct Passage<'a> {
     pub grid: &'a CostGrid,
     pub tabs: CostTables,
     pub rng: &'a mut Lcg,
+    /// The walker's network ([`NETWORKS`] index): its profile prices the
+    /// areas met.
+    pub net: usize,
 }
 
 /// 0x101aed40: the passage walk's mean step (m).
@@ -659,23 +754,27 @@ impl Passage<'_> {
 
     /// The whole trajectory's cost reaches 100000.
     pub fn blocked(&mut self, nav: &Nav, t: &Traj) -> bool {
-        let (cost, _) = m2_sim::cost::passage(self.grid, &self.tabs, t, 0.0, 1.0, PASSAGE_STEP, self.rng, |a, b| if nav.meets_area(a, b) { m2_sim::cost::BLOCKED as f64 } else { 0.0 });
+        let (cost, _) = m2_sim::cost::passage(self.grid, &self.tabs, t, 0.0, 1.0, PASSAGE_STEP, self.rng, |a, b| nav.area_cost(self.net, a, b) as f64);
         cost >= m2_sim::cost::BLOCKED
     }
 }
 
 impl Nav {
-    /// A step from `a` to `b` meets an entity area (`xSpatial::eArea::
-    /// Intersect` of the step's segment, scene 0x100eec10). Every area's
-    /// class costs 100000 in the walkers' profiles (pp_profiles.set prices
-    /// only "nothing"), so meeting one blocks. [I: the areas are the
-    /// outlines the obstacles came from, rounded corners left out; units'
-    /// areas are not kept, and the walker is never in the handle in the
-    /// shipped game (docs/simulation.md), so no area is skipped as its own.]
-    pub fn meets_area(&self, a: V2, b: V2) -> bool {
-        let Some(net) = &self.net else { return false };
+    /// The cost of the entity areas (`xSpatial::eArea::Intersect` of the
+    /// step's segment, scene 0x100eec10) a step from `a` to `b` meets for a walker of
+    /// network `k`: the dearest area's class cost in its profile
+    /// (`eProfile::ObstacleCost` 0x1005f2a0 from PassageCost 0x100ee9f0)
+    /// [O], read off the obstacle the area made in that network (100000
+    /// for every class met, [`class_cost`]). [I: the areas are the outlines the obstacles came from,
+    /// rounded corners left out; units' areas are not kept, and the walker
+    /// is never in the handle in the shipped game (docs/simulation.md), so
+    /// no area is skipped as its own; the dearest, not the sum, of several
+    /// met at one step.]
+    pub fn area_cost(&self, k: usize, a: V2, b: V2) -> f32 {
+        let Some(net) = &self.net else { return 0.0 };
         let (lo, hi) = (V2::new(a.x.min(b.x), a.y.min(b.y)), V2::new(a.x.max(b.x), a.y.max(b.y)));
         let cell = |v: f32, o: f32, n: usize| (((v - o) / net.size).floor() as i64).clamp(0, n as i64 - 1) as usize;
+        let mut best = 0.0f32;
         let (x0, x1) = (cell(lo.x, net.origin.x, net.nx), cell(hi.x, net.origin.x, net.nx));
         let (y0, y1) = (cell(lo.y, net.origin.y, net.ny), cell(hi.y, net.origin.y, net.ny));
         for y in y0..=y1 {
@@ -683,13 +782,28 @@ impl Nav {
                 for &o in &net.blocks[y * net.nx + x].obstacles {
                     if let Some(poly) = self.areas.get(&(o as u32)) {
                         if segment_meets_polygon(a, b, poly) {
-                            return true;
+                            let c = self.area_class_cost(k, o as u32);
+                            if c >= BLOCKED {
+                                return c;
+                            }
+                            best = best.max(c);
                         }
                     }
                 }
             }
         }
-        false
+        best
+    }
+
+    /// The cost in network `k` of the obstacle "medium" obstacle `o` made.
+    fn area_class_cost(&self, k: usize, o: u32) -> f32 {
+        let first = |n: &Network, i: u32| n.obstacles.get(i as usize).and_then(|ob| ob.costs.first().copied()).unwrap_or(0.0);
+        if k == MEDIUM {
+            return self.net.as_ref().map_or(0.0, |n| first(n, o));
+        }
+        let s = if k < MEDIUM { k } else { k - 1 };
+        let Some(sh) = self.shadow.get(s) else { return self.net.as_ref().map_or(0.0, |n| first(n, o)) };
+        sh.links.get(&o).map_or(0.0, |&j| first(&sh.net, j))
     }
 }
 
@@ -735,7 +849,7 @@ mod tests {
     use super::*;
 
     fn square(cx: f32, cy: f32, h: f32) -> Outline {
-        Outline { name: String::new(), radius: 0.0, verts: vec![V2::new(cx - h, cy - h), V2::new(cx + h, cy - h), V2::new(cx + h, cy + h), V2::new(cx - h, cy + h)] }
+        Outline { name: String::new(), radius: 0.0, verts: vec![V2::new(cx - h, cy - h), V2::new(cx + h, cy - h), V2::new(cx + h, cy + h), V2::new(cx - h, cy + h)], class: m2_sim::pather::obstacle::NO_PASS }
     }
 
     /// The terrain regions of single_01 against the ones the game put into
@@ -837,7 +951,7 @@ mod tests {
 
     /// A wall across the map, from (cx, 0) to (cx, 100), with a gap at the top.
     fn wall(cx: f32) -> Outline {
-        Outline { name: "obstacle_l0_1".into(), radius: 0.0, verts: vec![V2::new(cx - 2.0, -5.0), V2::new(cx + 2.0, -5.0), V2::new(cx + 2.0, 80.0), V2::new(cx - 2.0, 80.0)] }
+        Outline { name: "obstacle_l0_1".into(), radius: 0.0, verts: vec![V2::new(cx - 2.0, -5.0), V2::new(cx + 2.0, -5.0), V2::new(cx + 2.0, 80.0), V2::new(cx - 2.0, 80.0)], class: m2_sim::pather::obstacle::NO_PASS }
     }
 
     fn length(p: &[V2]) -> f32 {
@@ -894,8 +1008,8 @@ mod tests {
     #[test]
     fn zone_levels() {
         assert_eq!(wall(0.0).level(), Some(0));
-        assert_eq!(Outline { name: "obstacle_l12_3".into(), radius: 0.0, verts: vec![] }.level(), Some(12));
-        assert_eq!(Outline { name: "obstacle".into(), radius: 0.0, verts: vec![] }.level(), None);
+        assert_eq!(Outline { name: "obstacle_l12_3".into(), radius: 0.0, verts: vec![], class: 0 }.level(), Some(12));
+        assert_eq!(Outline { name: "obstacle".into(), radius: 0.0, verts: vec![], class: 0 }.level(), None);
     }
 
     #[test]

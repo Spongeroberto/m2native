@@ -559,8 +559,8 @@ mod save_tests {
     use std::sync::Arc;
 
     /// A mid-game save after the bot built for five minutes and two of its
-    /// buildings were destroyed: the networks (with the six shadows) are
-    /// stored, and after one more destroyed in both, the restored world
+    /// buildings were destroyed: the networks' changes (with the six
+    /// shadows') are stored, and after one more destroyed in both, the restored world
     /// draws as the one that ran on.
     #[test]
     fn install_kingdom_bot_save_keeps_the_network_draws() {
@@ -594,8 +594,8 @@ mod save_tests {
         let bytes = w.state().unwrap();
         let t = std::time::Instant::now();
         let mut r = World::restore(vfs.clone(), 0.0, &bytes).unwrap();
-        let shadow = postcard::to_allocvec(&w.nav.shadow).unwrap().len();
-        eprintln!("mid-game save {} bytes ({} of them the six shadow networks), restore {:.2} s", bytes.len(), shadow, t.elapsed().as_secs_f32());
+        let whole = postcard::to_allocvec(&(&w.nav.net, &w.nav.shadow)).unwrap().len();
+        eprintln!("mid-game save {} bytes (the seven networks whole would be {whole}), restore {:.2} s", bytes.len(), t.elapsed().as_secs_f32());
         w.kill(built[2], None);
         r.kill(built[2], None);
         for _ in 0..(60 * 1000 / crate::world::TICK_MS) {

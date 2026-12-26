@@ -1824,6 +1824,11 @@ fn install_hall_of_lords() {
     let lord = n.ents.values().find(|e| n.lord_id(e.id) == Some("single_01")).map(|e| e.id).expect("the lord came");
     assert_eq!(n.ents[&lord].fighter.level.level, 5);
     assert_eq!(n.treasury(Some(k)), gold - hire * 3.0);
+    // On the hall's door point, facing away from the hall (0x4da040).
+    let (door, hp) = (n.ents[&hall].door.expect("a door"), n.ents[&hall].pos);
+    assert_eq!(n.ents[&lord].pos, door);
+    let f = n.ents[&lord].fwd;
+    assert!(f.x * (door.x - hp.x) + f.y * (door.y - hp.y) > 0.0, "faces out");
     assert!(n.lord_offers(k).is_empty(), "a present lord is not offered again");
     assert!(!n.can_summon(hall));
     let bytes = n.state().unwrap();
@@ -3299,4 +3304,52 @@ fn trigger_trace() {
         w.quant(TICK_MS);
     }
     eprintln!("TRIGGER_END {}", w.now());
+}
+
+/// A save keeps the networks' changes since the map load (STATE_VERSION 35)
+/// and puts them back exactly: the restored networks equal the saved ones
+/// and, after one more building destroyed in both, the restored world draws
+/// as the one that ran on, its networks the same. A version 34 save (the
+/// networks whole) restores the same way, and one from before 2026-12-26,
+/// whose shadows have no trees, nodes or portals, gets them built
+/// ([`super::nav::Nav::complete`]) and draws on as well.
+#[test]
+fn install_saved_network_changes_restore_exactly() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let mut w = World::load(vfs.clone(), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+    let houses: Vec<Id> = w.ents.values().filter(|e| e.alive && e.kind == Kind::Building && !e.has_class("castle") && !e.obstacles.is_empty()).map(|e| e.id).collect();
+    assert!(houses.len() >= 2, "{} buildings", houses.len());
+    w.kill(houses[0], None);
+    for _ in 0..(10 * 1000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    assert!(w.nav.edited);
+    let nets = |x: &World| postcard::to_allocvec(&(&x.nav.net, &x.nav.shadow, &x.nav.areas)).unwrap();
+    let saved = nets(&w);
+    let v35 = w.state().unwrap();
+    let v34 = w.state_v34(false).unwrap();
+    let old = w.state_v34(true).unwrap();
+    eprintln!("save {} bytes; whole networks {} bytes; networks {} bytes", v35.len(), v34.len(), saved.len());
+    assert!(v35.len() < 1 << 20, "save {} bytes", v35.len());
+    let mut rs: Vec<World> = [&v35, &v34, &old].iter().map(|b| World::restore(vfs.clone(), 0.0, b).unwrap()).collect();
+    assert!(nets(&rs[0]) == saved, "the restored networks differ");
+    assert!(nets(&rs[1]) == saved, "the version 34 networks differ");
+    assert!(rs[2].nav.shadow.iter().all(|s| !s.net.nodes.is_empty()), "an old save's shadow was not built");
+    w.kill(houses[1], None);
+    for r in &mut rs {
+        r.kill(houses[1], None);
+    }
+    for _ in 0..(30 * 1000 / TICK_MS) {
+        w.quant(TICK_MS);
+        for r in &mut rs {
+            r.quant(TICK_MS);
+        }
+    }
+    let ran = nets(&w);
+    for (r, what) in rs.iter().zip(["version 35", "version 34", "pre-2026-12-26"]) {
+        assert_eq!(w.rng, r.rng, "{what} save");
+    }
+    assert!(nets(&rs[0]) == ran, "the restored networks went astray");
+    assert!(nets(&rs[1]) == ran, "the version 34 networks went astray");
 }

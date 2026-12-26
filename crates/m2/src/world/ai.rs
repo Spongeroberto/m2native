@@ -216,9 +216,9 @@ impl Mover for WMover<'_> {
 pub(super) fn with_mover<R>(w: &mut World, id: Id, f: impl FnOnce(&mut WMover<'_>, &mut Lcg) -> R) -> Option<R> {
     let World { nav, ents, heightmap, water, task_rng, rng, cost_grid, nav_profile, .. } = w;
     let e = ents.get_mut(&id)?;
-    let (pos, fwd) = (e.pos, e.fwd);
+    let (pos, fwd, net) = (e.pos, e.fwd, e.def.path_net);
     let m = &mut e.unit.as_mut()?.motion;
-    let pass = super::nav::Passage { grid: cost_grid, tabs: super::nav::Passage::tables(nav_profile), rng };
+    let pass = super::nav::Passage { grid: cost_grid, tabs: super::nav::Passage::tables(nav_profile), rng, net };
     let mut mv = WMover { nav, pass, hm: heightmap, water: *water, m, pos, fwd };
     Some(f(&mut mv, task_rng))
 }
@@ -647,9 +647,19 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 e.mood = br.mood.value;
                 e.mood_factor = br.factor;
             }
-            let at = t.target.and_then(|b| w.ents.get(&b)).map(|b| site_point(b, pos));
-            let walk = at.and_then(|at| {
-                let mut wk = WalkTask::new(WalkParams { point: p2(at), distance: 1.0, stop_at_end: true });
+            // Initialize 0x51b400 [O]: the repairer takes a force point at
+            // the building as an attacker does (0x5488b0: the least held,
+            // then the nearest; the same counters) and walks right to it
+            // (WalkStaticParams distance -1, stop 1; 0x433060 gives the
+            // point). [I] a building without force points at its level
+            // (the game's "Incorrect sorting data") keeps the old side
+            // point.
+            let at = t.target.and_then(|b| {
+                w.assign_force_point(id, b);
+                w.held_force_point(id, b).map(|p| (p, -1.0)).or_else(|| w.ents.get(&b).map(|e| (site_point(e, pos), 1.0)))
+            });
+            let walk = at.and_then(|(at, distance)| {
+                let mut wk = WalkTask::new(WalkParams { point: p2(at), distance, stop_at_end: true });
                 with_mover(w, id, |mv, _| wk.on_start(mv))?;
                 Some(wk)
             });
@@ -747,6 +757,10 @@ pub(super) fn repair_stop(w: &mut World, id: Id, b: Id) {
     // 0x56bc00: the repairer leaves the building's list, so its claim ends.
     if let Some(e) = w.ents.get_mut(&id) {
         e.repair_claim = None;
+        // OnFinish 0x51bac0 -> 0x544210: the force point is given back.
+        if e.fighter.force_point.is_some_and(|fp| fp.building == b) {
+            e.fighter.force_point = None;
+        }
     }
     // The loop over the building's Home list (+0x3c..+0x40): the peasants
     // that claimed it (PeasantExit/Break 0x56be80) or repair it (OnStart
