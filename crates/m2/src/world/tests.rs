@@ -2719,12 +2719,47 @@ fn repair_adds_22_5_health_a_second() {
     assert!(checked >= 10, "one peasant repaired for {checked} s");
 }
 
+/// AllowedZone's box-against-zone test (geometry.dll `Intersecting(ePolygon2,
+/// eObb2)`, V-Clip `Distance` 0x1001df20) as ported in
+/// `randomize::vclip`: boxes around the 05_exp_03 prohibited-buildings zones
+/// with the answers geometry.dll itself gave (a 32-bit harness calling the
+/// shipped DLL on 10,400 boxes, all equal) [R]; the first ten have the box
+/// meeting the zone with its centre outside.
+#[test]
+fn allowed_zone_box_test_matches_geometry_dll() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let w = World::load(Arc::new(vfs), "map/campaign_exp_03/05_exp_03", 0.0, 1).unwrap();
+    let cases: [(usize, [f32; 2], [f32; 2], [f32; 2], bool); 16] = [
+        (16, [2.4137611, -165.39203], [0.72645587, 0.6872131], [5.0777354, 4.3590236], true),
+        (6, [-100.40719, 116.7935], [-0.15828279, -0.9873938], [3.0862615, 2.5256677], true),
+        (20, [179.63292, -115.611916], [0.7831948, -0.62177646], [3.375, 3.6000001], true),
+        (2, [-64.27991, -172.86853], [0.6199818, 0.7846162], [5.9765987, 3.6887555], true),
+        (3, [-109.66301, 200.96237], [-0.9996071, -0.028028958], [0.6997213, 3.8941152], true),
+        (4, [-160.50096, 39.405777], [-0.7734883, -0.63381064], [3.375, 3.6000001], true),
+        (18, [62.517242, -109.67154], [0.85342556, 0.5212147], [5.0521665, 1.1894935], true),
+        (2, [14.274933, -199.50356], [-0.55691534, -0.83056927], [3.375, 3.6000001], true),
+        (25, [77.66167, 36.43473], [0.26234752, 0.96497345], [4.4969563, 3.0369468], true),
+        (9, [47.943184, 179.65668], [0.28016287, 0.9599525], [5.8198175, 2.845958], true),
+        (1, [187.3863, -164.4877], [-0.9988786, -0.04734471], [5.515971, 4.147884], true),
+        (3, [-82.87596, 185.70229], [0.93946254, -0.34265164], [3.375, 3.6000001], true),
+        (21, [153.58939, -89.989746], [-0.08425344, -0.99644434], [3.375, 3.6000001], true),
+        (21, [177.94138, -52.06713], [-0.96562433, 0.25994164], [3.375, 3.6000001], false),
+        (5, [-164.67302, 158.89722], [-0.9626323, 0.27081192], [3.375, 3.6000001], false),
+        (13, [-122.238045, -12.406307], [0.574194, 0.81871927], [0.5136574, 0.83740824], false),
+    ];
+    for (i, c, ax, ext, want) in cases {
+        let got = super::randomize::vclip::box_meets_zone(V2::new(c[0], c[1]), V2::new(ax[0], ax[1]), ext, &w.no_build_polys[i]);
+        assert_eq!(got, want, "zone {i} box {c:?} {ax:?} {ext:?}");
+    }
+}
+
 #[test]
 /// Each of the 16 lair moves of rnd-3120 (05_exp_03), started from the
 /// game's generator state at its place pick and with the lairs before it
 /// at the game's places, picks the game's place (the finder's tests:
-/// build area boxes, prohibited zones by centre, no walkability, chests
-/// not blocking) [R]. The first copy of cs-18252 too.
+/// build area boxes, prohibited zones by geometry.dll's box test with the
+/// probe's unscaled extents, no walkability, chests not blocking) [R]. The
+/// first copy of cs-18252 too.
 fn install_randomize_moves_pick_game_places() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let mut w = World::load(Arc::new(vfs), "map/campaign_exp_03/05_exp_03", 0.0, 1).unwrap();

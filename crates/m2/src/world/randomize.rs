@@ -349,6 +349,366 @@ pub fn obb_hits_disc(c: V2, ax: V2, half: [f32; 2], p: V2, r: f32) -> bool {
     u * u + v * v < r * r
 }
 
+/// geometry.dll's 2-D V-Clip distance between two convex polygons
+/// (`Distance(ePolygon2, ePolygon2)` 0x1001df20), as AllowedZone (0x4c9ea0)
+/// reaches it: `Intersecting(ePolygon2, eObb2)` 0x10019710 turns the box
+/// into a polygon (0x100194c0, eObb2::GetVertices and the four-point
+/// ePolygon2 constructor) and says "meets" when the distance is at most the
+/// zone polygon's +0, which is 0 [O]. Ported from the assembly (REA): the
+/// stepping functions 0x1001da40 (vertex-vertex), 0x1001d5b0
+/// (vertex-edge), 0x1001d320 (edge-edge), the clip 0x10010a10 and the
+/// derivative 0x10010950 [O].
+pub mod vclip {
+    use m2_sim::loco::V2;
+
+    #[derive(Clone, Copy)]
+    pub struct Edge {
+        a: [f32; 2],
+        d: [f32; 2],
+        u: [f32; 2],
+        tail: [f32; 3],
+        head: [f32; 3],
+        normal: [f32; 3],
+        b: [f32; 2],
+    }
+
+    /// eEdge2::eEdge2 0x1001cf60.
+    fn edge(a: [f32; 2], b: [f32; 2]) -> Edge {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let l2 = d[0] * d[0] + d[1] * d[1];
+        let (ux, uy): (f64, f64) = if l2 <= 1e-5 {
+            // `_I` and 0x1003145c [I: a unit axis]
+            (1.0, 0.0)
+        } else {
+            let s = (l2 as f64).sqrt();
+            ((1.0 / s) * d[0] as f64, d[1] as f64 * (1.0 / s))
+        };
+        let (ax, ay, bx, by) = (a[0] as f64, a[1] as f64, b[0] as f64, b[1] as f64);
+        Edge {
+            a,
+            b,
+            d,
+            u: [ux as f32, uy as f32],
+            tail: [ux as f32, uy as f32, (-(ax * ux + ay * uy)) as f32],
+            head: [(-ux) as f32, (-uy) as f32, (-(-uy * by + bx * -ux)) as f32],
+            normal: [uy as f32, (-ux) as f32, (-(-ux * ay + ax * uy)) as f32],
+        }
+    }
+
+    fn eval(p: [f32; 3], v: [f32; 2]) -> f64 {
+        p[0] as f64 * v[0] as f64 + p[1] as f64 * v[1] as f64 + p[2] as f64
+    }
+
+    pub struct Poly {
+        e: Vec<Edge>,
+    }
+
+    impl Poly {
+        fn n(&self) -> i32 {
+            self.e.len() as i32
+        }
+        fn v(&self, i: i32) -> [f32; 2] {
+            self.e[i as usize].a
+        }
+        /// ePolygon2::Set 0x1001dcd0: edges in the given order, no winding fix.
+        pub fn from_points(p: &[[f32; 2]]) -> Poly {
+            let n = p.len();
+            Poly { e: (0..n).map(|i| edge(p[i], p[(i + 1) % n])).collect() }
+        }
+        /// An eObb2 (centre, unit axis, half extents) through GetVertices
+        /// 0x10017440 and the four-point ePolygon2 constructor 0x1001dd50,
+        /// which turns the corners counter-clockwise.
+        pub fn from_obb(c: [f32; 2], ax: [f32; 2], ext: [f32; 2]) -> Poly {
+            let f2 = ax[0] * ext[0];
+            let f3 = ax[1] * ext[0];
+            let f5 = ax[1] * ext[1];
+            let f4 = ext[1] * -ax[0];
+            let p1 = [c[0] + f2 + f5, c[1] + f3 + f4];
+            let p2 = [c[0] + f2 - f5, c[1] + f3 - f4];
+            let p3 = [c[0] - f2 - f5, c[1] - f3 - f4];
+            let p4 = [c[0] - f2 + f5, f4 + (c[1] - f3)];
+            let t = (p2[1] - p1[1]) * (p3[0] - p1[0]) - (p3[1] - p1[1]) * (p2[0] - p1[0]);
+            let e = if t >= 0.0 {
+                vec![edge(p4, p3), edge(p3, p2), edge(p2, p1), edge(p1, p4)]
+            } else {
+                vec![edge(p1, p2), edge(p2, p3), edge(p3, p4), edge(p4, p1)]
+            };
+            Poly { e }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct St {
+        edge: bool,
+        idx: i32,
+        next: i32,
+        prev: i32,
+    }
+
+    /// 0x10010990.
+    fn set(s: &mut St, edge: bool, idx: i32, n: i32) {
+        *s = St { edge, idx, next: (idx + 1) % n, prev: (n - 1 + idx) % n };
+    }
+
+    struct Clip {
+        lo: f32,
+        hi: f32,
+        lo_id: i32,
+        hi_id: i32,
+    }
+
+    /// 0x10010a10: bit 1 the segment is wholly outside, 2 it is clipped
+    /// away, 4 a bound was set.
+    fn clip(k: &mut Clip, e: &Edge, p: [f32; 3], id: i32) -> u32 {
+        let f1 = eval(p, e.a);
+        let f2 = eval(p, e.b);
+        if f1 < 0.0 {
+            if f2 < 0.0 {
+                return 1;
+            }
+            let t = f1 / (f1 - f2);
+            if t > k.lo as f64 {
+                k.lo = t as f32;
+                k.lo_id = id;
+                if t > k.hi as f64 {
+                    return 2;
+                }
+            }
+        } else if f2 < 0.0 {
+            let t = f1 / (f1 - f2);
+            if t < k.hi as f64 {
+                k.hi = t as f32;
+                k.hi_id = id;
+                if t < k.lo as f64 {
+                    return 2;
+                }
+            }
+        }
+        if k.lo_id < 0 && k.hi_id < 0 { 0 } else { 4 }
+    }
+
+    /// 0x10010950: the edge's direction against the plane's normal, times
+    /// the plane at `a + λ·d`.
+    fn deriv(e: &Edge, p: [f32; 3], l: f32) -> f64 {
+        let (nx, ny, c) = (p[0] as f64, p[1] as f64, p[2] as f64);
+        let (ax, ay, dx, dy) = (e.a[0] as f64, e.a[1] as f64, e.d[0] as f64, e.d[1] as f64);
+        let v = (ay + l as f64 * dy) * ny + nx * (ax + l as f64 * dx) + c;
+        (e.u[1] as f64 * ny + e.u[0] as f64 * nx) * v
+    }
+
+    fn neg(p: [f32; 3]) -> [f32; 3] {
+        [-p[0], -p[1], -p[2]]
+    }
+
+    /// 0x1001da40.
+    fn vv(a: &Poly, sa: &mut St, b: &Poly, sb: &mut St) -> u32 {
+        let (pa, pb) = (a.v(sa.idx), b.v(sb.idx));
+        if eval(neg(a.e[sa.prev as usize].head), pb) < 0.0 {
+            set(sa, true, sa.prev, a.n());
+        } else if eval(neg(a.e[sa.idx as usize].tail), pb) < 0.0 {
+            set(sa, true, sa.idx, a.n());
+        } else if eval(neg(b.e[sb.prev as usize].head), pa) < 0.0 {
+            set(sb, true, sb.prev, b.n());
+        } else if eval(neg(b.e[sb.idx as usize].tail), pa) < 0.0 {
+            set(sb, true, sb.idx, b.n());
+        } else {
+            return 1;
+        }
+        0
+    }
+
+    /// 0x1001d5b0: `vs` a vertex of `vp`, `es` an edge of `ep`.
+    fn ve(vp: &Poly, vs: &mut St, ep: &Poly, es: &mut St) -> u32 {
+        let pv = vp.v(vs.idx);
+        let e = ep.e[es.idx as usize];
+        if eval(e.tail, pv) < 0.0 {
+            set(es, false, es.idx, ep.n());
+            return 0;
+        }
+        if eval(e.head, pv) < 0.0 {
+            set(es, false, es.next, ep.n());
+            return 0;
+        }
+        let mut k = Clip { lo: 0.0, hi: 1.0, lo_id: -1, hi_id: -1 };
+        let mut r = clip(&mut k, &e, neg(vp.e[vs.prev as usize].head), 0);
+        if r & 1 != 0 {
+            set(vs, true, vs.prev, vp.n());
+            return 0;
+        }
+        r |= clip(&mut k, &e, neg(vp.e[vs.idx as usize].tail), 1);
+        if r & 1 != 0 {
+            set(vs, true, vs.idx, vp.n());
+            return 0;
+        }
+        if r & 4 != 0 {
+            let side = |id: i32| if id == 0 { vs.prev } else { vs.idx };
+            if k.lo_id == 0 || k.lo_id == 1 {
+                let i = side(k.lo_id);
+                if deriv(&e, vp.e[i as usize].normal, k.lo) > 0.0 {
+                    set(vs, true, i, vp.n());
+                    return 0;
+                }
+            }
+            if k.hi_id == 0 || k.hi_id == 1 {
+                let i = side(k.hi_id);
+                if deriv(&e, vp.e[i as usize].normal, k.hi) < 0.0 {
+                    set(vs, true, i, vp.n());
+                    return 0;
+                }
+            }
+        }
+        let s = eval(e.normal, pv);
+        if s >= 0.0 {
+            return 1;
+        }
+        let a = (s as f32).abs();
+        if (eval(ep.e[es.prev as usize].normal, pv) as f32).abs() < a {
+            set(es, true, es.prev, ep.n());
+            return 0;
+        }
+        if (eval(ep.e[es.next as usize].normal, pv) as f32).abs() < a {
+            set(es, true, es.next, ep.n());
+            return 0;
+        }
+        let mut m = eval(ep.e[0].normal, pv);
+        let mut mi = 0;
+        for i in 1..ep.n() {
+            let v = eval(ep.e[i as usize].normal, pv);
+            if v > m {
+                m = v;
+                mi = i;
+            }
+        }
+        set(es, true, mi, ep.n());
+        if (m as f32) < 0.0 { 2 } else { 0 }
+    }
+
+    /// 0x1001d320: `xs` an edge of `x`, `ys` an edge of `y`.
+    fn ee(x: &Poly, xs: &mut St, y: &Poly, ys: &mut St) -> u32 {
+        let ey = y.e[ys.idx as usize];
+        let ex = x.e[xs.idx as usize];
+        let mut k = Clip { lo: 0.0, hi: 1.0, lo_id: -1, hi_id: -1 };
+        let mut r = clip(&mut k, &ey, ex.tail, xs.idx);
+        if r & 1 != 0 {
+            set(xs, false, xs.idx, x.n());
+            return 0;
+        }
+        r |= clip(&mut k, &ey, ex.head, xs.next);
+        if r & 1 != 0 {
+            set(xs, false, xs.next, x.n());
+            return 0;
+        }
+        let n = ex.normal;
+        let at = |l: f32| {
+            let (ax, ay, dx, dy) = (ey.a[0] as f64, ey.a[1] as f64, ey.d[0] as f64, ey.d[1] as f64);
+            n[0] as f64 * (ax + l as f64 * dx) + n[1] as f64 * (ay + l as f64 * dy) + n[2] as f64
+        };
+        let f_lo = at(k.lo);
+        let f_hi = at(k.hi) as f32;
+        if f_hi as f64 * f_lo < 0.0 {
+            return 2;
+        }
+        let eps = f32::from_bits(0x3727c5ac);
+        if (f_lo as f32).abs() < eps {
+            if k.lo_id >= 0 {
+                set(xs, false, k.lo_id, x.n());
+            } else {
+                set(ys, false, ys.idx, y.n());
+            }
+            return 2;
+        }
+        if f_hi.abs() < eps {
+            if k.hi_id >= 0 {
+                set(xs, false, k.hi_id, x.n());
+            } else {
+                set(ys, false, ys.next, y.n());
+            }
+            return 2;
+        }
+        if deriv(&ey, n, k.lo) > 0.0 {
+            if k.lo_id >= 0 {
+                set(xs, false, k.lo_id, x.n());
+            } else {
+                set(ys, false, ys.idx, y.n());
+            }
+        } else if k.hi_id >= 0 {
+            set(xs, false, k.hi_id, x.n());
+        } else {
+            set(ys, false, ys.next, y.n());
+        }
+        0
+    }
+
+    /// `Distance(ePolygon2, ePolygon2)` 0x1001df20.
+    pub fn distance(a: &Poly, b: &Poly) -> f32 {
+        let mut sa = St { edge: false, idx: 0, next: 0, prev: 0 };
+        let mut sb = sa;
+        set(&mut sa, false, 0, a.n());
+        set(&mut sb, false, 0, b.n());
+        let (mut last_a, mut last_b) = (-1, -1);
+        let mut left = (a.n() + b.n()) * 3;
+        loop {
+            let r = match (sa.edge, sb.edge) {
+                (false, false) => vv(a, &mut sa, b, &mut sb),
+                (false, true) => ve(a, &mut sa, b, &mut sb),
+                (true, false) => ve(b, &mut sb, a, &mut sa),
+                (true, true) => {
+                    let (ia, ib) = (sa.idx, sb.idx);
+                    if ia == last_a && ib == last_b {
+                        ee(b, &mut sb, a, &mut sa);
+                        break;
+                    }
+                    let r = ee(b, &mut sb, a, &mut sa);
+                    last_a = ia;
+                    last_b = ib;
+                    r
+                }
+            };
+            if r != 0 {
+                break;
+            }
+            left -= 1;
+            if left < 0 {
+                break;
+            }
+        }
+        match (sa.edge, sb.edge) {
+            (false, false) => {
+                let (p, q) = (a.v(sa.idx), b.v(sb.idx));
+                let (dx, dy) = (p[0] - q[0], p[1] - q[1]);
+                ((dy * dy + dx * dx) as f64).sqrt() as f32
+            }
+            (false, true) => eval(b.e[sb.idx as usize].normal, a.v(sa.idx)) as f32,
+            (true, false) => eval(a.e[sa.idx as usize].normal, b.v(sb.idx)) as f32,
+            (true, true) => 0.0,
+        }
+    }
+
+    /// eZonePolygonal::Convex 0x100deb00 on the zone's points in file order:
+    /// no turn to the left (clockwise, y up). A zone that is not is an eConcave2,
+    /// for which the game has no box intersector (CallError) [O]; the port
+    /// lets it pass [I].
+    pub fn zone_convex(p: &[V2]) -> bool {
+        let n = p.len();
+        (0..n).rev().all(|i| {
+            let (a, q, r) = (p[i], p[(i + 1) % n], p[(i + 2) % n]);
+            (q.x - a.x) * (r.y - a.y) - (q.y - a.y) * (r.x - a.x) <= 0.0
+        })
+    }
+
+    /// AllowedZone for one prohibited-buildings zone: its BoundingArea
+    /// (eZonePolygonal 0x100df100) is the points in reverse order [O].
+    pub fn box_meets_zone(c: V2, ax: V2, ext: [f32; 2], zone: &[V2]) -> bool {
+        if zone.len() < 3 || !zone_convex(zone) {
+            return false;
+        }
+        let pts: Vec<[f32; 2]> = zone.iter().rev().map(|p| [p.x, p.y]).collect();
+        let b = Poly::from_points(&pts);
+        let a = Poly::from_obb([c.x, c.y], [ax.x, ax.y], ext);
+        distance(&a, &b) <= 0.0
+    }
+}
+
 impl World {
     /// A zone's centre with z (the land altitude there, see [`ZoneMove`]).
     fn zone_at(&self, id: &str) -> Option<[f32; 3]> {
