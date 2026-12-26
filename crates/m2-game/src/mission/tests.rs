@@ -288,7 +288,8 @@ fn loops_branches_and_for_each() {
     assert_eq!(w.log, ["tick", "tick", "tick"]);
     w.set.push("stop".into());
     run(&mut m, &mut w, 2550, 3500);
-    assert_eq!(w.log, ["tick", "tick", "tick", "e@7", "e@9", "r1"]);
+    // The selected 7 and 9 from the back (eEntityForEach 0x100ebe70).
+    assert_eq!(w.log, ["tick", "tick", "tick", "e@9", "e@7", "r1"]);
     assert!(m
         .events
         .contains(&MissionEvent::Unsupported("unknown thing".into())));

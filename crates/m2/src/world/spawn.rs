@@ -98,14 +98,28 @@ impl PlaceWorld for SpawnAdapter<'_> {
     ///   false: `randomize::vclip::box_meets_zone` [O]; checked against
     ///   geometry.dll itself on 10,400 boxes around the 05_exp_03 zones
     ///   (same answer on all) [R].
-    /// FreeFromBigObjects (0x4ca240) always passes [O]. Not modelled [I]:
-    /// FreeFromUnits 0x4c9b70 (enemy units in the box), FreeFromSewers
-    /// 0x4c9d30 (sewers' boxes, mostly buildings already), FogOfWar,
-    /// EnoughtMoney and CheckSpecialZone 0x4ca2d0. There is no walkability
-    /// test, and buildings without a build area (chests) do not block
-    /// [R rnd-3120: the game put lairs where the port's eight-point
-    /// walkability test failed, and next to chests].
-    fn probe_allowed(&mut self, raw: &str, pos: [f32; 3], turn: f32) -> bool {
+    /// - FreeFromSewers 0x4c9d30: the same widened box meets no box
+    ///   (0x4c9330) of the Sewers list 0xacae34 [O];
+    /// - FreeFromUnits 0x4c9b70: no unit (class `unit`, 0x572040) of
+    ///   another kingdom than the request's meets the box (unwidened) in
+    ///   the scene's spatial query (`_IntersectMain(box, 1)`) [O]; the
+    ///   unit's shape there is taken as the disc of its def radius [I];
+    /// - CheckSpecialZone 0x4ca2d0, over the helper zones with `@` in the
+    ///   id: a def without the `need_special_zone` flag (eTag 0xabf2e0)
+    ///   must not meet one (an eZoneCircle: geometry.dll
+    ///   `Intersecting(eObb2, eSphere2)` of the box and the circle,
+    ///   `obb_meets_circle`) [O]; one with it must stand (its position)
+    ///   inside one whose tag after `@` is its raw id or one of its
+    ///   classes (0x571e00) [O].
+    /// FreeFromBigObjects (0x4ca240) always passes [O]. The finder passes
+    /// flag 1 (0x684ca0), so FogOfWar (0x4c9850) is skipped [O].
+    /// EnoughtMoney (0x4c9750) prices the building manager's cursor
+    /// building, none here: passes [I]. Polygonal helper zones are not
+    /// loaded, so CheckSpecialZone sees circles only [I]. There is no
+    /// walkability test, and buildings without a build area (chests) do
+    /// not block [R rnd-3120: the game put lairs where the port's
+    /// eight-point walkability test failed, and next to chests].
+    fn probe_allowed(&mut self, raw: &str, pos: [f32; 3], turn: f32, kingdom: KingdomId) -> bool {
         let vfs = self.w.vfs.clone();
         let Some(d) = self.w.defs.get(&vfs, raw) else { return true };
         let Some([ex, ey]) = d.build_ext_raw else { return true };
@@ -116,10 +130,31 @@ impl PlaceWorld for SpawnAdapter<'_> {
         }
         let k = m2_game::buildings::consts::BUILDINGS_DISTANCE.value();
         let half = [ex * k, ey * k];
-        !self.w.ents.values().filter(|e| e.alive && e.kind == Kind::Building).any(|e| {
+        let blocked = self.w.ents.values().filter(|e| e.alive && (e.kind == Kind::Building || e.def.sewers)).any(|e| {
             let Some([_, _, bex, bey]) = e.def.build_area else { return false };
             super::randomize::obb_hits_obb(c, ax, half, e.pos, e.fwd, [bex, bey])
-        })
+        });
+        if blocked {
+            return false;
+        }
+        let unit_in = self.w.ents.values().filter(|e| e.alive && e.def.has_class("unit") && kid(e.kingdom) != kingdom).any(|e| super::randomize::obb_meets_circle(c, ax, [ex, ey], e.pos, e.def.radius));
+        if unit_in {
+            return false;
+        }
+        let special = d.has_flag("need_special_zone");
+        let mut inside = false;
+        for (id, z) in &self.w.zones {
+            let Some(at) = id.rfind('@') else { continue };
+            if special {
+                let tag = &id[at + 1..];
+                if (tag == raw || d.has_class(tag)) && super::nav::dist(c, z.center) <= z.radius {
+                    inside = true;
+                }
+            } else if super::randomize::obb_meets_circle(c, ax, [ex, ey], z.center, z.radius) {
+                return false;
+            }
+        }
+        !special || inside
     }
     fn probe_destroy(&mut self, _probe: ProbeId) {}
     /// 0x5387c0 [O]: buildings whose build area box (0x5390b0: the

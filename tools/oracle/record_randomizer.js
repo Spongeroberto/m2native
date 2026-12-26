@@ -16,6 +16,9 @@
 //   0x41d170 ("Intersecting", area, circle, intersector) no-build test
 //   0x41b6d0 (ecx manager, zone) zone move: centre before and after
 //   xEntity::Delete (scene.dll export) inside 0x41b6d0: the trees cleared
+//   (names and positions)
+//   eEntity::SetPlacement (scene.dll export) inside 0x41b6d0: the props
+//   carried (name, position before, position after)
 // The synced generator: IAT 0x87d0d0 -> variable, synced object at +0x550
 // (+0 state, +4 counter), as record_rng.js.
 //
@@ -26,7 +29,7 @@
 //   {ev:"castle", t, e, name, pos}
 //   {ev:"pick", t, c0, c1, pos, near, far, out}
 //   {ev:"isect", t, c, r}
-//   {ev:"zone", t, c0, c1, zone, id, idhex, from, to, deleted}
+//   {ev:"zone", t, c0, c1, zone, id, idhex, from, to, deleted, deletedAt, carried}
 // Positions are floats rounded to 1e-3; near/far raw f32 too.
 'use strict';
 const FORCE = true;
@@ -83,7 +86,7 @@ let inZone = null;
 Interceptor.attach(ptr(0x41b6d0), {
   onEnter(a) {
     const z = a[0];
-    inZone = { ev: 'zone', t: now(), c0: cnt(), zone: z.toString(), id: stdString(z.add(0x38)), idhex: hex(z.add(0x38), 0x1c), from: v3(z.add(0x20)), deleted: [] };
+    inZone = { ev: 'zone', t: now(), c0: cnt(), zone: z.toString(), id: stdString(z.add(0x38)), idhex: hex(z.add(0x38), 0x1c), from: v3(z.add(0x20)), deleted: [], deletedAt: [], carried: [] };
     this.z = z;
   },
   onLeave() {
@@ -95,7 +98,14 @@ Interceptor.attach(ptr(0x41b6d0), {
   },
 });
 for (const x of scn.enumerateExports().filter((x) => x.type === 'function' && x.name.indexOf('?Delete@xEntity@@') >= 0)) {
-  Interceptor.attach(x.address, { onEnter(a) { if (inZone) inZone.deleted.push(nameOf(a[0])); } });
+  Interceptor.attach(x.address, { onEnter(a) { if (inZone) { inZone.deleted.push(nameOf(a[0])); inZone.deletedAt.push(v3(a[0].add(0x54))); } } });
+}
+// SetPlacement inside 0x41b6d0: the scenery the zone carries (this = entity,
+// arg 0 = the new position).
+for (const x of scn.enumerateExports().filter((x) => x.type === 'function' && x.name.indexOf('?SetPlacement@eEntity@xEntity@@') >= 0)) {
+  Interceptor.attach(x.address, { onEnter(a) {
+    if (inZone && !a[0].isNull()) inZone.carried.push({ name: nameOf(this.context.ecx), from: v3(this.context.ecx.add(0x54)), to: v3(a[0]) });
+  } });
 }
 log({ ev: 'hooks', force: FORCE, counter: cnt() });
 send({ randomizer: 'recording' });
