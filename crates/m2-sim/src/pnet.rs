@@ -1024,6 +1024,12 @@ impl Network {
 
     /// 0x100f4e50: per slot, |cA - X| fA + |cB - X| fB where X is where the
     /// line between the centres crosses the portal, kept 5% from its ends.
+    /// [`Self::portal_cost`] from outside: a save leaves the costs out and
+    /// works them out again from the two nodes and the gate.
+    pub fn recost_portal(&mut self, pi: usize) {
+        self.portal_cost(pi);
+    }
+
     fn portal_cost(&mut self, pi: usize) {
         let p = &self.portals[pi];
         let (na, nb) = (&self.nodes[p.a as usize], &self.nodes[p.b as usize]);

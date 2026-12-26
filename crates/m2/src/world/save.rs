@@ -36,7 +36,11 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 34;
+/// 35: the path networks follow the state as their changes since the map
+/// load ([`super::navsave`]) instead of whole in `nav` / `nav_shadow`.
+pub const STATE_VERSION: u32 = 35;
+/// The oldest layout still read: 34, the networks whole.
+pub const OLDEST_STATE_VERSION: u32 = 34;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -168,8 +172,8 @@ pub fn state_head(bytes: &[u8]) -> Result<(String, u32)> {
         seed: u32,
     }
     let h: Head = postcard::from_bytes(bytes).map_err(|e| anyhow!("save state: {e}"))?;
-    if h.version != STATE_VERSION {
-        return Err(anyhow!("save state version {} (this program reads {STATE_VERSION})", h.version));
+    if !(OLDEST_STATE_VERSION..=STATE_VERSION).contains(&h.version) {
+        return Err(anyhow!("save state version {} (this program reads {OLDEST_STATE_VERSION} to {STATE_VERSION})", h.version));
     }
     Ok((h.dir, h.seed))
 }
@@ -177,8 +181,36 @@ pub fn state_head(bytes: &[u8]) -> Result<(String, u32)> {
 impl World {
     /// The world's state as save bytes.
     pub fn state(&self) -> Result<Vec<u8>> {
+        self.state_as(None)
+    }
+
+    /// A STATE_VERSION 34 save, the networks whole; with `strip` the shadows
+    /// as saves before 2026-12-26 kept them (obstacles and block edges, no
+    /// trees, nodes or portals).
+    #[cfg(test)]
+    pub fn state_v34(&self, strip: bool) -> Result<Vec<u8>> {
+        let mut shadow = self.nav.shadow.clone();
+        if strip {
+            for sh in &mut shadow {
+                let n = &mut sh.net;
+                n.nodes.clear();
+                n.portals.clear();
+                n.node_free.clear();
+                n.portal_free.clear();
+                for b in &mut n.blocks {
+                    b.tree.clear();
+                    b.nodes.clear();
+                }
+            }
+        }
+        self.state_as(Some(&shadow))
+    }
+
+    /// With `v34` the version 34 layout and these shadows.
+    fn state_as(&self, v34: Option<&[super::nav::Shadow]>) -> Result<Vec<u8>> {
+        let whole = v34.is_some() && self.nav.edited;
         let out = StateOut {
-            version: STATE_VERSION,
+            version: if v34.is_some() { OLDEST_STATE_VERSION } else { STATE_VERSION },
             dir: &self.dir,
             seed: self.seed,
             clock: &self.clock,
@@ -202,9 +234,9 @@ impl World {
             flags: &self.flags,
             inventions: &self.inventions,
             lab_inventions: &self.lab_inventions,
-            nav: if self.nav.edited { self.nav.net.as_ref() } else { None },
-            nav_shadow: if self.nav.edited { &self.nav.shadow } else { &[] },
-            nav_areas: if self.nav.edited { Some(&self.nav.areas) } else { None },
+            nav: if whole { self.nav.net.as_ref() } else { None },
+            nav_shadow: if whole { v34.unwrap_or(&[]) } else { &[] },
+            nav_areas: if whole { Some(&self.nav.areas) } else { None },
             safety: &self.safety,
             magic: &self.magic,
             script: &self.script,
@@ -219,7 +251,12 @@ impl World {
             randomization: self.randomization,
             rnd_zone_moves: &self.rnd_zone_moves,
         };
-        postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))?;
+        if v34.is_some() {
+            return Ok(bytes);
+        }
+        // The networks' changes follow (STATE_VERSION 35).
+        postcard::to_extend(&self.nav.delta(), bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -236,13 +273,14 @@ impl World {
     pub fn apply_state(&mut self, bytes: &[u8]) -> Result<()> {
         let defs = std::mem::replace(&mut self.defs, Defs::new(&self.vfs));
         DEFS.with(|c| *c.borrow_mut() = Some((self.vfs.clone(), defs)));
-        let r: Result<StateIn, _> = postcard::from_bytes(bytes);
+        let r: Result<(StateIn, &[u8]), _> = postcard::take_from_bytes(bytes);
         let (_, defs) = DEFS.with(|c| c.borrow_mut().take()).expect("definitions");
         self.defs = defs;
-        let s = r.map_err(|e| anyhow!("save state: {e}"))?;
-        if s.version != STATE_VERSION {
-            return Err(anyhow!("save state version {} (this program reads {STATE_VERSION})", s.version));
+        let (s, rest) = r.map_err(|e| anyhow!("save state: {e}"))?;
+        if !(OLDEST_STATE_VERSION..=STATE_VERSION).contains(&s.version) {
+            return Err(anyhow!("save state version {} (this program reads {OLDEST_STATE_VERSION} to {STATE_VERSION})", s.version));
         }
+        let nav_delta: Option<super::navsave::NavIn> = if s.version >= 35 { postcard::from_bytes(rest).map_err(|e| anyhow!("save state networks: {e}"))? } else { None };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
@@ -274,7 +312,10 @@ impl World {
         self.flags = s.flags;
         self.inventions = s.inventions;
         self.lab_inventions = s.lab_inventions;
-        if let Some(net) = s.nav {
+        if let Some(d) = nav_delta {
+            self.nav.apply_delta(d)?;
+        } else if let Some(net) = s.nav {
+            // STATE_VERSION 34: the networks whole.
             self.nav.obstacles = net.obstacles.iter().filter(|o| !o.verts.is_empty()).count();
             self.nav.net = Some(net);
             self.nav.edited = true;

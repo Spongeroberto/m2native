@@ -91,8 +91,8 @@ pub struct Nav {
     pub rect: [f32; 4],
     pub obstacles: usize,
     /// The network changed since the map load (buildings raised or
-    /// destroyed): a save stores it whole, as it can no longer be rebuilt
-    /// from the map alone.
+    /// destroyed): a save stores the changes, as it can no longer be
+    /// rebuilt from the map alone.
     pub edited: bool,
     /// The other networks of pp_profiles.set (NETWORKS order without
     /// "medium"), built in full: a walker searches its paths in its own
@@ -103,6 +103,9 @@ pub struct Nav {
     /// The entity areas the passage cost meets (`xSpatial` zones), as the
     /// outlines the obstacles were inflated from, by "medium" obstacle.
     pub areas: BTreeMap<u32, Vec<V2>>,
+    /// The networks as the map load left them (not saved): a save stores
+    /// only what changed since ([`super::navsave`]).
+    pub base: Option<std::rc::Rc<super::navsave::NavBase>>,
 }
 
 /// A network other than "medium", with the index each "medium" obstacle
@@ -214,7 +217,7 @@ impl Nav {
             .map(|(s, sidx)| Shadow { net: s, links: idx.iter().zip(&sidx).filter_map(|(a, b)| Some(((*a)?, (*b)?))).collect() })
             .collect();
         let areas = idx.iter().zip(outlines).filter_map(|(i, o)| Some(((*i)?, o.ccw_shape().map(|_| o.ccw_verts())?))).collect();
-        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas }, idx)
+        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas, base: None }, idx)
     }
 
     /// One network with its obstacles, not built yet.
@@ -370,7 +373,7 @@ impl Nav {
     /// No network (straight paths only).
     #[cfg(test)]
     pub fn none(pather: [f32; 4]) -> Nav {
-        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new() }
+        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new(), base: None }
     }
 
     /// Inside an entity obstacle. The terrain regions (owned boxes) are

@@ -31,6 +31,7 @@ pub mod mp;
 pub mod mstate;
 pub mod names;
 pub mod nav;
+pub mod navsave;
 pub mod orders;
 pub mod orignodes;
 pub mod origsave;
@@ -1323,6 +1324,8 @@ impl World {
         }
         // The visors' first explore (their first NC_Quant).
         w.update_fog();
+        // What a save's network changes are made against.
+        w.nav.keep_base();
         Ok(w)
     }
 
