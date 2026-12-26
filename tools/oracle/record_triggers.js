@@ -43,4 +43,9 @@ Interceptor.attach(exp('?On@eTrigger@xHelper@@QAEX_N@Z'), {
     emit({ ev: 'on', t: now(), i, on: f1 & 1, flags: f1 });
   },
 });
+// Row 197: cut-scene start and end in Majesty2.exe, StartCSS 0x5516f0 and
+// FinishCSS 0x551fc0 (cinema.rs) [O]; written as {ev:"css", t, what}.
+for (const [va, what] of [[0x5516f0, 'start'], [0x551fc0, 'finish']]) {
+  try { Interceptor.attach(ptr(va), { onEnter() { emit({ ev: 'css', t: now(), what }); } }); } catch (e) { emit({ ev: 'hookfail', va, err: String(e) }); }
+}
 send({ triggers: 'recording' });
