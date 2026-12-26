@@ -182,6 +182,9 @@ fn action_atoms(a: &Action) -> Option<u32> {
         },
         // `{Update_trigger` 0x6e5450: the trigger and the state.
         "update trigger" => 3,
+        // `{SC_Change_pl_gold ` 0x69b570: the kingdom and the gold, the
+        // shape of `{Update_trigger ` 0x6e5450 [O].
+        "player.change_gold" => 3,
         // `{sc_zone_tag` / `_name` (SC_LinkZoneTypeTag 0x6cb620: 2).
         "link zone" => match t.as_str() {
             "tag" | "name" => 3,
@@ -269,6 +272,12 @@ fn term_atoms(t: &Term) -> Option<u32> {
         "arrival" => match p("observe type").as_str() {
             "tagged entity" => 4,
             "player unit" => 3,
+            // SC_Arrival (0x6fb3a0) keeps a name observer and a name +
+            // number one; the model name is the name observer's
+            // (eAtom_SC_NamedEntityObserver, writer 0x6fa980: zone and
+            // name; handler 0x6fab70 compares xEntity::Name) [O]. That
+            // "Entity model" picks it is [I]: its only value is a name.
+            "entity model" => 3,
             _ => return None,
         },
         "building exist" => 6,

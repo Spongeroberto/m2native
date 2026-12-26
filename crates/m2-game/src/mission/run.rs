@@ -348,9 +348,19 @@ impl Mission {
     /// command index at each level (the last the command it waits on, the
     /// others the `if` or `while` holding the next level).
     pub fn resume_path(&mut self, cmds: Arc<Vec<Cmd>>, owner: String, path: &[usize], wait_until: i64, waiting: bool) -> bool {
+        self.resume_path_in(cmds, owner, path, &[], wait_until, waiting)
+    }
+
+    /// [`Mission::resume_path`] through `entity.for_each` bodies too:
+    /// `subjects` is the entity each of them was at, outermost first. A
+    /// resumed `entity.for_each` ends with its current entity (the save of
+    /// the original game keeps only that one, `{context}` [R]).
+    pub fn resume_path_in(&mut self, cmds: Arc<Vec<Cmd>>, owner: String, path: &[usize], subjects: &[u32], wait_until: i64, waiting: bool) -> bool {
         let Some((&last, outer)) = path.split_last() else { return false };
         let mut frames = Vec::new();
         let mut list = cmds;
+        let mut subs = subjects.iter();
+        let mut subject = None;
         for &i in outer {
             let next = match list.get(i) {
                 Some(Cmd::If { body, .. }) => {
@@ -363,21 +373,30 @@ impl Mission {
                     frames.push(Frame::While { cond: Arc::new(cond.clone()), body: body.clone() });
                     body
                 }
+                Some(Cmd::ForEach { body, .. }) => {
+                    let Some(&id) = subs.next() else { return false };
+                    frames.push(Frame::Block { cmds: list.clone(), pc: i + 1 });
+                    let body = Arc::new(body.clone());
+                    frames.push(Frame::ForEach { body: body.clone(), items: vec![id], next: 1 });
+                    subject = Some(id);
+                    body
+                }
                 _ => return false,
             };
             list = next;
         }
-        if last >= list.len() {
+        if last >= list.len() || subs.next().is_some() {
             return false;
         }
         frames.push(Frame::Block { cmds: list, pc: last + 1 });
-        self.threads.push(Thread { frames, wait_until, last: None, subject: None, owner, waiting });
+        self.threads.push(Thread { frames, wait_until, last: None, subject, owner, waiting });
         true
     }
 
     /// The running threads as (owner, the index path of the last command
     /// run through nested `if` / `while` bodies, waiting on a box, wait
-    /// end). `None` inside an `entity.for_each`.
+    /// end), also through `entity.for_each` bodies (see
+    /// [`Mission::thread_subjects`]).
     pub fn thread_paths(&self) -> Vec<(String, Option<Vec<usize>>, bool, i64)> {
         self.threads
             .iter()
@@ -395,7 +414,7 @@ impl Mission {
                                 // The next frame must be this command's body.
                                 match (cmds.get(i), &t.frames[k]) {
                                     (Some(Cmd::If { .. }), Frame::Block { .. }) => {}
-                                    (Some(Cmd::While { .. }), Frame::While { .. }) if matches!(t.frames.get(k + 1), Some(Frame::Block { .. })) => k += 1,
+                                    (Some(Cmd::While { .. }), Frame::While { .. }) | (Some(Cmd::ForEach { .. }), Frame::ForEach { .. }) if matches!(t.frames.get(k + 1), Some(Frame::Block { .. })) => k += 1,
                                     _ => ok = false,
                                 }
                             }
@@ -410,6 +429,27 @@ impl Mission {
                     }
                 }
                 (t.owner.clone(), (ok && !path.is_empty()).then_some(path), t.waiting, t.wait_until)
+            })
+            .collect()
+    }
+
+    /// Per running thread, its `entity.for_each` levels, outermost first:
+    /// the current entity and those still to come (last first, as they
+    /// are taken).
+    pub fn thread_subjects(&self) -> Vec<Vec<(u32, Vec<u32>)>> {
+        self.threads
+            .iter()
+            .map(|t| {
+                t.frames
+                    .iter()
+                    .filter_map(|f| match f {
+                        Frame::ForEach { items, next, .. } if *next > 0 => {
+                            let cur = *items.get(items.len().wrapping_sub(*next))?;
+                            Some((cur, items[..items.len() - *next].iter().rev().copied().collect()))
+                        }
+                        _ => None,
+                    })
+                    .collect()
             })
             .collect()
     }

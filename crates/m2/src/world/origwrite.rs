@@ -851,8 +851,15 @@ impl World {
     /// waiting command's data. `params` counts the returned frames, one per
     /// level (+0x88, raised on each push of a returned atom) [O script.dll;
     /// S: the template threads' top level; nested levels I: no game save
-    /// has one].
-    fn synth_thread(&self, owner: &str, path: &[usize], until: i64) -> Option<String> {
+    /// has one]. An `entity.for_each` has no frame of its own: its body
+    /// block (`for_each + 1`) stands as a `while` body's does, a finished
+    /// `entity.spawn` in it leaves `{data}` (its `with` atom's value), and
+    /// the thread ends with `{context 1 0x<id>}`, the entity the body runs
+    /// for [R: 33_lich's double_1_dies at its `delay 1`, one entity
+    /// selected]. `subjects` is each `entity.for_each` level's entity and
+    /// those still to come; a level with more to come, or two levels, are
+    /// not written (no save shows where those go).
+    fn synth_thread(&self, owner: &str, path: &[usize], subjects: &[(u32, Vec<u32>)], until: i64) -> Option<String> {
         use m2_game::mission::Cmd;
         let pending = |c: &Cmd| match c {
             Cmd::Delay(_) | Cmd::DelayDays(_) => " 0",
@@ -870,15 +877,20 @@ impl World {
         let (&last, outer) = path.split_last()?;
         let mut evals = vec![format!("{root} 0 1 0"), format!("{} 0 1 1", root + 2)];
         let mut base = 0usize;
+        let mut context = None;
+        let mut finished: Vec<&'static str> = Vec::new();
         for &i in outer {
             for j in (i + 1..cmds.len()).rev() {
                 evals.push(format!("{} {base} 0 0{}", ids[j], pending(&cmds[j])));
             }
-            // An `entity.for_each` frame keeps its entity list and the
-            // subject's context (saves.md §7.6), not written yet.
             if matches!(cmds.get(i)?, Cmd::ForEach { .. }) {
-                return None;
+                let [(id, rest)] = subjects else { return None };
+                if context.is_some() || rest.iter().any(|r| self.ents.contains_key(&(*r as super::Id))) {
+                    return None;
+                }
+                context = Some(*id);
             }
+            finished.extend(cmds[..i].iter().map(data_of));
             let (block, body, bids) = super::orignodes::body_ids(ids[i], cmds.get(i)?)?;
             base += i;
             evals.push(format!("{block} {base} 1 1"));
@@ -894,11 +906,19 @@ impl World {
         for e in &evals {
             out += &format!("\r\n\t\t\t{{eval {e}}}");
         }
-        for _ in 0..base + last {
-            out += "\r\n\t\t\t{data error}";
+        if context.is_none() && !subjects.is_empty() {
+            return None;
+        }
+        finished.extend(cmds[..last].iter().map(data_of));
+        debug_assert_eq!(finished.len(), base + last);
+        for f in finished {
+            out += &format!("\r\n\t\t\t{f}");
         }
         for d in data {
             out += &format!("\r\n\t\t\t{d}");
+        }
+        if let Some(id) = context {
+            out += &format!("\r\n\t\t\t{{context 1 0x{id:x}}}");
         }
         out += "\r\n\t\t}";
         Some(out)
@@ -1143,7 +1163,8 @@ impl World {
         // Threads: those that stand where a template thread stood.
         let mut th = String::new();
         let mut lost = Vec::new();
-        for (owner, path, waiting, until) in self.mission.thread_paths() {
+        let subjects = self.mission.thread_subjects();
+        for ((owner, path, waiting, until), subjects) in self.mission.thread_paths().into_iter().zip(subjects) {
             let made = path.as_deref().and_then(|path| {
                 // The template thread of the same list standing at or before
                 // this command: its frames, cut to this command's depth.
@@ -1151,7 +1172,8 @@ impl World {
                     [pc] => tpl.threads.iter().filter(|t| t.owner == owner && t.index <= *pc).max_by_key(|t| t.index).and_then(|t| self.thread_text(t, *pc, until, self.days.day as i64 - tpl.info.day)),
                     _ => None,
                 };
-                top.or_else(|| self.synth_thread(&owner, path, until))
+                let top = if subjects.is_empty() { top } else { None };
+                top.or_else(|| self.synth_thread(&owner, path, &subjects, until))
             });
             match made {
                 Some(text) => {
@@ -1409,7 +1431,7 @@ mod thread_tests {
         let Some(vfs) = m2_game::install::vfs() else { return };
         let mut w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
         // Waiting until the next day: 4 of its 5 days counted.
-        let top = w.synth_thread("randomizer", &[1], w.now() + 1000).unwrap();
+        let top = w.synth_thread("randomizer", &[1], &[], w.now() + 1000).unwrap();
         let evals: Vec<&str> = top.lines().map(str::trim).filter(|l| l.starts_with("{eval") || l.starts_with("{params") || l.starts_with("{data")).collect();
         assert_eq!(evals, ["{params 1 0 0}", "{eval 351 0 1 0}", "{eval 353 0 1 1}", "{eval 384 0 0 0 -1}", "{eval 370 0 0 0 -1}", "{eval 365 0 0 0}", "{eval 363 0 1 0 4}", "{data error}", "{data int 5}"], "{top}");
         // A `delay 3` before the first `if` body's command: the body's
@@ -1421,7 +1443,7 @@ mod thread_tests {
             body.insert(0, Cmd::Delay(3.0));
         }
         w.mission.script = Arc::new(script);
-        let nested = w.synth_thread("randomizer", &[3, 0], w.now() + 1000).unwrap();
+        let nested = w.synth_thread("randomizer", &[3, 0], &[], w.now() + 1000).unwrap();
         let evals: Vec<&str> = nested.lines().map(str::trim).filter(|l| l.starts_with("{eval") || l.starts_with("{params") || l.starts_with("{data")).collect();
         // The `if` (370) now takes 16 atoms: the next at 386; its body
         // block 374, the term 375..378, the delay 379, the command 381.
@@ -1460,17 +1482,18 @@ mod thread_tests {
                 let cmds = &s.triggers[ti].actions;
                 let ids = super::super::orignodes::command_ids(root, cmds).unwrap();
                 let path = super::super::orignodes::find_path(cmds, &ids, evals.last().unwrap()[0]).expect("the deepest frame's command");
-                if let m2_game::mission::Cmd::ForEach { .. } = &cmds[path[0]] {
-                    // The body block's frame, then the body's commands.
-                    let (block, _, bids) = super::super::orignodes::body_ids(ids[path[0]], &cmds[path[0]]).unwrap();
-                    assert_eq!(evals[2][0], block, "{lines:?}");
-                    assert_eq!(evals.last().unwrap()[0], bids[path[1]]);
-                    assert!(lines.last().unwrap().starts_with("{context 1 "), "{lines:?}");
+                // An `entity.for_each` thread: its entity from `{context}`.
+                let subjects: Vec<(u32, Vec<u32>)> = t
+                    .children
+                    .iter()
+                    .filter(|c| c.head == "context")
+                    .map(|c| (u32::from_str_radix(c.values[1].trim_start_matches("0x"), 16).unwrap(), Vec::new()))
+                    .collect();
+                let mine = w.synth_thread(&s.triggers[ti].name, &path, &subjects, w.now() + 1000).expect("written");
+                let mine: Vec<String> = mine.lines().map(str::trim).filter(|l| ["{eval", "{params", "{data", "{context"].iter().any(|p| l.starts_with(p))).map(str::to_owned).collect();
+                if !subjects.is_empty() {
                     each += 1;
-                    continue;
                 }
-                let mine = w.synth_thread(&s.triggers[ti].name, &path, w.now() + 1000).expect("written");
-                let mine: Vec<String> = mine.lines().map(str::trim).filter(|l| l.starts_with("{eval") || l.starts_with("{params") || l.starts_with("{data")).map(str::to_owned).collect();
                 // The running command's frame: all but its progress.
                 let cut = |v: &[String]| -> Vec<String> {
                     v.iter().map(|l| if l.starts_with("{eval") && l.split(' ').nth(3) == Some("1") && l.split(' ').count() == 6 { l.rsplitn(2, ' ').nth(1).unwrap().to_owned() } else { l.clone() }).collect()
@@ -1481,6 +1504,43 @@ mod thread_tests {
         }
         eprintln!("{same} threads written as the game's, {each} inside entity.for_each");
         assert!(same > 0);
+    }
+
+    /// `M2_CAMPAIGN_SAVES` again: a save's `entity.for_each` threads are
+    /// restored at their body command for their `{context}` entity, and
+    /// written back as the game wrote them.
+    #[test]
+    fn for_each_threads_restore_and_write_back() {
+        let Ok(spec) = std::env::var("M2_CAMPAIGN_SAVES") else { return };
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = Arc::new(vfs);
+        let key = crate::game::orig_key(&vfs).unwrap();
+        let mut seen = 0;
+        for one in spec.split('|') {
+            let dir = one.split(';').next().unwrap();
+            let save = m2_origsave::OrigSave::open(std::path::Path::new(dir), &key).unwrap();
+            let text = String::from_utf8_lossy(&save.texts[2]).into_owned();
+            let tree = Tree::parse(text.as_bytes());
+            let threads: Vec<&Span> = tree.nodes.iter().find(|n| n.head == "trigger.script_threads").and_then(|n| n.child("inherited")).map(|i| i.children.iter().filter(|c| c.head == "thread").collect()).unwrap();
+            let l = World::from_original(vfs.clone(), &save, 0.0, 7).unwrap();
+            let w = l.world;
+            let paths = w.mission.thread_paths();
+            let subs = w.mission.thread_subjects();
+            for t in threads {
+                let Some(c) = t.children.iter().find(|c| c.head == "context") else { continue };
+                let id = u32::from_str_radix(c.values[1].trim_start_matches("0x"), 16).unwrap();
+                let k = subs.iter().position(|s| s.as_slice() == [(id, Vec::new())]).unwrap_or_else(|| panic!("no thread for 0x{id:x}: {paths:?}"));
+                let (owner, path, _, until) = &paths[k];
+                let mine = w.synth_thread(owner, path.as_ref().unwrap(), &subs[k], *until).unwrap();
+                let norm = |s: &str| -> Vec<String> {
+                    s.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| ["{eval", "{params", "{data", "{context"].iter().any(|p| l.starts_with(p))).collect()
+                };
+                assert_eq!(norm(&mine), norm(&text[t.start..=t.end]), "{owner} {path:?}");
+                seen += 1;
+            }
+        }
+        eprintln!("{seen} entity.for_each threads restored and written back");
+        assert!(seen > 0);
     }
 
     #[test]
@@ -1511,6 +1571,16 @@ mod thread_tests {
         }
         eprintln!("{made} threads made");
         assert!(made > 0);
+    }
+}
+
+/// The data stack entry a finished command leaves: `entity.spawn`'s
+/// `with` atom `{data}` [R: one, in an `entity.for_each`], the others
+/// `{data error}` [S].
+fn data_of(c: &m2_game::mission::Cmd) -> &'static str {
+    match c {
+        m2_game::mission::Cmd::Action(a) if a.name == "entity.spawn" => "{data}",
+        _ => "{data error}",
     }
 }
 
