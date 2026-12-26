@@ -3628,4 +3628,13 @@ fn install_load_draws_reach_the_first_build_13() {
     // with the zones in the path storage's order and the actors' unit bit
     // (Nav::build), to the game's state after its last Build.
     assert_eq!((c1 + 2, s1), (161_428, 996_911_139));
+    // The same from run pnet13-25476's seed (69,835,312): 26,046 and
+    // 963,422,610 at the first Build, 161,198 and 3,598,390,626 after the
+    // last [R].
+    let mut seed = m2_sim::num::Lcg::new(69_835_312);
+    seed.next_raw();
+    seed.next_raw();
+    World::load(Arc::new(m2_game::install::vfs().unwrap()), "map/campaign_01/13_giant_ogre", 0.0, seed.state).unwrap();
+    let (_, grass, state, c1, s1) = super::LOAD_DRAWS.with(|c| c.get());
+    assert_eq!((grass + 2, state, c1 + 2, s1), (26_046, 963_422_610, 161_198, 3_598_390_626));
 }
