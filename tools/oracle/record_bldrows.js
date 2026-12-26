@@ -70,6 +70,7 @@ attach(0x636060, {
   onLeave() { const c = cancel; cancel = null; if (!c) return; try { if (c.countp) c.count1 = ptr(c.countp).readS32(); } catch (e) {} c.money1 = money(); log(c); },
 });
 attach(0x5af970, { onLeave(rv) { if (!cancel || cancel.req !== undefined) return; cancel.req = hex(rv); if (!rv.isNull()) { try { cancel.price = rv.add(0x54).readFloat(); cancel.started = rv.add(0x58).readU32(); } catch (e) {} } } });
+attach(0x57ddb0, { onLeave(rv) { if (cancel) cancel.queueEntry = hex(rv); } });
 attach(0x656080, { onEnter() { if (cancel) cancel.refund = { ecx: hex(this.context.ecx), args: words(this.context.esp, 2) }; } });
 attach(0x5800a0, { onLeave(rv) { if (!cancel) return; cancel.countp = hex(rv); try { cancel.count0 = rv.readS32(); } catch (e) {} } });
 

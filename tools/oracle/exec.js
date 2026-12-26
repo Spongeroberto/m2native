@@ -469,6 +469,32 @@ function special(cmd) {
       return m[1] + ' ' + m[3] + ' on ' + who + ' (handle ' + h.readU32() + ')';
     } catch (e) { return m[1] + ' failed at ' + stage + ': ' + e; }
   }
+  // `queue ID` / `cancelq ID [i]`: the game's production queue of building
+  // object id ID (SE 0xacb9bc, 0x57e270 by id: a deque, +4 block map, +8
+  // map size, +0xc start, +0x10 count, four entries a block; entry +0xc
+  // state, +0x14 the request key 0x57ddb0 compares), and cancelling entry i
+  // by its key through DeleteProductionRequest 0x636060 (0x5af970 then
+  // finds nothing in the UI map and takes the queue's path).
+  if ((m = /^(queue|cancelq)\s+(\d+)(?:\s+(\d+))?$/.exec(cmd))) {
+    try {
+      const nf = (a, r, args, abi) => new NativeFunction(ptr(a), r, args, abi, { exceptions: 'propagate' });
+      const id = Memory.alloc(4); id.writeU16(parseInt(m[2], 10));
+      const q = nf(0x57e270, 'pointer', ['pointer', 'pointer'], 'thiscall')(seGet(ptr(0xacb9bc)), id);
+      if (q.isNull()) return m[1] + ' ' + m[2] + ': no queue';
+      const map = q.add(4).readPointer(), msz = q.add(8).readU32(), st = q.add(0xc).readU32(), n = q.add(0x10).readU32();
+      const ents = [];
+      for (let u = st; u !== st + n; u++) { let b = u >>> 2; if (b >= msz) b -= msz; ents.push(map.add(4 * b).readPointer().add(4 * (u & 3)).readPointer()); }
+      if (m[1] === 'queue') return 'queue ' + m[2] + ': ' + (ents.map((e) => stdString(e.add(0x14)) + ' state ' + e.add(0xc).readS32()).join('; ') || 'empty');
+      const e = ents[parseInt(m[3] || '0', 10)];
+      if (!e) return 'cancelq ' + m[2] + ': no entry';
+      const key = stdString(e.add(0x14));
+      const ks = Memory.alloc(0x20); strCtor(ks, Memory.allocUtf8String(key));
+      const act = Memory.alloc(0x100);
+      nf(0x636060, 'void', ['pointer', 'pointer', 'pointer'], 'thiscall')(act, id, ks);
+      new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(act);
+      return 'cancelq ' + m[2] + ' key "' + key + '"';
+    } catch (x) { return m[1] + ' failed: ' + x; }
+  }
   // `prodlist ID`: the production requests of building object id ID as
   // 0x5af970 walks them (the list 0x620cc0() +0x94, map find 0x5b1400 on
   // its +0x20 by id, end at +0x24, records of 0x5c bytes at node +0x14..+0x18: key string, +0x54
