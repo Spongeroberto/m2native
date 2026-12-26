@@ -197,13 +197,7 @@ fn draw_triangle(hm: &mut m2_terrain::Heightmap, a: [f32; 3], b: [f32; 3], c: [f
     };
     let (ab, bc, ca) = (d(a, b), d(b, c), d(c, a));
     let area = heron(ab, bc, ca);
-    // The plane through the three vertices.
-    let (u, w) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-    let n = [
-        u[1] as f64 * w[2] as f64 - u[2] as f64 * w[1] as f64,
-        u[2] as f64 * w[0] as f64 - u[0] as f64 * w[2] as f64,
-        u[0] as f64 * w[1] as f64 - u[1] as f64 * w[0] as f64,
-    ];
+    let plane = triangle_plane(a, b, c);
     let (wd, ht) = (hm.width as i64, hm.height as i64);
     for ny in lo.1..=hi.1 {
         for nx in lo.0..=hi.0 {
@@ -213,11 +207,7 @@ fn draw_triangle(hm: &mut m2_terrain::Heightmap, a: [f32; 3], b: [f32; 3], c: [f
             if (sum - area).abs() > 0.001 {
                 continue;
             }
-            let z = if n[2] == 0.0 {
-                a[2].max(b[2]).max(c[2])
-            } else {
-                (a[2] as f64 - (n[0] * (p[0] as f64 - a[0] as f64) + n[1] * (p[1] as f64 - a[1] as f64)) / n[2]) as f32
-            };
+            let z = plane_height(plane, p[0], p[1]).unwrap_or_else(|| a[2].max(b[2]).max(c[2]));
             let z = z.clamp(i16::MIN as f32 + 1.0, i16::MAX as f32 - 1.0);
             let (x, y) = (nx.clamp(0, wd - 1), ny.clamp(0, ht - 1));
             let i = (y * wd + x) as usize;
@@ -227,23 +217,70 @@ fn draw_triangle(hm: &mut m2_terrain::Heightmap, a: [f32; 3], b: [f32; 3], c: [f
     }
 }
 
+/// 0x54f0b0: the plane (n, d) through a, b, c as 0x54e440 builds it [O, REA
+/// assembly]: the cross product of (b - a) and (c - a) and its length in
+/// the FPU's 53-bit precision (control word 0x27F, R inc-45176), n the
+/// unrounded products times 1/sqrt(|n|²) each stored as f32, d = -(n . a)
+/// from the unrounded n, stored as f32; below 0x9b92ec's |n|² the
+/// constant normal of 0x87d1b4 (never for a land triangle) [I: taken as
+/// none].
+fn triangle_plane(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<[f32; 4]> {
+    let s = |p: [f32; 3], i: usize| p[i] as f64 - a[i] as f64;
+    let (cx, cy, cz) = (s(c, 0), s(c, 1), s(c, 2));
+    let (bx, by, bz) = (s(b, 0), s(b, 1), s(b, 2));
+    let n1 = cz * by - bz * cy;
+    let n2 = bz * cx - cz * bx;
+    let n3 = bx * cy - by * cx;
+    let l2 = n2 * n2 + n3 * n3 + n1 * n1;
+    if l2 <= 0.0 {
+        return None;
+    }
+    let k = 1.0 / l2.sqrt();
+    let (x, y, z) = (n1 * k, n2 * k, n3 * k);
+    let d = -(x * a[0] as f64 + z * a[2] as f64 + y * a[1] as f64);
+    Some([x as f32, y as f32, z as f32, d as f32])
+}
+
+/// `xGeometry::Distance(plane, line)` (geometry.dll 0x1001e930) for the
+/// vertical line through (x, y, 0) as 0x54e440 asks it [O, REA assembly]:
+/// the denominator n . (0, 0, 1) stored as f32, none (1e38) when its
+/// magnitude is below 1e-5, else (-d - (y ny + x nx)) / it in 53-bit
+/// precision, stored as f32 by the caller.
+fn plane_height(pl: Option<[f32; 4]>, x: f32, y: f32) -> Option<f32> {
+    let [nx, ny, nz, d] = pl?;
+    let den = nz;
+    if (den as f64).abs() < 1e-5f32 as f64 {
+        return None;
+    }
+    let num = -(d as f64) - (y as f64 * ny as f64 + 0.0 * nz as f64 + nx as f64 * x as f64);
+    Some((num / den as f64) as f32)
+}
+
 /// The height the building ground is flattened to: 0x53d190 spawns an
 /// "m2dummy" entity at the building's position and 0x54e8b0 flattens to
 /// that entity's z (+0x5c), which is the working (network) map's altitude
 /// there, not the map file's z [I: the dummy is taken to stand on the
 /// working map; R obs-29344: the flat source level of 11 of single_01's
 /// 16 buildings is trunc(this x 100), against 0 with the file z].
-/// `Altitude` (0x100b3e50) is bilinear over the samples' h x 0.01f.
+/// `Altitude` (scene 0x100b3e50) [O, REA assembly]: the node from
+/// PlainToNode (truncating), the four samples' h x 0.01f (indices clamped
+/// into the map), each column interpolated along y first, then the two
+/// along x, all in the FPU's 53-bit precision (control word 0x27F, R
+/// inc-45176) with the fractions (off + p) x (1 / cell) - node unclamped;
+/// the caller stores the result as f32.
 pub fn dummy_z(terrain: &m2_sim::terrain::Field, p: V2) -> f32 {
-    let fx = ((p.x + terrain.off[0]) / terrain.cell).clamp(0.0, (terrain.w - 1) as f32);
-    let fy = ((p.y + terrain.off[1]) / terrain.cell).clamp(0.0, (terrain.h - 1) as f32);
-    let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
-    let (x1, y1) = ((x0 + 1).min(terrain.w - 1), (y0 + 1).min(terrain.h - 1));
-    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-    let h = |x: usize, y: usize| terrain.cells[y * terrain.w + x].height_cm as f32 * 0.01f32;
-    let a = h(x0, y0) * (1.0 - tx) + h(x1, y0) * tx;
-    let b = h(x0, y1) * (1.0 - tx) + h(x1, y1) * tx;
-    a * (1.0 - ty) + b * ty
+    let inv = 1.0 / terrain.cell as f64;
+    let ux = (terrain.off[0] as f64 + p.x as f64) * inv;
+    let uy = (terrain.off[1] as f64 + p.y as f64) * inv;
+    let (nx, ny) = (ux as i64, uy as i64);
+    let cx = |x: i64| x.clamp(0, terrain.w as i64 - 1) as usize;
+    let cy = |y: i64| y.clamp(0, terrain.h as i64 - 1) as usize;
+    let h = |x: i64, y: i64| terrain.cells[cy(y) * terrain.w + cx(x)].height_cm as f64 * 0.01f32 as f64;
+    let (a, b, c, d) = (h(nx, ny), h(nx + 1, ny), h(nx, ny + 1), h(nx + 1, ny + 1));
+    let fy = uy - ny as f64;
+    let left = (c - a) * fy + a;
+    let right = (d - b) * fy + b;
+    ((right - left) * (ux - nx as f64) + left) as f32
 }
 
 /// After the flattening 0x54e8b0 puts the entities near the owner back on

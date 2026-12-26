@@ -544,6 +544,29 @@ impl Nav {
     }
 }
 
+/// `ePointTask::GetPath` (scene 0x10103800, from the smart point tasks
+/// 0x4bee00 / 0x4bed70 FindPath's 0x4bef60 uses) [O, REA decompile]: the
+/// straight line is the path when the profile is linear or its
+/// `eLinearPath::EvaluateCost` (0x100ef550: the areas met by the capsule
+/// of the profile's radius, then the terrain in `trunc(len / 0.5) + 1`
+/// steps, 100000 when blocked) is at most 1.5 times its `ExpectedCost`,
+/// the length (docs/simulation.md §3.6); else the network's path. [I: the
+/// dearest area met, not their sum, as in [`Nav::area_cost`].] Run
+/// loadsteps13k-31476 [R]: the third elf's first protect walk on 13 is the
+/// game's straight line where the network gave a corner.
+fn straight_ok(nav: &Nav, p: &Passage<'_>, from: V2, to: V2, radius: f32) -> bool {
+    let area = nav.swept_area_cost(p.net, from, to, radius);
+    if area >= BLOCKED {
+        return false;
+    }
+    let (c, blocked, _) = m2_sim::cost::evaluate(p.grid, &p.tabs, from, to, area, PASSAGE_STEP);
+    if blocked {
+        return false;
+    }
+    let len = ((to.x as f64 - from.x as f64).powi(2) + (to.y as f64 - from.y as f64).powi(2)).sqrt() as f32;
+    c as f32 <= len * 1.5
+}
+
 /// `FindPath` (0x4bc0c0) for a walk that starts on a blocked spot, with
 /// repathCount 0 (every port walk is fresh): the escape search 0x4bb910
 /// with `(0, m2PathStruckCount 5)`, then `(5, 5)` when that gave no path
@@ -650,6 +673,8 @@ impl Motion {
             None
         } else if let Some(p) = pass.as_deref_mut().filter(|_| nav.blocked_in(net, pos)) {
             escape_path(nav, net, pos, dest, radius, p.rng)
+        } else if pass.as_deref().is_some_and(|p| nav.net.is_some() && straight_ok(nav, p, pos, dest, radius)) {
+            Some(vec![pos, dest])
         } else {
             nav.path_in(net, pos, dest, radius)
         };
@@ -662,7 +687,8 @@ impl Motion {
                     m.status = bits::FOUND | bits::DONE;
                 } else {
                     let mut b = CurveBuilder::new(pts.clone(), self.foot.r_min, self.foot.r);
-                    // useDir: the unit's facing is within 90° of the first leg.
+                    // useDir (0x4bc460): acos(facing . unit(second point - unit))
+                    // below m2PathMaxAngle (90 degrees) [O, REA assembly].
                     let leg = V2::new(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
                     if leg.x * fwd.x + leg.y * fwd.y > 0.0 {
                         b.start_dir = Some(fwd);
@@ -891,8 +917,16 @@ impl Nav {
     /// no area is skipped as its own; the dearest, not the sum, of several
     /// met at one step.]
     pub fn area_cost(&self, k: usize, a: V2, b: V2) -> f32 {
+        self.swept_area_cost(k, a, b, 0.0)
+    }
+
+    /// [`Self::area_cost`] for a segment swept by a circle of radius `r`
+    /// (the capsule `eLinearPath::EvaluateCost` 0x100ef550 intersects with
+    /// the path storage's areas, r the walker profile's radius) [O, REA
+    /// decompile].
+    pub fn swept_area_cost(&self, k: usize, a: V2, b: V2, r: f32) -> f32 {
         let Some(net) = &self.net else { return 0.0 };
-        let (lo, hi) = (V2::new(a.x.min(b.x), a.y.min(b.y)), V2::new(a.x.max(b.x), a.y.max(b.y)));
+        let (lo, hi) = (V2::new(a.x.min(b.x) - r, a.y.min(b.y) - r), V2::new(a.x.max(b.x) + r, a.y.max(b.y) + r));
         let cell = |v: f32, o: f32, n: usize| (((v - o) / net.size).floor() as i64).clamp(0, n as i64 - 1) as usize;
         let mut best = 0.0f32;
         let (x0, x1) = (cell(lo.x, net.origin.x, net.nx), cell(hi.x, net.origin.x, net.nx));
@@ -901,7 +935,7 @@ impl Nav {
             for x in x0..=x1 {
                 for &o in &net.blocks[y * net.nx + x].obstacles {
                     if let Some(poly) = self.areas.get(&(o as u32)) {
-                        if segment_meets_polygon(a, b, poly) {
+                        if segment_meets_polygon(a, b, poly) || (r > 0.0 && segment_polygon_dist2(a, b, poly) < r as f64 * r as f64) {
                             let c = self.area_class_cost(k, o as u32);
                             if c >= BLOCKED {
                                 return c;
@@ -945,6 +979,25 @@ fn segment_meets_polygon(a: V2, b: V2, poly: &[V2]) -> bool {
         let (d3, d4) = (cross(c, d, a), cross(c, d, b));
         (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0)
     })
+}
+
+/// The squared distance between segment ab and a polygon's edges.
+fn segment_polygon_dist2(a: V2, b: V2, poly: &[V2]) -> f64 {
+    let pt_seg = |p: V2, c: V2, d: V2| {
+        let (ex, ey) = (d.x as f64 - c.x as f64, d.y as f64 - c.y as f64);
+        let (px, py) = (p.x as f64 - c.x as f64, p.y as f64 - c.y as f64);
+        let l2 = ex * ex + ey * ey;
+        let t = if l2 > 0.0 { ((px * ex + py * ey) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        let (qx, qy) = (px - t * ex, py - t * ey);
+        qx * qx + qy * qy
+    };
+    let n = poly.len();
+    (0..n)
+        .map(|i| {
+            let (c, d) = (poly[i], poly[(i + 1) % n]);
+            pt_seg(a, c, d).min(pt_seg(b, c, d)).min(pt_seg(c, a, b)).min(pt_seg(d, a, b))
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 pub fn default_profile() -> m2_sim::pather::Profile {
