@@ -856,9 +856,15 @@ impl World {
     /// `entity.spawn` in it leaves `{data}` (its `with` atom's value), and
     /// the thread ends with `{context 1 0x<id>}`, the entity the body runs
     /// for [R: 33_lich's double_1_dies at its `delay 1`, one entity
-    /// selected]. `subjects` is each `entity.for_each` level's entity and
-    /// those still to come; a level with more to come, or two levels, are
-    /// not written (no save shows where those go).
+    /// selected]. The entities still to come are the body block frame's
+    /// state: eEntityForEach's execute (scene.dll 0x100ebe70) returns its
+    /// body atom (+0x20) with the entity list as the frame's state, popping
+    /// the entity it runs for off the back and pushing that one as the
+    /// context, and the list's store 0x100eb790 writes each entity's id
+    /// (+0xa8) in hex, front to back [O; the one-entity save's empty list
+    /// fits, R]. `subjects` is each `entity.for_each` level's entity and
+    /// those still to come (last first); two levels are not written (no
+    /// shipped mission nests them).
     fn synth_thread(&self, owner: &str, path: &[usize], subjects: &[(u32, Vec<u32>)], until: i64) -> Option<String> {
         use m2_game::mission::Cmd;
         let pending = |c: &Cmd| match c {
@@ -883,17 +889,22 @@ impl World {
             for j in (i + 1..cmds.len()).rev() {
                 evals.push(format!("{} {base} 0 0{}", ids[j], pending(&cmds[j])));
             }
+            let mut list = String::new();
             if matches!(cmds.get(i)?, Cmd::ForEach { .. }) {
                 let [(id, rest)] = subjects else { return None };
-                if context.is_some() || rest.iter().any(|r| self.ents.contains_key(&(*r as super::Id))) {
+                if context.is_some() {
                     return None;
                 }
                 context = Some(*id);
+                // Deleted entities leave the list with their links.
+                for r in rest.iter().rev().filter(|r| self.ents.contains_key(&(**r as super::Id))) {
+                    list += &format!(" 0x{r:x}");
+                }
             }
             finished.extend(cmds[..i].iter().map(data_of));
             let (block, body, bids) = super::orignodes::body_ids(ids[i], cmds.get(i)?)?;
             base += i;
-            evals.push(format!("{block} {base} 1 1"));
+            evals.push(format!("{block} {base} 1 1{list}"));
             cmds = body;
             ids = bids;
         }

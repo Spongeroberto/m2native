@@ -508,8 +508,8 @@ fn thread_paths_inside_if_and_while() {
 }
 
 /// A thread inside an `entity.for_each` body reports its path and its
-/// entity, and one resumed there runs the rest of the body for that entity
-/// only (the original's save keeps just the current one).
+/// entity, and one resumed there runs the rest of the body for that entity,
+/// then for those still to come.
 #[test]
 fn thread_paths_inside_for_each() {
     let src = r##"{"helper/triggers"
@@ -528,9 +528,9 @@ fn thread_paths_inside_for_each() {
     let cmds = std::sync::Arc::new(s.triggers[0].actions.clone());
     let (mut m2, mut w2) = (Mission::new(s), Flags::default());
     assert!(!m2.resume_path(cmds.clone(), "t".into(), &[0, 1], 500, false));
-    assert!(m2.resume_path_in(cmds, "t".into(), &[0, 1], &[7], 500, false));
+    assert!(m2.resume_path_in(cmds, "t".into(), &[0, 1], &[(9, vec![7])], 500, false));
     assert_eq!(m2.thread_paths().last().unwrap().1, Some(vec![0, 1]));
-    assert_eq!(m2.thread_subjects().last().unwrap(), &[(7, vec![])]);
-    run(&mut m2, &mut w2, 500, 1_500);
-    assert!(w2.log.ends_with(&["b@7".to_string(), "z".to_string()]), "{:?}", w2.log);
+    assert_eq!(m2.thread_subjects().last().unwrap(), &[(9, vec![7])]);
+    run(&mut m2, &mut w2, 500, 2_500);
+    assert!(w2.log.ends_with(&["b@9".to_string(), "a@7".to_string(), "b@7".to_string(), "z".to_string()]), "{:?}", w2.log);
 }

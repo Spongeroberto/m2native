@@ -352,10 +352,9 @@ impl Mission {
     }
 
     /// [`Mission::resume_path`] through `entity.for_each` bodies too:
-    /// `subjects` is the entity each of them was at, outermost first. A
-    /// resumed `entity.for_each` ends with its current entity (the save of
-    /// the original game keeps only that one, `{context}` [R]).
-    pub fn resume_path_in(&mut self, cmds: Arc<Vec<Cmd>>, owner: String, path: &[usize], subjects: &[u32], wait_until: i64, waiting: bool) -> bool {
+    /// `subjects` is, outermost first, the entity each of them was at and
+    /// those still to come, last first (as [`Mission::thread_subjects`]).
+    pub fn resume_path_in(&mut self, cmds: Arc<Vec<Cmd>>, owner: String, path: &[usize], subjects: &[(u32, Vec<u32>)], wait_until: i64, waiting: bool) -> bool {
         let Some((&last, outer)) = path.split_last() else { return false };
         let mut frames = Vec::new();
         let mut list = cmds;
@@ -374,10 +373,13 @@ impl Mission {
                     body
                 }
                 Some(Cmd::ForEach { body, .. }) => {
-                    let Some(&id) = subs.next() else { return false };
+                    let Some((id, rest)) = subs.next() else { return false };
+                    let id = *id;
                     frames.push(Frame::Block { cmds: list.clone(), pc: i + 1 });
                     let body = Arc::new(body.clone());
-                    frames.push(Frame::ForEach { body: body.clone(), items: vec![id], next: 1 });
+                    let mut items: Vec<u32> = rest.iter().rev().copied().collect();
+                    items.push(id);
+                    frames.push(Frame::ForEach { body: body.clone(), items, next: 1 });
                     subject = Some(id);
                     body
                 }
