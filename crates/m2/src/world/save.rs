@@ -388,7 +388,7 @@ impl World {
                 // The type `eLand::UpdateHeightmap` gave the sample.
                 if self.land_mesh.is_some() && (i as usize) < self.terrain.cells.len() {
                     let drawn = self.land_mesh.as_ref().is_some_and(|m| m.drawn.contains(&(i as usize)));
-                    let (_, bits) = super::build::updated_cell(&self.heightmap, &pp, i as usize, drawn);
+                    let (_, bits) = super::build::updated_cell(&self.heightmap, &pp, i as usize, drawn, false);
                     let c = &mut self.terrain.cells[i as usize];
                     c.bits = (c.bits & !0xf) | bits;
                 }
