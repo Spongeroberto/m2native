@@ -3521,3 +3521,66 @@ fn install_v36_save_restores_on_the_old_grid() {
     assert!(!r.nav.legacy_grid && side(&r) == (31, 31));
 }
 
+
+/// The game's summon in 21_gasterbaters [R lords-33436, `record_lords.js`]:
+/// mission 12's level-14 warrior from a hall of lords put down at (43, 22)
+/// with the default facing costs 1500 (the price SummonSelectedLord stores
+/// from ST0 at 0x5c0612) and stands on its first update at (42.996803,
+/// 26.37517) facing (-0.00073065, 0.99999976), from the hall's door-p bone;
+/// the port's are the same floats.
+#[test]
+fn install_lord_summon_matches_the_game() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/21_gasterbaters", 0.0, 1).expect("21 loads");
+    w.script.auto_close = true;
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let mut roster = m2_game::lords::LordRoster::default();
+    roster.commit(m2_game::lords::LordRecord {
+        mission: "12_tradepost".into(),
+        unit_type: "hero_warrior".into(),
+        name: String::new(),
+        level: 14,
+        exp: 424.133,
+        max_health: 556.8,
+        max_mana: 0.0,
+        gold: 0.0,
+        actions: Vec::new(),
+        items: Vec::new(),
+        rpg: Vec::new(),
+    });
+    w.set_lords(roster);
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    let at = V2::new(43.0, 22.0);
+    let req = m2_game::buildings::spawn::BuildingSpawn {
+        raw: "hall_of_lords",
+        owner: castle,
+        relation: Some(m2_game::buildings::spawn::data::Relation::Same),
+        pos: [at.x, at.y, w.ground(at)],
+        dir: [1.0, 0.0, 0.0],
+    };
+    let hall = m2_game::buildings::spawn::SpawnWorld::spawn_building(&mut spawn::SpawnAdapter { w: &mut w }, &req).expect("spawned");
+    w.place_approach(hall);
+    {
+        let e = w.ents.get_mut(&hall).unwrap();
+        e.in_build = false;
+        e.hp = e.max_hp;
+    }
+    let _ = w.kingdoms.list[k].add(Treasure::Money, 20_000.0);
+    assert_eq!(w.lord_offers(k), vec![("12_tradepost".to_owned(), 1500.0)], "the game's price");
+    let gold = w.treasury(Some(k));
+    let lord = w.summon_lord(hall, "12_tradepost").expect("summoned");
+    assert_eq!(w.treasury(Some(k)), gold - 1500.0);
+    let (p, f) = (w.ents[&lord].pos, w.ents[&lord].fwd);
+    // The recorded floats, bit for bit.
+    assert_eq!((p.x, p.y), (42.996803283691406, 26.37516975402832), "spawn point");
+    assert_eq!((f.x, f.y), (-0.0007306494517251849, 0.9999997615814209), "facing");
+    // The game's second commit [R lords-33436]: mission 21 won with no
+    // hero chosen; the profile then holds the one lord, mission 12's,
+    // captured again (its exp updated), and no new one.
+    let _ = w.ents.get_mut(&lord).map(|e| e.fighter.level.exp = 557.2);
+    let mut after = w.heroes.roster.clone();
+    w.commit_lords(k, None, &mut after);
+    assert_eq!(after.lords.len(), 1);
+    assert_eq!((after.lords[0].mission.as_str(), after.lords[0].unit_type.as_str(), after.lords[0].level, after.lords[0].exp), ("12_tradepost", "hero_warrior", 14, 557.2));
+}

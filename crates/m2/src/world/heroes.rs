@@ -1259,11 +1259,14 @@ impl World {
             (h.door.or(h.approach).unwrap_or(h.pos), h.pos)
         };
         let id = self.spawn_unit_at(&rec.unit_type, at, Some(k), None)?;
+        // The direction as x87 code normalises it: the squared length
+        // stored as a float, root and quotients rounded once [R lords-33436:
+        // these are the game's bits; f32 division is an ulp off].
         let (fx, fy) = (at.x - hall_pos.x, at.y - hall_pos.y);
-        let l = (fx * fx + fy * fy).sqrt();
+        let l = ((fx as f64 * fx as f64 + fy as f64 * fy as f64) as f32 as f64).sqrt();
         if l > 0.01 {
             if let Some(e) = self.ents.get_mut(&id) {
-                e.fwd = V2::new(fx / l, fy / l);
+                e.fwd = V2::new((fx as f64 / l) as f32, (fy as f64 / l) as f32);
             }
         }
         self.apply_lord(id, &rec);
