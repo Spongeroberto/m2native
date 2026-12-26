@@ -29,6 +29,13 @@
 //      thiscall, ecx the network [O, REA]): the steps since the last such
 //      line, by site and in order (runs of one site; at most 50,000 runs,
 //      then 'cut'). The 'q' lines still count every step.
+//   {ev:"b", at:"quant", ...}  the same at the end of a quant whose steps
+//      since the last Build or quant line are not empty and a Build ran in
+//      it or the line before was a Build's (the load quant's tail).
+//   'timers' on every 'b' line: the random-phase starts of scene.dll's
+//      periodic timers (0x10013300 with its draw flag set, thiscall: the
+//      timer, float period, char draw [O, REA decompile]) since the last
+//      line, by return address.
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-loadsteps.jsonl', 'w');
@@ -88,7 +95,7 @@ for (const [name, pref, slotVa, list] of LIST) {
 }
 
 let d = {}, last = 'start', lastC = count();
-let sd = {}, seq = [], cut = 0;
+let sd = {}, seq = [], cut = 0, timers = {}, lastB = false;
 function settle() {
   const c = count();
   const dc = (c - lastC) >>> 0;
@@ -103,9 +110,10 @@ function settle() {
 }
 function mark(at, net) {
   settle();
-  out.write(JSON.stringify({ ev: 'b', at, net: net.toString(), t: now(), c: lastC, d: sd, seq, cut }) + '\n');
+  out.write(JSON.stringify({ ev: 'b', at, net: net.toString(), t: now(), c: lastC, d: sd, seq, cut, timers }) + '\n');
   out.flush();
-  sd = {}; seq = []; cut = 0;
+  sd = {}; seq = []; cut = 0; timers = {};
+  lastB = at !== 'quant';
 }
 // The candidates go to the file before any probe goes in, then each probe
 // is logged as it goes in, so a crash shows where.
@@ -121,6 +129,16 @@ for (const [at, site] of scanOnly ? [] : readers) {
   try { Interceptor.attach(at, function () { settle(); last = site; }); } catch (e) { bad.push(site + ':' + e); }
 }
 if (!scanOnly) {
+  const tstart = Process.getModuleByName('scene.dll').base.add(0x13300);
+  if (tstart.readU8() === 0x83) {
+    Interceptor.attach(tstart, {
+      onEnter(args) {
+        if (this.context.esp.add(8).readU8() === 0) return;
+        const k = this.returnAddress.toString();
+        timers[k] = (timers[k] || 0) + 1;
+      },
+    });
+  }
   const build = Process.getModuleByName('scene.dll').base.add(0xfaee0);
   Interceptor.attach(build, {
     onEnter() { this.net = this.context.ecx; mark('in', this.net); },
@@ -131,6 +149,8 @@ const nq = Process.getModuleByName('scene.dll').getExportByName('?NextQuant@eQua
 Interceptor.attach(nq, {
   onLeave() {
     settle();
+    if (lastB && seq.length) mark('quant', ptr(0));
+    lastB = false;
     last = 'quant';
     if (Object.keys(d).length) {
       out.write(JSON.stringify({ ev: 'q', t: now(), c: lastC, d }) + '\n');
