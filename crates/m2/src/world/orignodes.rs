@@ -507,6 +507,49 @@ mod tests {
         }
         assert!(found >= 6, "{found}");
     }
+
+    /// The roots the game gave a mission's compiled scripts
+    /// (tools/oracle/record_loadatom.js): `M2_LOADATOM` = `log;map dir;edition`
+    /// (edition 0 base, 1..3 expansions). Each trigger compiles its action
+    /// list, then its condition; both roots must be the ones counted here.
+    #[test]
+    fn orignodes_match_loadatom_log() {
+        let Ok(spec) = std::env::var("M2_LOADATOM") else { return };
+        let mut it = spec.split(';');
+        let (log, dir, ed) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap_or("0"));
+        let ed = match ed { "0" => m2_vfs::Edition::Base, n => m2_vfs::Edition::Expansion(n.parse().unwrap()) };
+        let base = m2_game::install::vfs().unwrap();
+        let vfs = m2_vfs::Vfs::mount_install(base.install(), ed).unwrap();
+        let w = crate::world::World::load(std::sync::Arc::new(vfs), dir, 0.0, 1).unwrap();
+        let s = &w.mission.script;
+        let text = std::fs::read_to_string(log).unwrap();
+        // The mission's collection: the one with the most compiled texts.
+        let mut by: std::collections::BTreeMap<&str, Vec<(u32, &str)>> = Default::default();
+        for l in text.lines() {
+            let mut p = l.splitn(3, ' ');
+            let (Some(i), Some(c), Some(t)) = (p.next(), p.next(), p.next()) else { continue };
+            if let Ok(i) = i.parse() {
+                by.entry(c).or_default().push((i, t));
+            }
+        }
+        let got = by.values().max_by_key(|v| v.len()).unwrap();
+        let mut want = Vec::new();
+        for (t, r) in s.triggers.iter().zip(trigger_roots(s)) {
+            let Some(r) = r else { break };
+            want.push(r);
+            want.push(r + 3 + list_atoms(&t.actions).unwrap());
+        }
+        let mut bad = 0;
+        for (k, w) in want.iter().enumerate() {
+            let g = got.get(k).map(|x| x.0);
+            if g != Some(*w) {
+                bad += 1;
+                eprintln!("#{k} ({}): game {g:?}, counted {w}: {}", s.triggers[k / 2].name, got.get(k).map_or("", |x| &x.1[..x.1.len().min(300)]));
+            }
+        }
+        eprintln!("{} roots compared, {bad} differ; game compiled {} texts", want.len(), got.len());
+        assert_eq!(bad, 0);
+    }
 }
 
 
