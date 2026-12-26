@@ -75,6 +75,20 @@ attach(0x5800a0, { onLeave(rv) { if (!cancel) return; cancel.countp = hex(rv); t
 
 // row 205
 attach(0x42f8f0, { onEnter() { const sp = this.context.esp; const a = words(sp, 3); let b = null; try { const o = ptr(a[0]); b = { e: hex(o), id: o.add(0xa8).readU16(), name: nameOf(o), pos: pos(o) }; } catch (e) {} log({ ev: 'spawnfx', t: now(), ecx: hex(this.context.ecx), args: a, b }); } });
+// The WoodCutter's query (0x42f8a0): the eObb2 it builds from the build
+// area zone (four floats, then the two half extents already times 1.5).
+attach(0x42f8a0, { onEnter() { try { const b = this.context.esp.add(4).readPointer(); log({ ev: 'fellbox', t: now(), box: [0, 1, 2, 3, 4, 5].map((i) => b.add(4 * i).readFloat()) }); } catch (e) { log({ ev: 'fellbox', t: now(), err: String(e) }); } } });
+// ActionManager steps for the call-to-arms count: start 0x70d1f0, state 1->2
+// 0x70c6c0, execute 0x70ca60, end 0x70bf90; ECX +0x38 action, +0x3c state.
+for (const [va, ev] of [[0x70d1f0, 'am_start'], [0x70c6c0, 'am_s12'], [0x70ca60, 'am_exec'], [0x70bf90, 'am_end']]) {
+  attach(va, {
+    onEnter() { const c = this.context.ecx; this.r = { ev, t: now(), ecx: hex(c) }; try { this.r.act = c.add(0x38).readS32(); this.r.st = c.add(0x3c).readS32(); this.r.busy = c.add(0x4c).readU8(); this.r.tgt = hex(c.add(0x40).readPointer()); } catch (e) {} },
+    onLeave(rv) { const c = ptr(this.r.ecx); try { this.r.st2 = c.add(0x3c).readS32(); } catch (e) {} this.r.ret = rv.toInt32(); log(this.r); },
+  });
+}
+attach(0x4a1cc0, { onLeave(rv) { log({ ev: 'pet_canuse', t: now(), ret: rv.toInt32() & 0xff }); } });
+// The summon handler (effect type 2), reached through a runtime table.
+attach(0x4a94e0, { onEnter() { log({ ev: 'summon', t: now(), ecx: hex(this.context.ecx), args: words(this.context.esp, 4) }); } });
 attach(0x65d850, { onEnter() { log({ ev: 'fell', t: now(), ext: hex(this.context.ecx), tree: who(this.context.ecx) }); } });
 
 // rows 166/167

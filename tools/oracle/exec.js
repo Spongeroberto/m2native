@@ -445,7 +445,9 @@ function special(cmd) {
       if (!o) return m[1] + ': no living ' + m[2];
       const link = Memory.alloc(8); link.writePointer(o);
       const id = Memory.alloc(4); id.writeU16(o.add(0xa8).readU16());
-      const who = nameOf(o) + ' ' + o.add(0xa8).readU16();
+      // The unit's Level extender (static index 0xa12a0c, value +0x1c), for the upgrade price.
+      const lv = ext(o, 0xa12a0c);
+      const who = nameOf(o) + ' ' + o.add(0xa8).readU16() + (m[1] === 'unitup' && !lv.isNull() ? ' level ' + lv.add(0x1c).readS32() : '');
       stage = 'call';
       if (m[1] === 'recruit') {
         const tag = Memory.alloc(16);
