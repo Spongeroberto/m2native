@@ -2611,6 +2611,15 @@ fn randomize_zones_and_save() {
         assert_eq!(r.zones[id].center, z.center, "{id}");
     }
     assert_eq!(r.permits, w.permits);
+    // The scenery carried along (0x41b6d0): each moved prop was within
+    // DRAG_RADIUS of a move's old centre, and a load replays the same.
+    let carried = w.carried_props();
+    for (id, _) in &carried {
+        let p = w.drag_props.iter().find(|q| q.0 == *id).unwrap().1;
+        assert!(w.rnd_zone_moves.iter().any(|m| (0..3).map(|i| (p[i] - m.from[i]).powi(2)).sum::<f32>().sqrt() < super::randomize::DRAG_RADIUS), "{id}");
+    }
+    eprintln!("carried props: {carried:?}");
+    assert_eq!(r.carried_props(), carried);
 }
 
 /// RandomizeALL on 05_exp_03 from the synced generator's state the game had
@@ -2730,6 +2739,65 @@ fn repair_adds_22_5_health_a_second() {
 /// with the answers geometry.dll itself gave (a 32-bit harness calling the
 /// shipped DLL on 10,400 boxes, all equal) [R]; the first ten have the box
 /// meeting the zone with its centre outside.
+/// The zone moves of round rnd-43956 (05_exp_03, mode forced in memory,
+/// `record_randomizer.js` with SetPlacement and Delete inside 0x41b6d0) put
+/// on the port: the same scenery carried to the same places (kept entities
+/// and static props alike) and the same tree deleted [R].
+#[test]
+fn install_zone_moves_carry_and_fell_as_the_game() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_exp_03/05_exp_03", 0.0, 1).unwrap();
+    // (zone centre before, after) and what the game carried (raw, before, after).
+    type Carry = (&'static str, [f32; 3], [f32; 3]);
+    let moves: [([f32; 3], [f32; 3], &[Carry]); 3] = [
+        ([-141.084, 156.891, 7.26], [132.127, 71.398, 9.254], &[
+            ("stamp_tp", [-141.24, 154.08, 7.468], [131.971, 68.587, 9.462]),
+            ("goblin_fence_09", [-148.26, 152.75, 8.097], [124.951, 67.257, 10.091]),
+            ("goblin_fence_09", [-139.68, 147.21, 8.274], [133.531, 61.717, 10.268]),
+            ("farmery_barrel_01", [-147.04, 159.71, 7.518], [126.171, 74.217, 9.511]),
+            ("farmery_barrel_02", [-148.39, 159.0, 7.718], [124.821, 73.507, 9.712]),
+            ("place_tradepost", [-140.12, 155.11, 7.321], [133.091, 69.617, 9.314]),
+        ]),
+        ([-163.263, -74.202, 11.918], [-23.978, 8.214, 4.935], &[("place_temple", [-163.24, -73.97, 11.9], [-23.955, 8.446, 4.917])]),
+        ([-153.195, -29.507, 7.44], [61.263, 145.056, 11.327], &[]),
+    ];
+    // x, y to 0.02; z to 0.05 (the props' map heights against the game's
+    // placed heights: up to 0.03 apart).
+    let near = |a: [f32; 3], b: [f32; 3], e: f32| (0..2).all(|i| (a[i] - b[i]).abs() < e) && (a[2] - b[2]).abs() < 0.05;
+    let ents0: Vec<(Id, String, [f32; 3])> = w.ents.values().map(|e| (e.id, e.def.name.clone(), [e.pos.x, e.pos.y, e.z])).collect();
+    let mut want: Vec<(String, [f32; 3], [f32; 3])> = Vec::new();
+    for (from, to, carried) in moves {
+        let id = w.zones.iter().find(|(_, z)| (z.center.x - from[0]).abs() < 0.01 && (z.center.y - from[1]).abs() < 0.01).map(|(i, _)| i.clone()).expect("zone");
+        let m = super::randomize::ZoneMove { id, from, to };
+        w.apply_zone_move(&m, true);
+        w.rnd_zone_moves.push(m);
+        want.extend(carried.iter().map(|c| (c.0.to_owned(), c.1, c.2)));
+    }
+    // What the port carried: kept entities that moved, and static props.
+    let mut got: Vec<(String, [f32; 3], [f32; 3])> = Vec::new();
+    for (id, name, p) in &ents0 {
+        let e = &w.ents[id];
+        let q = [e.pos.x, e.pos.y, e.z];
+        if q != *p {
+            got.push((name.clone(), *p, q));
+        }
+    }
+    for (id, d) in w.carried_props() {
+        let p = w.drag_props.iter().find(|q| q.0 == id).unwrap().1;
+        got.push((String::new(), p, [p[0] + d[0], p[1] + d[1], p[2] + d[2]]));
+    }
+    assert_eq!(got.len(), want.len(), "got {got:?}");
+    for (name, from, to) in &want {
+        let g = got.iter().find(|g| near(g.1, *from, 0.02)).unwrap_or_else(|| panic!("{name} at {from:?} not carried: {got:?}"));
+        assert!(g.0.is_empty() || g.0 == *name, "{g:?} for {name}");
+        assert!(near(g.2, *to, 0.02), "{name}: {g:?} want {to:?}");
+    }
+    // The tree 3@temple's move deleted (u_snaggy_04 at (61.89, 152.41, 10.99)).
+    let felled: Vec<V2> = w.felled.keys().filter_map(|t| w.trees.iter().find(|(i, _)| i == t).map(|(_, p)| *p)).collect();
+    assert_eq!(felled.len(), 1, "{felled:?}");
+    assert!((felled[0].x - 61.89).abs() < 0.02 && (felled[0].y - 152.41).abs() < 0.02, "{felled:?}");
+}
+
 #[test]
 fn allowed_zone_box_test_matches_geometry_dll() {
     let Some(vfs) = m2_game::install::vfs() else { return };

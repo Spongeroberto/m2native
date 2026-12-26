@@ -92,7 +92,8 @@ pub trait PlaceWorld {
     /// meet any zone of the prohibited-buildings registry (0xacad80, the
     /// map's `prohibited_buildings_zones` polygons). `turn` is the probe's
     /// turn from +x (radians). A world without those zones allows all.
-    fn probe_allowed(&mut self, _raw: &str, _pos: [f32; 3], _turn: f32) -> bool {
+    /// `kingdom` is the request's (FreeFromUnits).
+    fn probe_allowed(&mut self, _raw: &str, _pos: [f32; 3], _turn: f32, _kingdom: KingdomId) -> bool {
         true
     }
     /// 0x542ad0: delete the probe.

@@ -49,6 +49,11 @@ pub trait MissionWorld {
     }
     /// Entities an `entity.for_each` selector picks.
     fn select(&mut self, selector: &Node) -> Vec<u32>;
+    /// Does the entity still exist (not deleted)? An `entity.for_each`
+    /// skips those gone since it selected them.
+    fn entity_exists(&self, _id: u32) -> bool {
+        true
+    }
     /// A uniform draw in `0..n` (n > 0).
     fn random(&mut self, n: u32) -> u32;
     /// Length of a game day in seconds (`m2LongDay`).
@@ -478,14 +483,25 @@ impl Mission {
                     }
                     continue;
                 }
+                // eEntityForEach (scene.dll 0x100ebe70) takes the selected
+                // entities from the back of its list, skipping any deleted
+                // since (their links are gone) [O].
                 Frame::ForEach { body, items, next } => {
-                    if *next >= items.len() {
+                    let mut pick = None;
+                    while *next < items.len() {
+                        let id = items[items.len() - 1 - *next];
+                        *next += 1;
+                        if w.entity_exists(id) {
+                            pick = Some(id);
+                            break;
+                        }
+                    }
+                    let Some(id) = pick else {
                         t.frames.pop();
                         t.subject = outer_subject(&t.frames);
                         continue;
-                    }
-                    t.subject = Some(items[*next]);
-                    *next += 1;
+                    };
+                    t.subject = Some(id);
                     let body = body.clone();
                     t.frames.push(Frame::Block { cmds: body, pc: 0 });
                     continue;
@@ -714,7 +730,7 @@ fn term_keys(c: &Cond, out: &mut Vec<usize>) {
 
 fn outer_subject(frames: &[Frame]) -> Option<u32> {
     frames.iter().rev().find_map(|f| match f {
-        Frame::ForEach { items, next, .. } if *next > 0 => items.get(*next - 1).copied(),
+        Frame::ForEach { items, next, .. } if *next > 0 => items.get(items.len().wrapping_sub(*next)).copied(),
         _ => None,
     })
 }
