@@ -415,6 +415,72 @@ function special(cmd) {
   // takes `this` in ECX and the building at [ESP+4], returns `this` and
   // ends in RET 4 [O, REA read_function_instructions 0x635a70]. Prints the Upgrades
   // level (+0x208) before and after.
+  // Building and hero user actions, built as the game's own callers build
+  // them [O, REA decompile-all]: `recruit BLD RAW` (RecruitHeroAction
+  // 0x461470 -> 0x5aee20(link, &tag entry, kingdom handle)), `buytmp BLD
+  // NAME` (ActivateBuildSpellAction 0x621560 -> 0x5aef20(link, &name,
+  // handle, 1)), `invent BLD INV` (InventUserAction ctor 0x634d20, as
+  // record_research.js), `cancelprod BLD NAME` (0x5af500: ctor 0x636060(&id,
+  // &name) then Game::ApplyUserAction) and `unitup HERO UPG [i]`
+  // (UpgradeUnitAction 0x6216e0: ctor 0x635d30(0x40fdf0(hero), hero, &upg,
+  // handle) then Game::ApplyUserAction). BLD is the first living building
+  // whose def name holds it; the actions and strings are left (a small leak).
+  if ((m = /^(recruit|buytmp|invent|cancelprod)\s+(\S+)\s+(\S+)$/.exec(cmd)) || (m = /^(unitup)\s+(\S+)\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
+    let stage = 'find';
+    try {
+      const nf = (a, r, args, abi) => new NativeFunction(ptr(a), r, args, abi, { exceptions: 'propagate' });
+      const applyUA = new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
+      const ks = seGet(ptr(0xacfeec)); const k = ks.add(0x18).readPointer().add(4 * ks.add(0x24).readS32()).readPointer();
+      const h = Memory.alloc(8); nf(0x4b16a0, 'pointer', ['pointer', 'pointer'], 'thiscall')(k, h);
+      const str = (t) => { const s = Memory.alloc(0x20); strCtor(s, Memory.allocUtf8String(t)); return s; };
+      let o = null;
+      if (m[1] === 'unitup') o = living(m[2])[parseInt(m[4] || '0', 10)] || null;
+      else {
+        const bl = seGet(ptr(0xacad98));
+        for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0 && !o; p = p.add(4)) {
+          const e = p.readPointer(); if (e.isNull() || (nameOf(e) || '').indexOf(m[2]) < 0) continue;
+          const hp = ext(e, HEALTH); if (!hp.isNull() && hp.add(0x1c).readFloat() > 0) o = e;
+        }
+      }
+      if (!o) return m[1] + ': no living ' + m[2];
+      const link = Memory.alloc(8); link.writePointer(o);
+      const id = Memory.alloc(4); id.writeU16(o.add(0xa8).readU16());
+      const who = nameOf(o) + ' ' + o.add(0xa8).readU16();
+      stage = 'call';
+      if (m[1] === 'recruit') {
+        const tag = Memory.alloc(16);
+        nf(Process.getModuleByName('gembase.dll').base.sub(0x10000000).add(0x10002560), 'pointer', ['pointer', 'pointer'], 'thiscall')(tag, Memory.allocUtf8String(m[3]));
+        nf(0x5aee20, 'void', ['pointer', 'pointer', 'pointer'], 'mscdecl')(link, tag, h);
+      } else if (m[1] === 'buytmp') {
+        nf(0x5aef20, 'void', ['pointer', 'pointer', 'pointer', 'uint32'], 'mscdecl')(link, str(m[3]), h, 1);
+      } else if (m[1] === 'invent') {
+        const act = Memory.alloc(0x100);
+        nf(0x634d20, 'void', ['pointer', 'pointer', 'pointer', 'pointer'], 'thiscall')(act, id, str(m[3]), h); stage = 'apply'; applyUA(act);
+      } else if (m[1] === 'cancelprod') {
+        const act = Memory.alloc(0x100);
+        nf(0x636060, 'void', ['pointer', 'pointer', 'pointer'], 'thiscall')(act, id, str(m[3])); stage = 'apply'; applyUA(act);
+      } else {
+        const kd = nf(0x40fdf0, 'pointer', ['pointer'], 'mscdecl')(o);
+        const act = Memory.alloc(0x100);
+        nf(0x635d30, 'void', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall')(act, kd, o, str(m[3]), h); stage = 'apply'; applyUA(act);
+      }
+      return m[1] + ' ' + m[3] + ' on ' + who + ' (handle ' + h.readU32() + ')';
+    } catch (e) { return m[1] + ' failed at ' + stage + ': ' + e; }
+  }
+  // `prodlist ID`: the production requests of building object id ID as
+  // 0x5af970 walks them (the list 0x620cc0() +0x94, map find 0x5b1400 on
+  // its +0x20 by id, end at +0x24, records of 0x5c bytes at node +0x14..+0x18: key string, +0x54
+  // price, +0x58).
+  if ((m = /^prodlist\s+(\d+)$/.exec(cmd))) {
+    const lst = new NativeFunction(ptr(0x620cc0), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })().add(0x94).readPointer();
+    const it = Memory.alloc(8); const key = Memory.alloc(4); key.writeU16(parseInt(m[1], 10));
+    new NativeFunction(ptr(0x5b1400), 'pointer', ['pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(lst.add(0x20), it, key);
+    const node = it.readPointer();
+    if (node.equals(lst.add(0x24).readPointer())) return 'prodlist ' + m[1] + ': none';
+    const r = [];
+    for (let p = node.add(0x14).readPointer(), end = node.add(0x18).readPointer(); p.compare(end) < 0; p = p.add(0x5c)) r.push(stdString(p) + ' price ' + p.add(0x54).readFloat() + ' +58 ' + p.add(0x58).readU32());
+    return 'prodlist ' + m[1] + ': ' + r.join('; ');
+  }
   if ((m = /^upgrade\s+(\S+)$/.exec(cmd))) {
     const ctor = new NativeFunction(ptr(0x635a70), 'pointer', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
     const apply = new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
