@@ -1240,7 +1240,10 @@ impl World {
     }
 
     /// SummonSelectedLord 0x5c0400: spawn the lord at the hall's door with
-    /// its saved state, set its lord id, pay. Instant.
+    /// its saved state, set its lord id, pay. Instant. 0x4da040 puts it on
+    /// the hall's door-p bone (not the free spot in front) and 0x421ac0
+    /// faces it from the hall's position to the door [O, REA pseudocode];
+    /// the price is the lord's level price 0x4d9940, taken after the spawn.
     pub fn summon_lord(&mut self, hall: Id, mission: &str) -> Option<Id> {
         if !self.can_summon(hall) {
             return None;
@@ -1251,11 +1254,18 @@ impl World {
             return None;
         }
         let rec = self.heroes.roster.get(mission)?.clone();
-        let at = {
+        let (at, hall_pos) = {
             let h = &self.ents[&hall];
-            h.approach.or(h.door).unwrap_or(h.pos)
+            (h.door.or(h.approach).unwrap_or(h.pos), h.pos)
         };
         let id = self.spawn_unit_at(&rec.unit_type, at, Some(k), None)?;
+        let (fx, fy) = (at.x - hall_pos.x, at.y - hall_pos.y);
+        let l = (fx * fx + fy * fy).sqrt();
+        if l > 0.01 {
+            if let Some(e) = self.ents.get_mut(&id) {
+                e.fwd = V2::new(fx / l, fy / l);
+            }
+        }
         self.apply_lord(id, &rec);
         self.heroes.lord_ids.insert(id, rec.mission.clone());
         self.kingdoms.list[k].add(Treasure::Money, -price).ok()?;

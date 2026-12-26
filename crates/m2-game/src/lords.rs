@@ -101,10 +101,10 @@ impl LordRoster {
 /// 0x4d9940 / 0x5a5380: `f32(((level - 1) * k2 + 1) * k1 * base)`. The
 /// resurrection price has the same form with `m2ResurrectCostCoefficient_1/_2`.
 pub fn level_price(base: f32, level: u32, k1: f32, k2: f32) -> f32 {
-    let lv = (level.max(1) - 1) as f32;
-    let scaled = m2_sim::num::st(base as f64 * k1 as f64);
-    let factor = m2_sim::num::st(lv as f64 * k2 as f64 + 1.0);
-    m2_sim::num::st(scaled as f64 * factor as f64)
+    // In x87 registers from the level on, rounded to f32 once at the end
+    // (0x4d9940 [O, REA pseudocode]; f64 here).
+    let lv = (level.max(1) - 1) as f64;
+    m2_sim::num::st((lv * k2 as f64 + 1.0) * k1 as f64 * base as f64)
 }
 
 #[cfg(test)]

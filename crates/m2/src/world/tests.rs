@@ -1824,6 +1824,11 @@ fn install_hall_of_lords() {
     let lord = n.ents.values().find(|e| n.lord_id(e.id) == Some("single_01")).map(|e| e.id).expect("the lord came");
     assert_eq!(n.ents[&lord].fighter.level.level, 5);
     assert_eq!(n.treasury(Some(k)), gold - hire * 3.0);
+    // On the hall's door point, facing away from the hall (0x4da040).
+    let (door, hp) = (n.ents[&hall].door.expect("a door"), n.ents[&hall].pos);
+    assert_eq!(n.ents[&lord].pos, door);
+    let f = n.ents[&lord].fwd;
+    assert!(f.x * (door.x - hp.x) + f.y * (door.y - hp.y) > 0.0, "faces out");
     assert!(n.lord_offers(k).is_empty(), "a present lord is not offered again");
     assert!(!n.can_summon(hall));
     let bytes = n.state().unwrap();
