@@ -1185,7 +1185,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         // pursuit start from the lost target and take a different one
         // (median 2.0 s later; the port re-picks at once [I]).
         if let (Status::Failed, Some((c, r))) = (s, zone) {
-            if let Some(e) = super::ability::zone_target_but(w, id, c, r, Some(f.target)) {
+            if let Some(e) = super::ability::zone_target_but(w, id, c, r, Some(f.target), true) {
                 t.fight = Some(super::orders::fight_on(w, e, true));
                 return Status::Working;
             }
@@ -1233,7 +1233,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             // AttackEntity (record_town.js, town-single_02-36960) [R].
             let gp = w.ents[&id].unit.as_ref().map(|u| u.guard_point).unwrap_or_default();
             if let Some(c) = *zone {
-                if let Some(e) = super::ability::zone_target(w, id, c, gp.zone_radius) {
+                if let Some(e) = super::ability::zone_target(w, id, c, gp.zone_radius, true) {
                     t.fight = Some(Fight { target: e, walk: None, repath: 0, give_up: now + 30_000, chase: true, pursue_until: 0 });
                     return Status::Working;
                 }
@@ -1249,7 +1249,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             }
             let me = w.ents[&id].pos;
             if post.is_some_and(|p| dist(me, V2 { x: p.0, y: p.1 }) <= gp.guard_radius) {
-                if let Some(e) = super::ability::zone_target(w, id, me, gp.zone_radius) {
+                if let Some(e) = super::ability::zone_target(w, id, me, gp.zone_radius, true) {
                     if let Some(mut wk) = walk.take() {
                         stop_walk(w, id, &mut wk);
                     }

@@ -289,7 +289,7 @@ pub(super) fn protect_step(w: &mut World, id: Id, target: Id, inner: f32, pe: &m
         pe.ring = Some(m2_game::tasks::quests::ProtectRing::start(&mut w.task_rng));
     }
     // 0x5175d0: AttackEntityInZone's offer.
-    if let Some(e) = super::ability::zone_target(w, id, tp, inner) {
+    if let Some(e) = super::ability::zone_target(w, id, tp, inner, false) {
         if let Some(mut wk) = walk.take() {
             ai::stop_walk(w, id, &mut wk);
         }
@@ -449,7 +449,7 @@ pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) 
             *fight = Some(fight_on(w, *target, true));
             Status::Working
         }
-        Run::AttackZone { center, internal, .. } => match super::ability::zone_target(w, id, *center, *internal) {
+        Run::AttackZone { center, internal, .. } => match super::ability::zone_target(w, id, *center, *internal, true) {
             Some(e) => {
                 *fight = Some(fight_on(w, e, true));
                 Status::Working
@@ -463,7 +463,7 @@ pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) 
             // A zone fight goes on while the zone holds enemies (0x50aa30).
             if *zone_fight {
                 let c = zone_center(w, id, cur, *mode);
-                if let Some(e) = c.and_then(|c| super::ability::zone_target(w, id, c, internal)) {
+                if let Some(e) = c.and_then(|c| super::ability::zone_target(w, id, c, internal, false)) {
                     *fight = Some(fight_on(w, e, false));
                     return Status::Working;
                 }
@@ -473,7 +473,7 @@ pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) 
                 if bold && now >= *next_check {
                     *next_check = now + (upd * 1000.0) as i64;
                     let c = zone_center(w, id, cur, *mode);
-                    if let Some(e) = c.and_then(|c| super::ability::zone_target(w, id, c, internal)) {
+                    if let Some(e) = c.and_then(|c| super::ability::zone_target(w, id, c, internal, false)) {
                         ai::stop_walk(w, id, wk);
                         *walk = None;
                         *zone_fight = true;
@@ -542,14 +542,13 @@ fn advance(w: &World, id: Id, cur: &mut String, closer: bool) -> bool {
     true
 }
 
-/// The start: the closer of the first waypoint and its next [I].
-fn advance_first(w: &World, id: Id, cur: &mut String) {
-    let Some(next) = w.script.waypoints.points.get(cur.as_str()).and_then(|p| p.next.first()).cloned() else { return };
-    let (Some(pn), Some(pc), Some(m)) = (w.script.waypoints.points.get(&next).map(|p| p.pos), w.script.waypoints.points.get(cur.as_str()).map(|p| p.pos), w.ents.get(&id).map(|e| e.pos)) else { return };
-    if dist(m, pn) < dist(m, pc) {
-        *cur = next;
-    }
-}
+/// The start: the group's first waypoint itself, whatever is nearer. Init
+/// 0x525890 takes it from 0x5255a0 (the waypoint list walked for the
+/// group's tag) and OnStart 0x5253b0 walks to it (0x524f70) with no
+/// distance test [O]. [R runB2-13-31660: 13_giant_ogre's boss_ogre walks
+/// back 14 m to `ogre_way`'s first point (-179.15, 173.29) before the
+/// second, 11 m ahead; the port took the second.]
+fn advance_first(_w: &World, _id: Id, _cur: &mut String) {}
 
 /// A spawn program's `AI task` for a unit it just spawned (task registry
 /// 0x6817c0): `waypoints`, `attack_in_zone`, `protect`, `attack`.

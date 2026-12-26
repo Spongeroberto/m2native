@@ -1688,6 +1688,7 @@ impl World {
         self.summons(now);
         self.heroes_quant(now);
         self.units(now, delta);
+        self.unattended_swings(now);
         self.towers();
         self.building_pieces();
         self.construction();

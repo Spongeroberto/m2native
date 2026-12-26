@@ -387,6 +387,44 @@ impl World {
         Strike::Busy
     }
 
+    /// Swings their unit's task did not step this quant (it was blacked
+    /// out, walking, or had ended or switched its fight): the ATTACK marker
+    /// comes from the animation FSM (notify 0x37/0x38 to the ActionManager,
+    /// docs/simulation.md 4.5), which every unit runs each quant whatever
+    /// its AI does, so the hit still lands at its frame and the clip still
+    /// ends [O]. Before this, a swing left pending fired late, and the
+    /// swings chained from its stale end (`strike_as`) fired one per quant:
+    /// single_03's giant ogres put three 80-damage hits on a guard in 0.3 s
+    /// (the game's land about 3 s apart) [R siege-single_03-45140 combat3].
+    /// [I] the task's end does not cancel the action.
+    pub(super) fn unattended_swings(&mut self, now: i64) {
+        let due: Vec<Id> = self
+            .ents
+            .iter()
+            .filter(|(_, e)| e.fighter.swing.as_ref().is_some_and(|s| (!s.hit_done && now >= s.hit_at) || now >= s.end_at))
+            .map(|(&i, _)| i)
+            .collect();
+        for id in due {
+            let Some(sw) = self.ents.get(&id).and_then(|e| e.fighter.swing.clone()) else { continue };
+            if !sw.hit_done && now >= sw.hit_at {
+                if let Some(s) = self.ents.get_mut(&id).and_then(|e| e.fighter.swing.as_mut()) {
+                    s.hit_done = true;
+                }
+                if self.release(id, sw.target, sw.action, sw.duration) {
+                    if let Some(e) = self.ents.get_mut(&id) {
+                        e.fighter.swing = None;
+                    }
+                    continue;
+                }
+            }
+            if now >= sw.end_at {
+                if let Some(e) = self.ents.get_mut(&id) {
+                    e.fighter.swing = None;
+                }
+            }
+        }
+    }
+
     /// The `ATTACK` frame: UnitAction::Execute (0x4a3820). The pets that
     /// died leave the list; the targets are the target itself, or with an
     /// `aoe_radius` above 0 the gather of 0x4a3440 ([`World::aoe_targets`]);
