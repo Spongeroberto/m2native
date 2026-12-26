@@ -29,6 +29,13 @@ function ext(e, idxAddr) {
   if (b.isNull() || i >= end.sub(b).toInt32() >> 2) return ptr(0);
   return b.add(4 * i).readPointer();
 }
+// The window on top of the window stack (*(*(DAT_00b43ce8+0x1c)+0x44),
+// read by 0x787b10) with its RTTI class name and its name (+8).
+function topWin() {
+  const top = ptr(0xb43ce8).add(0x1c).readPointer().add(0x44).readPointer();
+  let cls = null; try { cls = top.readPointer().sub(4).readPointer().add(12).readPointer().add(8).readCString(); } catch (e) {}
+  return { top, cls, name: stdString(top.add(8)) };
+}
 const HEALTH = 0xa0f118, LEVEL = 0xa12a0c;
 const units = new Map();
 Interceptor.attach(ptr(0x4ebb90), { onEnter() { try { const o = this.context.ecx.add(0x14).readPointer(); units.set(o.toString(), o); } catch (e) {} } });
@@ -196,10 +203,58 @@ function special(cmd) {
   // read by 0x787b10). The interface handler 0x625060 drops every event
   // unless that is its own window, MainGameWindow "GAME_WINDOW" (vfunc +0x34
   // = 0x61f9e0) [O: r9].
-  if (cmd === 'topwin') {
-    const top = ptr(0xb43ce8).add(0x1c).readPointer().add(0x44).readPointer();
-    let cls = null; try { cls = top.readPointer().sub(4).readPointer().add(12).readPointer().add(8).readCString(); } catch (e) {}
-    return 'topwin ' + top + ' ' + cls + ' ' + stdString(top.add(8));
+  if (cmd === 'topwin') { const t = topWin(); return 'topwin ' + t.top + ' ' + t.cls + ' ' + t.name; }
+  // `win` / `lose`: what the mission-script atom Win_Mission does without
+  // kingdom arguments (eAtom_Win_Mission Execute 0x6e0a70): an
+  // AfterMatchUserAction (ctor 0x5a3310, thiscall: client id from
+  // Multiplayer::MySessionClientID (import 0x87c784), flag 0; the lose
+  // path 0x6e0e76 passes 1) applied with Game::ApplyUserAction (import
+  // 0x87c84c), then UserAction's dtor (import 0x87c8b4) [O, REA
+  // instructions]. The console cannot run the atom.
+  if (cmd === 'win' || cmd === 'lose') {
+    const imp = (a) => ptr(a).readPointer();
+    const id = new NativeFunction(imp(0x87c784), 'uint32', [], 'mscdecl')();
+    const buf = Memory.alloc(0x40);
+    new NativeFunction(ptr(0x5a3310), 'pointer', ['pointer', 'uint32', 'uint32'], 'thiscall')(buf, id, cmd === 'lose' ? 1 : 0);
+    new NativeFunction(imp(0x87c84c), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(buf);
+    new NativeFunction(imp(0x87c8b4), 'void', ['pointer'], 'thiscall')(buf);
+    return cmd + ': applied AfterMatchUserAction(' + id + ')';
+  }
+  // The campaign map (StrategicMapWindow "CAMPAIGN_MAP") keeps its level
+  // nodes in two lists, count +0x94 / items +0x98 and count +0x17c / items
+  // +0x180; a node's name is the char* +0x10 with its length at +0x14
+  // (0x604890 / 0x6049e0 [O, REA decompile]). `maplist` prints them.
+  // `mapselect NAME`: what picking a mission on the map does, 0x604700
+  // (thiscall, the node): CampaignsManager::SetCurrentMission 0x6064a0 with
+  // the node's name and the map's eLocation +0x3c set from its folder; the
+  // aftermath (0x62d010) reads that current mission back, so a level
+  // loaded without it (the first lords run) has none. `mapstart NAME`:
+  // 0x604890 (thiscall, std::string*), the same and then 0x6ddd16 with the
+  // eLocation, as the briefing's start 0x62c600 sends it.
+  if (cmd === 'maplist' || /^map(select|start)\s/.test(cmd)) {
+    const t = topWin();
+    if (!t.cls || t.cls.indexOf('StrategicMapWindow') < 0) return cmd + ': top window is ' + t.cls;
+    const nodes = [];
+    for (const [c, it] of [[0x94, 0x98], [0x17c, 0x180]]) {
+      const n = t.top.add(c).readS32();
+      for (let k = 0; k < n && k < 64; k++) { const node = t.top.add(it + 4 * k).readPointer(); nodes.push([node, node.add(0x10).readPointer().readUtf8String(node.add(0x14).readU32())]); }
+    }
+    if (cmd === 'maplist') return 'maplist ' + nodes.map((x) => x[1]).join(' ');
+    const [, how, want] = /^map(select|start)\s+(\S+)$/.exec(cmd);
+    if (how === 'start') { const s = Memory.alloc(64); strCtor(s, Memory.allocUtf8String(want)); new NativeFunction(ptr(0x604890), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(t.top, s); return 'mapstart ' + want; }
+    const hit = nodes.find((x) => x[1] === want);
+    if (!hit) return 'mapselect ' + want + ': not on the map (' + nodes.map((x) => x[1]).join(' ') + ')';
+    new NativeFunction(ptr(0x604700), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(t.top, hit[0]);
+    return 'mapselect ' + want + ' node ' + hit[0];
+  }
+  // `lordwin`: the lords transfer window's soft links: +0x24 the lord
+  // chosen (ProcessClose 0x61d670 -> commit 0x62e1c0 with it), +0x2c and
+  // +0x3c the list's picks (0x61b110, 0x61b580, 0x61c080 [O, REA
+  // decompile]).
+  if (cmd === 'lordwin') {
+    const t = topWin();
+    const nm = (o) => { const e = t.top.add(o).readPointer(); return e.isNull() ? 'null' : e + ' ' + nameOf(e); };
+    return 'lordwin ' + t.cls + ' +24 ' + nm(0x24) + ' +2c ' + nm(0x2c) + ' +3c ' + nm(0x3c);
   }
   // `holdkey CODE FRAMES`: hold a DirectInput key for the camera. The
   // camera control 0x4cb950 reads the xHid::eKeyboard device it is given
@@ -495,6 +550,21 @@ function special(cmd) {
 let running = false, out = '';
 Interceptor.attach(Process.getModuleByName('base.dll').getExportByName('?Add@eWriter@xConsole@@IAEXPBD@Z'), { onEnter(a) { if (running) { try { out += a[0].readCString(); } catch (e) {} } } });
 let mainTid = -1, frames = 0, i = 0;
+// A first line `tail` keeps the script reading the commands file: lines
+// appended later run in turn, so a long run needs no reload (unloading
+// while the main thread is inside the GetMessageA replacement is not
+// safe). `waittop TEXT [N]` holds the next command until the top
+// window's class or name holds TEXT (at most N frames, default 2000).
+const CMDFILE = DIR + '/m2oracle-' + Process.id + '-commands.txt';
+const TAIL = COMMANDS[0] === 'tail';
+if (TAIL) COMMANDS.shift();
+let tailRead = 0, waitTop = null;
+function tailPoll() {
+  try {
+    const c = File.readAllText(CMDFILE).split(/\r?\n/).map((s) => s.trim()).filter((s) => s.length).slice(1);
+    if (c.length > COMMANDS.length) COMMANDS.push(...c.slice(COMMANDS.length));
+  } catch (e) {}
+}
 Interceptor.attach(scn.getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH@Z'), { onEnter() { mainTid = this.threadId; quants = this.context.ecx; } });
 // Runs from a replacement of GetMessageA, not an attach callback: the game
 // raises and handles exceptions inside these calls, and one crossing
@@ -502,8 +572,18 @@ Interceptor.attach(scn.getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH
 const gm = Process.getModuleByName('user32.dll').getExportByName('GetMessageA');
 const gmOrig = new NativeFunction(gm, 'int', ['pointer', 'pointer', 'uint', 'uint'], 'stdcall');
 Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
-  if (i >= COMMANDS.length || this.threadId !== mainTid || ++frames < 5) return gmOrig(msg, hwnd, lo, hi);
+  if (this.threadId !== mainTid) return gmOrig(msg, hwnd, lo, hi);
+  if (TAIL && i >= COMMANDS.length && ++tailRead % 20 === 0) tailPoll();
+  if (waitTop) {
+    let t = null; try { t = topWin(); } catch (e) {}
+    const hit = t && ((t.cls || '').indexOf(waitTop.text) >= 0 || (t.name || '').indexOf(waitTop.text) >= 0);
+    if (!hit && --waitTop.left > 0) return gmOrig(msg, hwnd, lo, hi);
+    log.push('waittop ' + waitTop.text + (hit ? ': ' + t.cls + ' ' + t.name : ': timed out')); waitTop = null; frames = 0;
+  }
+  if (i >= COMMANDS.length || ++frames < 5) return gmOrig(msg, hwnd, lo, hi);
   const cmd = COMMANDS[i++]; frames = 0;
+  const wt = /^waittop\s+(\S+)(?:\s+(\d+))?$/.exec(cmd);
+  if (wt) { waitTop = { text: wt[1], left: parseInt(wt[2] || '2000', 10) }; return gmOrig(msg, hwnd, lo, hi); }
   // `wait N` holds the next command back N more frames.
   const w = /^wait\s+(\d+)$/.exec(cmd);
   if (w) { frames = 5 - parseInt(w[1], 10); log.push('waiting ' + w[1]); return gmOrig(msg, hwnd, lo, hi); }

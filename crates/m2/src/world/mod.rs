@@ -1173,8 +1173,9 @@ impl World {
         // the seven builds make all the network draws (31,367 -> 96,007,
         // 64,640 BSP steps) and no InsertObstacle runs until game time
         // 35,080 ms (`eZones::OnPnetInside` at t=185 finds the zones in
-        // already) [R av2-33868]. The port's BSP gives 61,204 from the same
-        // zones; the 3.4k shortfall is in the build itself [I].
+        // already) [R av2-33868]. The port's BSP gives 64,683 from the same
+        // zones since its grid has Build's block count (31x31 here; it was
+        // 30x30 and 3.4k short) [O].
         let (mut nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut rng);
         nav.edited = false;
         // The first quant's draws [R av2-9676; I: their order]: each
