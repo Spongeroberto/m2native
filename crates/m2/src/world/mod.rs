@@ -1158,14 +1158,15 @@ impl World {
                 let l = (r[0] * r[0] + r[1] * r[1]).sqrt().max(1e-6);
                 let k = if me.scale_given { me.scale } else { 1.0 };
                 let (pos, area) = (V2::new(x, y), [g[0] * k, g[1] * k, g[2] * k, g[3] * k]);
-                build::flatten_site(&mut terrain, &mut heightmap, land_mesh.as_mut(), pos, V2::new(r[0] / l, r[1] / l), area, [g[4], g[5]], true);
+                let fwd = V2::new(r[0] / l, r[1] / l);
+                build::flatten_site(&mut terrain, &mut heightmap, land_mesh.as_mut(), pos, fwd, area, [g[4], g[5]], true);
                 build::place_around(&mut ents, &terrain, pos, area);
+                // 0x54e8b0 ends with the grass clearing of the dummy's zone
+                // (0x545980); the map's buildings clear none at load.
+                build::clear_grass_at(grass.as_ref(), pos, fwd, area, [g[4], g[5]], &mut rng);
             } else if let Some(e) = ents.get_mut(&(mid as Id)).filter(|e| e.kind == Kind::Building) {
                 e.z = build::dummy_z(&terrain, e.pos);
             }
-        }
-        for e in ents.values().filter(|e| e.kind == Kind::Building) {
-            build::clear_grass(grass.as_ref(), e, &mut rng);
         }
         // Event 0x331d: BuildLODData over the whole working map, heights
         // only (the slope levels stay as Include built them) [O, R

@@ -3536,3 +3536,29 @@ fn install_v36_save_restores_on_the_old_grid() {
     assert!(!r.nav.legacy_grid && side(&r) == (31, 31));
 }
 
+/// The level load's grass clearing (0x545980, site 0x545cbc) comes from
+/// the map's buildground dummies, each at the end of its flatten: 11,666
+/// draws on 13_giant_ogre [R loadsteps13-44820] and 14,066 on single_03
+/// [R av2-9676]; the map's buildings would make 10,993 on 13.
+#[test]
+fn install_load_grass_draws_come_from_the_dummies() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    for (dir, want) in [("map/campaign_01/13_giant_ogre", 11_666), ("map/single_missions/single_03", 14_066)] {
+        let g = super::build::GrassGrid::load(&vfs, dir);
+        let mut rng = m2_sim::num::Lcg::new(1);
+        for f in [format!("{dir}/map"), super::mission_file(&vfs, dir)] {
+            if !vfs.exists(&f) {
+                continue;
+            }
+            for me in m2_world::Instances::parse(&m2_sdl::parse(&vfs.read(&f).unwrap()).unwrap()).entities {
+                let (Some(gb), Some([x, y])) = (me.build_ground, me.xy) else { continue };
+                let r = me.matrix(0.0).rows[0];
+                let l = (r[0] * r[0] + r[1] * r[1]).sqrt().max(1e-6);
+                let k = if me.scale_given { me.scale } else { 1.0 };
+                let area = [gb[0] * k, gb[1] * k, gb[2] * k, gb[3] * k];
+                super::build::clear_grass_at(g.as_ref(), V2::new(x, y), V2::new(r[0] / l, r[1] / l), area, [gb[4], gb[5]], &mut rng);
+            }
+        }
+        assert_eq!(rng.counter, want, "{dir}");
+    }
+}
