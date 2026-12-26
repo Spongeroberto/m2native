@@ -75,9 +75,6 @@ use nav::{Motion, Nav, Outline};
 
 pub type Id = u32;
 
-/// The mission file of a map folder: `NAME.mi` after the folder, else the
-/// folder's only `.mi` (campaign folders such as `12_trade_posts` hold
-/// `12_tradepost.mi`, named after the level).
 thread_local! {
     /// The last map load on this thread: the generator's counter after the
     /// entities' loading draws and before the first path network, its state
@@ -86,6 +83,9 @@ thread_local! {
     pub static LOAD_DRAWS: std::cell::Cell<(u32, u32, u32, u32, u32)> = const { std::cell::Cell::new((0, 0, 0, 0, 0)) };
 }
 
+/// The mission file of a map folder: `NAME.mi` after the folder, else the
+/// folder's only `.mi` (campaign folders such as `12_trade_posts` hold
+/// `12_tradepost.mi`, named after the level).
 pub fn mission_file(vfs: &Vfs, dir: &str) -> String {
     let mission = dir.rsplit('/').next().unwrap_or("");
     let f = format!("{dir}/{mission}.mi");
