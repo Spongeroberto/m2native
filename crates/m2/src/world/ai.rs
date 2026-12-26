@@ -928,22 +928,35 @@ fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
     }
     let tp = t.pos;
     let t_radius = if t.is_unit() { t.unit.as_ref().map_or(0.5, |u| u.motion.radius) } else { t.def.radius };
+    let at_building = t.kind == super::Kind::Building;
+    let (melee, ranged) = w.reach(id);
+    let reach = melee.max(ranged);
+    // A building: the Attacker's test from the held force point (0x52c170,
+    // `World::building_reach`) [O]; `d` is then the edge less the limit's
+    // radius term, so a strike's choice (`max_reach`) sees what the
+    // Attacker saw. [I] a building without a force point keeps the
+    // centre-less-footprint distance below.
+    let bld = if at_building { w.building_reach(id, f.target, m2_game::combat::Alignment::Harm) } else { None };
     let me = &w.ents[&id];
     let my_radius = me.unit.as_ref().map_or(0.5, |u| u.motion.radius);
     let swinging = me.fighter.swing.is_some();
-    let (melee, ranged) = w.reach(id);
-    let reach = melee.max(ranged);
     // Edge to edge (0x4f7c60).
-    let d = (dist(me.pos, tp) - t_radius - my_radius).max(0.0);
+    let (d, out) = match bld {
+        Some((_, edge, limit)) => ((edge - my_radius).max(0.0), edge > limit),
+        None => {
+            let d = (dist(me.pos, tp) - t_radius - my_radius).max(0.0);
+            (d, d > reach)
+        }
+    };
     // Only a pursuit gives up: in reach, AttackEntity keeps striking until
     // the target is gone or the attacker lets go (0x50c790) [O].
-    if !swinging && !f.chase && d > reach && (d > sight(w, id) * 2.0 || now > f.give_up) {
+    if !swinging && !f.chase && out && (d > sight(w, id) * 2.0 || now > f.give_up) {
         if let Some(mut wk) = f.walk.take() {
             stop_walk(w, id, &mut wk);
         }
         return Status::Failed;
     }
-    if !swinging && d > reach {
+    if !swinging && out {
         if (!f.chase || zone) && f.pursue_until != UNLIMITED {
             if f.pursue_until == 0 {
                 f.pursue_until = now + (w.task_set.pursue_limit_time * 1000.0) as i64;
@@ -990,7 +1003,8 @@ fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
     }
     if let Some(mut wk) = f.walk.take() {
         stop_walk(w, id, &mut wk);
-        let _ = with_mover(w, id, |mv, _| mv.rotate(p2(tp)));
+        let face = bld.map_or(p2(tp), |(p, ..)| p2(p));
+        let _ = with_mover(w, id, |mv, _| mv.rotate(face));
     }
     match w.strike(id, f.target, d) {
         super::fight::Strike::Killed => Status::Done,
