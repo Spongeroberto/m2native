@@ -3323,6 +3323,11 @@ fn trigger_trace() {
     // the castle back to full health every second (exec.js `castlehp`).
     let bot = std::env::var("M2_TRIGBOT").is_ok();
     let keep = std::env::var("M2_TRIGKEEP").is_ok();
+    // `M2_TRIGOPENBOXES=1`: leave the boxes open, as a recording with only
+    // closebox.js (SC_MessageBox 0x6ea810) leaves a Show Advisor with
+    // `pause_script` open (the script waits on it; record_quests.js closes
+    // both kinds).
+    let open_boxes = std::env::var("M2_TRIGOPENBOXES").is_ok();
     // `M2_TRIGSPAWN=MS:RAW:X:Y[;...]`: a player unit RAW put at (X, Y) at game
     // time MS (a multiple of the 50 ms quant), as exec.js `spawnat RAW
     // player_kingdom 1 X Y` does in the game.
@@ -3342,7 +3347,7 @@ fn trigger_trace() {
         crate::kingdom_bot::KingdomBot::new(0.5, 1)
     });
     while w.now() < secs * 1000 {
-        while !w.script.boxes.is_empty() {
+        while !open_boxes && !w.script.boxes.is_empty() {
             w.command(&Command::CloseMessage);
         }
         if let Some(b) = kb.as_mut() {
