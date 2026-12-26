@@ -68,6 +68,9 @@ pub fn cmd_atoms(c: &Cmd) -> Option<u32> {
         Cmd::If { cond, body } => IF_ATOMS + cond_atoms(cond)? + list_atoms(body)?,
         Cmd::While { cond, body } => WHILE_ATOMS + cond_atoms(cond)? + list_atoms(body)?,
         Cmd::ForEach { body, .. } => FOR_EACH_ATOMS + list_atoms(body)?,
+        // Game::eAtom_Rnd_command (Majesty2.exe 0x40aac0, a plain atom):
+        // its block and the commands it picks from [I].
+        Cmd::Rnd(v) => 1 + list_atoms(v)?,
         Cmd::Action(a) => action_atoms(a)?,
         _ => return None,
     })
@@ -147,9 +150,11 @@ fn action_atoms(a: &Action) -> Option<u32> {
         },
         "fog of war" => 3,
         "update spawner" => 4,
+        // A command with no `Raw` type class takes the editor's `raw` with
+        // its `Class` one (the entity raw names) [I].
         "health lock" => match t.as_str() {
             "tag" | "name" | "zone" => 4,
-            "class" => 5,
+            "class" | "raw" => 5,
             _ => return None,
         },
         "camera.linked_trajectory" => match t.as_str() {
@@ -198,7 +203,7 @@ fn action_atoms(a: &Action) -> Option<u32> {
         },
         "experience" => match t.as_str() {
             "tag" | "name" => 3,
-            "class" => 4,
+            "class" | "raw" => 4,
             "zone" => 5,
             _ => return None,
         },
@@ -220,18 +225,18 @@ fn action_atoms(a: &Action) -> Option<u32> {
         "diplomacy" => 4,
         "unit perk" | "unit action" | "unit artefact" => match t.as_str() {
             "tag" | "name" | "zone" => 5,
-            "class" => 6,
+            "class" | "raw" => 6,
             _ => return None,
         },
         "unit elixir" => match t.as_str() {
             "tag" => 5,
-            "class" => 6,
+            "class" | "raw" => 6,
             "script" => 3,
             _ => return None,
         },
         "update behaviour" => match t.as_str() {
             "tag" | "name" => 3,
-            "class" => 4,
+            "class" | "raw" => 4,
             _ => return None,
         },
         // `{Win_Mission` 0x6e11c0: one string, as `Lose_mission`.
@@ -298,6 +303,12 @@ fn term_atoms(t: &Term) -> Option<u32> {
         // `{SC_check_health` 0x6f79d0 → 0x6f7a20 (vtable 0x8bd1c8 +0x20):
         // the tag, the operation and the health [O].
         "check health" => 4,
+        // `{sc_building_upgrade_tag` / `_class` (SC_CheckUpgradeTypeTag
+        // 0x6ee000 / Class 0x6edf60: 5); `raw` as `class` [I].
+        "building upgrade" => match p("type").as_str() {
+            "tag" | "class" | "raw" => 6,
+            _ => return None,
+        },
         "flag exist" => match p("type").as_str() {
             "tag" | "raw" => 6,
             "zone" => 5,
@@ -506,6 +517,49 @@ mod tests {
             }
         }
         assert!(found >= 6, "{found}");
+    }
+
+    /// The roots the game gave a mission's compiled scripts
+    /// (tools/oracle/record_loadatom.js): `M2_LOADATOM` = `log;map dir;edition`
+    /// (edition 0 base, 1..3 expansions). Each trigger compiles its action
+    /// list, then its condition; both roots must be the ones counted here.
+    #[test]
+    fn orignodes_match_loadatom_log() {
+        let Ok(spec) = std::env::var("M2_LOADATOM") else { return };
+        let mut it = spec.split(';');
+        let (log, dir, ed) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap_or("0"));
+        let ed = match ed { "0" => m2_vfs::Edition::Base, n => m2_vfs::Edition::Expansion(n.parse().unwrap()) };
+        let base = m2_game::install::vfs().unwrap();
+        let vfs = m2_vfs::Vfs::mount_install(base.install(), ed).unwrap();
+        let w = crate::world::World::load(std::sync::Arc::new(vfs), dir, 0.0, 1).unwrap();
+        let s = &w.mission.script;
+        let text = std::fs::read_to_string(log).unwrap();
+        // The mission's collection: the one with the most compiled texts.
+        let mut by: std::collections::BTreeMap<&str, Vec<(u32, &str)>> = Default::default();
+        for l in text.lines() {
+            let mut p = l.splitn(3, ' ');
+            let (Some(i), Some(c), Some(t)) = (p.next(), p.next(), p.next()) else { continue };
+            if let Ok(i) = i.parse() {
+                by.entry(c).or_default().push((i, t));
+            }
+        }
+        let got = by.values().max_by_key(|v| v.len()).unwrap();
+        let mut want = Vec::new();
+        for (t, r) in s.triggers.iter().zip(trigger_roots(s)) {
+            let Some(r) = r else { break };
+            want.push(r);
+            want.push(r + 3 + list_atoms(&t.actions).unwrap());
+        }
+        let mut bad = 0;
+        for (k, w) in want.iter().enumerate() {
+            let g = got.get(k).map(|x| x.0);
+            if g != Some(*w) {
+                bad += 1;
+                eprintln!("#{k} ({}): game {g:?}, counted {w}: {}", s.triggers[k / 2].name, got.get(k).map_or("", |x| &x.1[..x.1.len().min(300)]));
+            }
+        }
+        eprintln!("{} roots compared, {bad} differ; game compiled {} texts", want.len(), got.len());
+        assert_eq!(bad, 0);
     }
 }
 
