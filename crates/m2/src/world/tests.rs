@@ -2342,7 +2342,8 @@ fn install_tutorial_lair_is_reached_once_the_rubble_is_cleared() {
 /// networks' BSP 64,696 (scene 0x100ffb64; 64,640 over the seven builds,
 /// all zones in at the build [R av2-33868]), first-quant creatures 8 and
 /// Periodic starts 6, and the camera-driven timers' 636 the port does not
-/// make. The port's BSP is about 3.4k short (61.0k) [I].
+/// make. The port's BSP and first quant give 64,697 since the grid has
+/// Build's 31x31 blocks (30x30 gave 62.5k).
 #[test]
 fn install_load_draws_single_03() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -3306,6 +3307,53 @@ fn trigger_trace() {
     eprintln!("TRIGGER_END {}", w.now());
 }
 
+/// The units fading at a building's door (ai::Fade) are saved
+/// (STATE_VERSION 36): a world saved while one fades restores them and runs
+/// on as the one that ran on; a version 35 save (no fades) still loads.
+/// Also: going in takes the fade (no unit is inside the moment it reaches
+/// the door), and coming out ends on the door point.
+#[test]
+fn install_door_fades_save_and_restore() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let mut w = World::load(vfs.clone(), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+    let mut seen_in = false;
+    let mut seen_out = false;
+    for _ in 0..(300 * 1000 / TICK_MS) {
+        w.quant(TICK_MS);
+        for (id, f) in &w.fades {
+            let e = &w.ents[id];
+            match f {
+                super::ai::Fade::In(_) => {
+                    assert!(e.inside.is_none(), "{} inside while it fades in", e.def.name);
+                    seen_in = true;
+                }
+                super::ai::Fade::Out(_) => {
+                    assert!(e.inside.is_some(), "{} out while it fades out", e.def.name);
+                    seen_out = true;
+                }
+            }
+        }
+        if seen_in && seen_out && !w.fades.is_empty() {
+            break;
+        }
+    }
+    assert!(seen_in && seen_out, "no fades seen (in {seen_in}, out {seen_out})");
+    let v36 = w.state().unwrap();
+    let v35 = w.state_v35().unwrap();
+    let mut r = World::restore(vfs.clone(), 0.0, &v36).unwrap();
+    assert_eq!(r.fades, w.fades);
+    let r35 = World::restore(vfs.clone(), 0.0, &v35).unwrap();
+    assert!(r35.fades.is_empty());
+    let pos = |x: &World| x.ents.values().map(|e| (e.id, e.pos.x.to_bits(), e.pos.y.to_bits(), e.inside)).collect::<Vec<_>>();
+    for _ in 0..(20 * 1000 / TICK_MS) {
+        w.quant(TICK_MS);
+        r.quant(TICK_MS);
+    }
+    assert_eq!(w.rng, r.rng);
+    assert!(pos(&w) == pos(&r), "the restored world went astray");
+}
+
 /// A save keeps the networks' changes since the map load (STATE_VERSION 35)
 /// and puts them back exactly: the restored networks equal the saved ones
 /// and, after one more building destroyed in both, the restored world draws
@@ -3352,4 +3400,75 @@ fn install_saved_network_changes_restore_exactly() {
     }
     assert!(nets(&rs[0]) == ran, "the restored networks went astray");
     assert!(nets(&rs[1]) == ran, "the version 34 networks went astray");
+}
+
+/// Compare the port's network inputs after a map load with a record_pnet.js
+/// recording of the same map's load (`M2_PNET13=<jsonl>`, `M2_PNET13_MAP`,
+/// default campaign_01/13_giant_ogre): obstacles as sets and every block's
+/// edges, per network (matched by inflation radius). Prints the differences.
+#[test]
+fn install_pnet_input_against_recording() {
+    let Ok(path) = std::env::var("M2_PNET13") else { return };
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let map = std::env::var("M2_PNET13_MAP").unwrap_or_else(|_| "map/campaign_01/13_giant_ogre".into());
+    let w = World::load(Arc::new(vfs), &map, 0.0, 1).unwrap();
+    let mut nets: Vec<&m2_sim::pnet::Network> = w.nav.net.iter().collect();
+    nets.extend(w.nav.shadow.iter().map(|s| &s.net));
+    let f = |v: &serde_json::Value| v.as_u64().unwrap() as u32;
+    let text = std::fs::read_to_string(path).unwrap();
+    for line in text.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        if v["kind"] != "in" {
+            continue;
+        }
+        let inflate = f(&v["r"][1]);
+        let Some(n) = nets.iter().find(|n| n.inflate.to_bits() == inflate) else {
+            eprintln!("net {}: no port network with inflate {}", v["net"], f32::from_bits(inflate));
+            continue;
+        };
+        let key = |costs: Vec<u32>, verts: Vec<u32>| (costs, verts);
+        let mut theirs: Vec<_> = v["obstacles"].as_array().unwrap().iter().map(|o| key(o["costs"].as_array().unwrap().iter().map(f).collect(), o["verts"].as_array().unwrap().iter().map(f).collect())).collect();
+        let mut ours: Vec<_> = n.obstacles.iter().filter(|o| !o.verts.is_empty()).map(|o| key(o.costs.iter().map(|c| c.to_bits()).collect(), o.verts.iter().flat_map(|p| [p.x.to_bits(), p.y.to_bits()]).collect())).collect();
+        theirs.sort();
+        ours.sort();
+        let only_t: Vec<_> = theirs.iter().filter(|x| ours.binary_search(x).is_err()).collect();
+        let only_o: Vec<_> = ours.iter().filter(|x| theirs.binary_search(x).is_err()).collect();
+        eprintln!("net {} r {}: obstacles game {} port {}; only game {}, only port {}", v["net"], f32::from_bits(inflate), theirs.len(), ours.len(), only_t.len(), only_o.len());
+        eprintln!("  grid game origin ({}, {}) S {} {}x{} slots {}; port origin ({}, {}) S {} {}x{} slots {}", f32::from_bits(f(&v["origin"][0])), f32::from_bits(f(&v["origin"][1])), f32::from_bits(f(&v["S"])), v["nx"], v["ny"], v["slots"], n.origin.x, n.origin.y, n.size, n.nx, n.ny, n.slots);
+        if n.blocks.len() != v["blocks"].as_array().unwrap().len() {
+            continue;
+        }
+        let show = |o: &(Vec<u32>, Vec<u32>)| {
+            let p: Vec<f32> = o.1.iter().take(8).map(|b| f32::from_bits(*b)).collect();
+            let c: Vec<f32> = o.0.iter().map(|b| f32::from_bits(*b)).collect();
+            format!("costs {c:?} verts({}) {p:?}", o.1.len() / 2)
+        };
+        for o in only_t.iter().take(12) {
+            eprintln!("  game: {}", show(o));
+        }
+        for o in only_o.iter().take(12) {
+            eprintln!("  port: {}", show(o));
+        }
+        let mut diff = 0;
+        let (ox, oy, s, nx) = (f32::from_bits(f(&v["origin"][0])), f32::from_bits(f(&v["origin"][1])), f32::from_bits(f(&v["S"])), f(&v["nx"]) as usize);
+        for (i, b) in v["blocks"].as_array().unwrap().iter().enumerate() {
+            let mut te: Vec<Vec<u32>> = b["edges"].as_array().unwrap().iter().map(|e| e.as_array().unwrap().iter().take(4).map(f).collect()).collect();
+            let mut oe: Vec<Vec<u32>> = n.blocks[i].edges.iter().map(|e| vec![e.p.x.to_bits(), e.p.y.to_bits(), e.d.x.to_bits(), e.d.y.to_bits()]).collect();
+            te.sort();
+            oe.sort();
+            if te != oe {
+                diff += 1;
+                let (bx, by) = (ox + s * (i % nx) as f32, oy + s * (i / nx) as f32);
+                if diff <= 15 || ((bx + 160.0).abs() < 25.0 && (by - 160.0).abs() < 25.0) {
+                    let fl = |e: &Vec<u32>| e.iter().map(|b| f32::from_bits(*b)).collect::<Vec<_>>();
+                    let only_g: Vec<_> = te.iter().filter(|e| !oe.contains(e)).map(fl).collect();
+                    let only_p: Vec<_> = oe.iter().filter(|e| !te.contains(e)).map(fl).collect();
+                    eprintln!("    only game {:?}", &only_g[..only_g.len().min(4)]);
+                    eprintln!("    only port {:?}", &only_p[..only_p.len().min(4)]);
+                    eprintln!("  block {i} at ({bx}, {by}): edges game {} port {}", te.len(), oe.len());
+                }
+            }
+        }
+        eprintln!("  blocks with different edges: {diff}");
+    }
 }

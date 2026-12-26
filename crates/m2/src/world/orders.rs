@@ -442,12 +442,27 @@ pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) 
                 ai::leave(w, id);
                 return Status::Failed;
             }
+            // UseBuildingTask's door fade both ways (ai::Fade) [O].
             if *inside {
-                if *stay {
-                    return Status::Working;
+                match ai::fade_out_step(w, id) {
+                    Some(true) => {
+                        ai::leave(w, id);
+                        return Status::Done;
+                    }
+                    Some(false) => return Status::Working,
+                    None => {}
                 }
-                ai::leave(w, id);
-                return Status::Done;
+                if !*stay {
+                    ai::fade_out_start(w, id);
+                }
+                return Status::Working;
+            }
+            if ai::fading_in(w, id) {
+                if ai::fade_in_step(w, id) {
+                    ai::enter(w, id, b);
+                    *inside = true;
+                }
+                return Status::Working;
             }
             if let Some(wk) = walk {
                 if ai::walk_status(w, id, wk) == Status::Working {
@@ -455,8 +470,7 @@ pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) 
                 }
                 ai::stop_walk(w, id, wk);
                 *walk = None;
-                ai::enter(w, id, b);
-                *inside = true;
+                ai::fade_in_start(w, id);
                 return Status::Working;
             }
             let Some(door) = w.ents.get(&b).map(|e| e.approach.or(e.door).unwrap_or(e.pos)) else { return Status::Failed };

@@ -766,6 +766,8 @@ pub struct World {
     /// Trees a building's WoodCutter spawn effect felled (0x42f8f0, see
     /// m2_game::buildings::spawn::effects), by map id (saved).
     pub felled: BTreeMap<i64, Fall>,
+    /// Units fading at a building's door, going in or out ([`ai::Fade`]).
+    pub fades: BTreeMap<Id, ai::Fade>,
     /// Trade-post markers (`place_tradepost`): taken by a building put on
     /// one (0x430b90), put back when a trade post dies (0x670430) (saved).
     pub markers: Vec<markers::Marker>,
@@ -1171,8 +1173,9 @@ impl World {
         // the seven builds make all the network draws (31,367 -> 96,007,
         // 64,640 BSP steps) and no InsertObstacle runs until game time
         // 35,080 ms (`eZones::OnPnetInside` at t=185 finds the zones in
-        // already) [R av2-33868]. The port's BSP gives 61,204 from the same
-        // zones; the 3.4k shortfall is in the build itself [I].
+        // already) [R av2-33868]. The port's BSP gives 64,683 from the same
+        // zones since its grid has Build's block count (31x31 here; it was
+        // 30x30 and 3.4k short) [O].
         let (mut nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut rng);
         nav.edited = false;
         // The first quant's draws [R av2-9676; I: their order]: each
@@ -1332,6 +1335,7 @@ impl World {
             drag_props,
             tree_kind,
             felled: Default::default(),
+            fades: BTreeMap::new(),
             markers: tp_markers,
         };
         // Each map building ran WoodCutter as it entered the world (notify 7).
@@ -2216,6 +2220,7 @@ impl World {
         for id in gone {
             // UnitDeath phase 7: a dead hero goes to its kingdom's list of
             // the dead (the graveyard), other corpses are deleted.
+            self.fades.remove(&id);
             if !self.bury(id) {
                 self.ents.remove(&id);
             }

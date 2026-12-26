@@ -222,8 +222,12 @@ impl Nav {
 
     /// One network with its obstacles, not built yet.
     fn network(world: [f32; 4], k: usize, radius: f32, outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>) -> (Network, usize, Vec<Option<u32>>) {
-        let nx = ((world[2] - world[0]) / GRID).ceil().max(1.0) as usize;
-        let ny = ((world[3] - world[1]) / GRID).ceil().max(1.0) as usize;
+        // Build 0x100faee0 [O, REA instructions]: ftol((max - min) / S + 1)
+        // in x87 precision, so a side of a whole number of blocks gets one
+        // more (13_giant_ogre's 400 m: 41 blocks, not 40 [R pnet13-25476]).
+        let side = |a: f32, b: f32| ((b as f64 - a as f64) / GRID as f64 + 1.0).trunc().max(1.0) as usize;
+        let nx = side(world[0], world[2]);
+        let ny = side(world[1], world[3]);
         let mut net = Network {
             size: GRID,
             origin: V2::new(world[0], world[1]),
