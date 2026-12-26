@@ -3813,3 +3813,76 @@ fn install_load_quant_spawn_and_protect_follow_the_game_13() {
         assert_eq!(g.1, Some(w.1));
     }
 }
+
+/// A hero whose guild falls (0x4e6890: FindHome fails) goes to the castle
+/// with GoSafetyBuilding {+4 = 1} (0x4e61e0): OnEnter 0x514340 heals it to
+/// full and IsDone 0x514450 keeps it inside until DeleteTime (450 s)
+/// deletes it (0x513fa0) [O]; run 33968 [R]: three homeless warriors were
+/// still inside 180 s later.
+#[test]
+fn install_homeless_hero_retires_in_the_castle() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let Some(guild) = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.name == "guild_warrior" && !e.in_build).map(|e| e.id) else {
+        eprintln!("no warriors guild at the start: skipping");
+        return;
+    };
+    let castle = w.ents.values().filter(|e| e.alive && e.unit.is_none() && e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).min().unwrap();
+    let pos = w.ents[&guild].pos;
+    let hero = w.spawn_unit_at("hero_warrior", m2_sim::loco::V2::new(pos.x + 10.0, pos.y), Some(k), None).expect("a warrior");
+    for _ in 0..40 {
+        w.quant(TICK_MS);
+    }
+    assert_eq!(w.ents[&hero].home, Some(guild));
+    // No other warrior guild can take it in.
+    for sh in &mut w.shops.shops {
+        if sh.entity_id == "guild_warrior" {
+            for c in &mut sh.lists[m2_game::economy::trading::CommodityType::Units as usize] {
+                c.enabled = false;
+            }
+        }
+    }
+    w.kill(guild, None);
+    // A quiet map: no one else's units (a fight would let the hero out,
+    // GoSafetyBuilding's reaction 0x512b70).
+    let quiet = |w: &mut World| {
+        let foes: Vec<Id> = w.ents.values().filter(|e| e.unit.is_some() && e.kingdom != Some(k)).map(|e| e.id).collect();
+        for f in foes {
+            w.ents.remove(&f);
+        }
+    };
+    quiet(&mut w);
+    let mut entered = None;
+    for _ in 0..(120_000 / TICK_MS) {
+        quiet(&mut w);
+        w.quant(TICK_MS);
+        if w.ents.get(&hero).is_some_and(|e| e.inside == Some(castle)) {
+            entered = Some(w.now());
+            break;
+        }
+    }
+    let entered = entered.expect("the homeless hero goes into the castle");
+    w.quant(TICK_MS);
+    assert_eq!(w.ents[&hero].hp, w.ents[&hero].max_hp, "healed to full on entering");
+    // GoSafetyBuilding's reaction (0x512b70) lets the hero out to fight
+    // above 50 % health; each new stay starts DeleteTime again.
+    let (mut last, mut was_in, mut stays) = (entered, true, 1);
+    while w.ents.contains_key(&hero) && w.now() < entered + 1_500_000 {
+        quiet(&mut w);
+        w.quant(TICK_MS);
+        let now_in = w.ents.get(&hero).is_some_and(|e| e.inside == Some(castle));
+        if now_in && !was_in {
+            last = w.now();
+            stays += 1;
+        }
+        if w.ents.contains_key(&hero) {
+            was_in = now_in;
+        }
+    }
+    assert!(!w.ents.contains_key(&hero), "deleted after DeleteTime");
+    assert!(was_in, "deleted from inside the castle");
+    let stay = w.now() - last;
+    assert_eq!(stays, 1, "one stay");
+    assert!((450_000..=450_000 + 2 * TICK_MS as i64).contains(&stay), "the stay lasted {stay} ms");
+}

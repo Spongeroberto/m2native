@@ -1939,6 +1939,11 @@ impl World {
         let speed = self.clock.speed;
         let hits = std::mem::take(&mut self.hits);
         for &id in &ids {
+            // A homeless unit's castle stay is over (0x513fa0): it goes.
+            if ai::retire_due(self, id) {
+                ai::retire(self, id);
+                continue;
+            }
             let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) else { continue };
             // Thrown: the Knockback extender holds the behaviour (0x70a9c0
             // -> 0x4b4dc0) until the flight ends [I: nothing is decided in

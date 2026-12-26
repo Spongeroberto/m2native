@@ -141,9 +141,11 @@ pub fn safety_stay_deadline(now: i64, is_hero: bool, sleep_in_guild: Option<f32>
 
 /// GoSafetyBuildingMovement OnEnter in the +0x14 mode: a hero is healed to
 /// full (0x56d260(max)) and +0x24 = now + `m2GoSafetyBuildingMovement_DeleteTime`
-/// (shipped 450 s); non-heroes go to 0x513fa0. What sets +0x14 and what the
-/// +0x24 deadline does in IsDone 0x514450 (it looks up the home building and a
-/// tag) is not traced. [U]
+/// (shipped 450 s); non-heroes go to 0x513fa0 (out of the building, Delete).
+/// +0x14 is GoSafetyBuildingStaticParams +4 (OnStart 0x511b80 copies it to
+/// task +0x114; the movement sits at task +0x100). IsDone 0x514450 never
+/// finishes the +0x14 stay: the jailer's +0x15 ends it, else at +0x24 a
+/// hero with a lord is captured (0x71f6e0) and 0x513fa0 deletes the unit [O].
 pub fn safety_delete_deadline(now: i64, delete_time: f32) -> i64 {
     timers::set(now, delete_time)
 }

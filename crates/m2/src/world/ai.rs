@@ -371,6 +371,14 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
                 })
                 .map(Some);
             }
+            // GoSafetyBuildingStaticParams +4 (hero 0x4e61e0, peasant
+            // 0x4e48f0, guard 0x4e8450): CollectCandidates 0x512bc0 offers
+            // the first castle of the own kingdom (`go_safety_source`)
+            // [O]. [I] "first" is the lowest id here (the game walks the
+            // building observer list).
+            if kind == K::GoSafetyBuilding && matches!(params, TaskParams::GoSafety { homeless: true, .. }) {
+                return w.ents.values().filter(|b| b.alive && b.unit.is_none() && b.has_class("castle") && b.kingdom == me.kingdom).map(|b| b.id).min().map(Some);
+            }
             let home = me.home.filter(|h| w.ents.get(h).is_some_and(|b| b.alive));
             home.or_else(|| nearest_building(w, id, |b| b.door.is_some())).map(Some)
         }
@@ -686,7 +694,7 @@ pub(super) fn stop_walk(w: &mut World, id: Id, wk: &mut WalkTask) {
 
 /// The unit goes in (UseBuildingTask: movement OnEnter, vt+0x14): its
 /// stay starts now.
-fn visit_enter(w: &mut World, id: Id, b: Id, purpose: Purpose, until: &mut i64) {
+fn visit_enter(w: &mut World, id: Id, b: Id, purpose: Purpose, until: &mut i64, retire: bool) {
     let now = w.now();
     let secs = match purpose {
         Purpose::Purchase => w.task_set.purchase_buying_time,
@@ -698,6 +706,25 @@ fn visit_enter(w: &mut World, id: Id, b: Id, purpose: Purpose, until: &mut i64) 
         Purpose::Collect | Purpose::Pay => 1.5,
     };
     enter(w, id, b);
+    if purpose == Purpose::Safety && retire {
+        // OnEnter 0x514340 with movement +0x14 (= GoSafetyBuildingStaticParams
+        // +4, copied to task +0x114 by 0x511b80; the movement sits at task
+        // +0x100) [O]: no tax card, no rest purchase. A hero is healed to
+        // full (0x56d260(max)) and +0x24 = now + DeleteTime (450 s
+        // shipped); anyone else goes to 0x513fa0 at once (out of the
+        // building, Delete). IsDone 0x514450 never finishes this stay; see
+        // `retire_due`.
+        let hero = w.ents.get(&id).is_some_and(|e| e.has_class("hero"));
+        if let Some(e) = w.ents.get_mut(&id).filter(|_| hero) {
+            e.hp = e.max_hp;
+        }
+        let wait = if hero { (w.task_set.go_safety_movement_delete_time as f64 * 1000.0) as i64 } else { 0 };
+        if purpose != Purpose::Collect {
+            w.set_emotion(id, None);
+        }
+        *until = (now + wait).max(1);
+        return;
+    }
     if matches!(purpose, Purpose::Safety | Purpose::Treatment) {
         inside(w, id, b);
     }
@@ -809,6 +836,29 @@ pub fn leave(w: &mut World, id: Id) {
     w.party_left(id);
 }
 
+/// GoSafetyBuildingMovement IsDone 0x514450, +0x14 mode, +0x15 clear: once
+/// +0x24 (OnEnter: now + DeleteTime) has passed, 0x513fa0 takes the unit
+/// out of the building's occupant list (0x56bc00) and deletes it
+/// (`Delete(unit, 0)`, import 0x87df88) [O]. Run 33968 [R]: three homeless
+/// warriors stayed inside 180+ s with no new task.
+pub(super) fn retire_due(w: &World, id: Id) -> bool {
+    let Some(e) = w.ents.get(&id) else { return false };
+    let Some(t) = e.unit.as_ref().and_then(|u| u.task.as_ref()) else { return false };
+    e.inside.is_some()
+        && t.kind == TaskKind::GoSafetyBuilding
+        && matches!(t.params, TaskParams::GoSafety { homeless: true, .. })
+        && matches!(t.body, Body::Visit { purpose: Purpose::Safety, walk: None, until } if until > 0 && w.now() >= until)
+}
+
+/// 0x513fa0 for a retired unit. [I] a hero with a lord is captured into
+/// the hall of lords first (0x71f6e0, when its lord ext +0x28 names one);
+/// the port's heroes have no lord.
+pub(super) fn retire(w: &mut World, id: Id) {
+    leave(w, id);
+    super::quest::remove_hero(w, id);
+    w.ents.remove(&id);
+}
+
 /// Settle a visit once the time inside is over.
 /// The exit condition of a non-hero's safety stay (see Body::Visit): true
 /// when the unit may leave.
@@ -825,10 +875,10 @@ fn safety_exit(w: &World, id: Id) -> bool {
     if e.unit.as_ref().and_then(|u| u.behaviour.as_ref()).is_some_and(|b| b.is_safety_mode) {
         return false;
     }
-    // A homeless peasant's GoSafetyBuilding {1, 0} (0x4e48f0) gets no exit
-    // condition, so IsDone asks 0x514050, a sensor test around the
-    // building [I: modelled as "no enemy within DANGER"]; PeasantExit is not
-    // polled (its claim would cheer the castle on every pass).
+    // A homeless peasant's GoSafetyBuilding {1, 0} (0x4e48f0) is deleted
+    // when it enters the castle (`retire`, OnEnter 0x514340 +0x14 mode
+    // [O]); this branch is left for a peasant whose home fell while it was
+    // already inside on another stay [I: "no enemy within DANGER"].
     if e.has_class("peasant") && !e.home.is_some_and(|h| w.ents.get(&h).is_some_and(|b| b.alive)) {
         return find_enemy(w, id, DANGER).is_none();
     }
@@ -1314,6 +1364,8 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             return s;
         }
     }
+    // GoSafetyBuildingStaticParams +4: the movement's +0x14 mode.
+    let retire = t.kind == TaskKind::GoSafetyBuilding && matches!(t.params, TaskParams::GoSafety { homeless: true, .. });
     let mut body = std::mem::replace(&mut t.body, Body::Idle);
     let s = match &mut body {
         Body::Idle => Status::Failed,
@@ -1415,14 +1467,14 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                             fade_in_start(w, id);
                             Status::Working
                         } else {
-                            visit_enter(w, id, b, *purpose, until);
+                            visit_enter(w, id, b, *purpose, until, retire);
                             Status::Working
                         }
                     }
                 }
             } else if fading_in(w, id) {
                 if fade_in_step(w, id) {
-                    visit_enter(w, id, b, *purpose, until);
+                    visit_enter(w, id, b, *purpose, until, retire);
                 }
                 Status::Working
             } else if let Some(out) = fade_out_step(w, id) {
@@ -1432,6 +1484,12 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 } else {
                     Status::Working
                 }
+            } else if *purpose == Purpose::Safety && retire && *until > 0 {
+                // IsDone 0x514450 in the +0x14 mode returns false until the
+                // jailer's exit flag (+0x15, `notify_leave_building` sets
+                // `until` to 0) ends the stay; at +0x24 the unit is deleted
+                // (`retire_due`, World::units).
+                Status::Working
             } else if *purpose == Purpose::Safety && now >= *until && !safety_exit(w, id) {
                 // IsDone 0x514450 [O]: a non-hero with an exit condition
                 // (GoSafetyBuildingDynamicParams +4) polls it every 2.5 s
