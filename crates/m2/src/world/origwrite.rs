@@ -857,6 +857,9 @@ impl World {
         let pending = |c: &Cmd| match c {
             Cmd::Delay(_) | Cmd::DelayDays(_) => " 0",
             Cmd::If { .. } => " -1",
+            // An advisor's frame carries its state -1 before it runs, as
+            // an `if` does (33_lich's lich_portal1_appears thread) [R].
+            Cmd::Action(a) if a.name == "show advisor" => " -1",
             _ => "",
         };
         let script = &self.mission.script;
@@ -1423,6 +1426,61 @@ mod thread_tests {
         // The `if` (370) now takes 16 atoms: the next at 386; its body
         // block 374, the term 375..378, the delay 379, the command 381.
         assert_eq!(evals, ["{params 2 0 0}", "{eval 351 0 1 0}", "{eval 353 0 1 1}", "{eval 386 0 0 0 -1}", "{eval 374 3 1 1}", "{eval 381 3 0 0}", "{eval 379 3 1 0 2}", "{data error}", "{data error}", "{data error}", "{data int 3}"], "{nested}");
+    }
+
+    /// Threads of the original game's saves of campaign missions
+    /// (`M2_CAMPAIGN_SAVES` = `save dir;map dir;edition` joined by `|`,
+    /// recorded with exec.js `m2SaveGame`): each one written from the atom
+    /// numbers has the game's frames and data, all but the running
+    /// command's progress; one inside `entity.for_each` keeps the body
+    /// block's frame `for + 1` and the body's frames.
+    #[test]
+    fn synth_threads_match_campaign_saves() {
+        let Ok(spec) = std::env::var("M2_CAMPAIGN_SAVES") else { return };
+        let Some(base) = m2_game::install::vfs() else { return };
+        let key = crate::game::orig_key(&base).unwrap();
+        let (mut same, mut each) = (0, 0);
+        for one in spec.split('|') {
+            let mut it = one.split(';');
+            let (dir, map, ed) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap_or("0"));
+            let ed = match ed { "0" => m2_vfs::Edition::Base, n => m2_vfs::Edition::Expansion(n.parse().unwrap()) };
+            let vfs = Arc::new(m2_vfs::Vfs::mount_install(base.install(), ed).unwrap());
+            let w = World::load(vfs, map, 0.0, 1).unwrap();
+            let save = m2_origsave::OrigSave::open(std::path::Path::new(dir), &key).unwrap();
+            let text = String::from_utf8_lossy(&save.texts[2]).into_owned();
+            let tree = Tree::parse(text.as_bytes());
+            let threads: Vec<&Span> = tree.nodes.iter().find(|n| n.head == "trigger.script_threads").and_then(|n| n.child("inherited")).map(|i| i.children.iter().filter(|c| c.head == "thread").collect()).unwrap();
+            let s = &w.mission.script;
+            let roots = super::super::orignodes::trigger_roots(s);
+            for t in threads {
+                let lines: Vec<String> = t.children.iter().filter(|c| matches!(c.head.as_str(), "params" | "eval" | "data" | "context")).map(|c| text[c.start..=c.end].split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+                let evals: Vec<Vec<u32>> = t.children.iter().filter(|c| c.head == "eval").map(|c| c.values.iter().take(4).filter_map(|v| v.parse().ok()).collect()).collect();
+                let root = evals[0][0];
+                let ti = roots.iter().position(|r| *r == Some(root)).expect("a trigger's root");
+                let cmds = &s.triggers[ti].actions;
+                let ids = super::super::orignodes::command_ids(root, cmds).unwrap();
+                let path = super::super::orignodes::find_path(cmds, &ids, evals.last().unwrap()[0]).expect("the deepest frame's command");
+                if let m2_game::mission::Cmd::ForEach { .. } = &cmds[path[0]] {
+                    // The body block's frame, then the body's commands.
+                    let (block, _, bids) = super::super::orignodes::body_ids(ids[path[0]], &cmds[path[0]]).unwrap();
+                    assert_eq!(evals[2][0], block, "{lines:?}");
+                    assert_eq!(evals.last().unwrap()[0], bids[path[1]]);
+                    assert!(lines.last().unwrap().starts_with("{context 1 "), "{lines:?}");
+                    each += 1;
+                    continue;
+                }
+                let mine = w.synth_thread(&s.triggers[ti].name, &path, w.now() + 1000).expect("written");
+                let mine: Vec<String> = mine.lines().map(str::trim).filter(|l| l.starts_with("{eval") || l.starts_with("{params") || l.starts_with("{data")).map(str::to_owned).collect();
+                // The running command's frame: all but its progress.
+                let cut = |v: &[String]| -> Vec<String> {
+                    v.iter().map(|l| if l.starts_with("{eval") && l.split(' ').nth(3) == Some("1") && l.split(' ').count() == 6 { l.rsplitn(2, ' ').nth(1).unwrap().to_owned() } else { l.clone() }).collect()
+                };
+                assert_eq!(cut(&mine), cut(&lines), "{} at {path:?}", s.triggers[ti].name);
+                same += 1;
+            }
+        }
+        eprintln!("{same} threads written as the game's, {each} inside entity.for_each");
+        assert!(same > 0);
     }
 
     #[test]

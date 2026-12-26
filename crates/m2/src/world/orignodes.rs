@@ -68,9 +68,11 @@ pub fn cmd_atoms(c: &Cmd) -> Option<u32> {
         Cmd::If { cond, body } => IF_ATOMS + cond_atoms(cond)? + list_atoms(body)?,
         Cmd::While { cond, body } => WHILE_ATOMS + cond_atoms(cond)? + list_atoms(body)?,
         Cmd::ForEach { body, .. } => FOR_EACH_ATOMS + list_atoms(body)?,
-        // Game::eAtom_Rnd_command (Majesty2.exe 0x40aac0, a plain atom):
-        // its block and the commands it picks from [I].
-        Cmd::Rnd(v) => 1 + list_atoms(v)?,
+        // `{Rnd_command 708078448}`: the block and one number naming the
+        // commands it picks from (Game::eAtom_Rnd_command, Majesty2.exe
+        // 0x40aac0), 2 atoms whatever it holds (05_exp_03's compiled
+        // roots, record_loadatom.js) [R].
+        Cmd::Rnd(_) => 2,
         Cmd::Action(a) => action_atoms(a)?,
         _ => return None,
     })
@@ -193,9 +195,11 @@ fn action_atoms(a: &Action) -> Option<u32> {
             "script" => 1,
             _ => return None,
         },
-        // scene.dll eAtom_eEntitySpawn (0x100eb710, a plain atom): the
-        // block and the fx name [I].
-        "entity.spawn" => 2,
+        // Compiled as `{ with {"entity.spawn" "lose_fx"}}` (an unnamed
+        // block around a `with` and scene.dll's eAtom_eEntitySpawn
+        // 0x100eb710): 5 atoms, from the roots the game gave 33_lich's
+        // and 05_exp_03's scripts (record_loadatom.js) [R].
+        "entity.spawn" => 5,
         "attack entity" => match t.as_str() {
             "tag" | "raw" => 6,
             "zone" => 4,
@@ -539,7 +543,8 @@ mod tests {
         for l in text.lines() {
             let mut p = l.splitn(3, ' ');
             let (Some(i), Some(c), Some(t)) = (p.next(), p.next(), p.next()) else { continue };
-            if let Ok(i) = i.parse() {
+            // Console texts compile outside any collection (index -1).
+            if let Ok(i) = i.parse::<u32>().map_err(|_| ()).and_then(|i| if i == u32::MAX { Err(()) } else { Ok(i) }) {
                 by.entry(c).or_default().push((i, t));
             }
         }
