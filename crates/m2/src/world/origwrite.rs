@@ -871,6 +871,11 @@ impl World {
             for j in (i + 1..cmds.len()).rev() {
                 evals.push(format!("{} {base} 0 0{}", ids[j], pending(&cmds[j])));
             }
+            // An `entity.for_each` frame keeps its entity list and the
+            // subject's context (saves.md §7.6), not written yet.
+            if matches!(cmds.get(i)?, Cmd::ForEach { .. }) {
+                return None;
+            }
             let (block, body, bids) = super::orignodes::body_ids(ids[i], cmds.get(i)?)?;
             base += i;
             evals.push(format!("{block} {base} 1 1"));

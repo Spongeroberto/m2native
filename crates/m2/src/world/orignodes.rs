@@ -67,6 +67,7 @@ pub fn cmd_atoms(c: &Cmd) -> Option<u32> {
         Cmd::Delay(_) | Cmd::DelayDays(_) => 2,
         Cmd::If { cond, body } => IF_ATOMS + cond_atoms(cond)? + list_atoms(body)?,
         Cmd::While { cond, body } => WHILE_ATOMS + cond_atoms(cond)? + list_atoms(body)?,
+        Cmd::ForEach { body, .. } => FOR_EACH_ATOMS + list_atoms(body)?,
         Cmd::Action(a) => action_atoms(a)?,
         _ => return None,
     })
@@ -77,19 +78,21 @@ pub fn cmd_atoms(c: &Cmd) -> Option<u32> {
 const IF_ATOMS: u32 = 5;
 /// eAtomWhile and its embedded body block.
 const WHILE_ATOMS: u32 = 2;
+/// scene.dll's eEntityForEach (factory 0x100eb7e0), its embedded body
+/// block (an eAtomLoopUnconditional at +0x20) and the one value its Load
+/// 0x100ebad0 reads (the selector's registered id) before the body [O];
+/// the body block `for + 1` [I: the order follows `while`].
+const FOR_EACH_ATOMS: u32 = 3;
 
 /// The body of an `if` or `while` whose atom is `id`: the body block's
 /// atom (the frame a thread inside it keeps) and its commands' atoms.
 pub fn body_ids(id: u32, c: &Cmd) -> Option<(u32, &[Cmd], Vec<u32>)> {
-    let (block, cond, body) = match c {
-        Cmd::If { cond, body } => (id + IF_ATOMS - 1, cond, body),
-        Cmd::While { cond, body } => (id + 1, cond, body),
+    let (block, first, body) = match c {
+        Cmd::If { cond, body } => (id + IF_ATOMS - 1, id + IF_ATOMS + cond_atoms(cond)?, body),
+        Cmd::While { cond, body } => (id + 1, id + WHILE_ATOMS + cond_atoms(cond)?, body),
+        Cmd::ForEach { body, .. } => (id + 1, id + FOR_EACH_ATOMS, body),
         _ => return None,
     };
-    let first = id + match c {
-        Cmd::If { .. } => IF_ATOMS,
-        _ => WHILE_ATOMS,
-    } + cond_atoms(cond)?;
     // `command_ids` counts from `root + 3`.
     Some((block, body.as_slice(), command_ids(first - 3, body)?))
 }
@@ -125,6 +128,9 @@ fn action_atoms(a: &Action) -> Option<u32> {
         "message box" => 6,
         "spawn" => match a.props.str("spawn type").unwrap_or_default().to_ascii_lowercase().as_str() {
             "zone spawn" | "random zone" => 9,
+            // `{SC_SpawnFX` 0x6b4310: its own three values (0x6b4270, the
+            // vtable's next slot), not the spawners' five [O].
+            "fx spawn" => 4,
             _ => return None,
         },
         "go safety building" => match t.as_str() {
@@ -155,6 +161,94 @@ fn action_atoms(a: &Action) -> Option<u32> {
         "update quest" => 3,
         "change player gold" => 3,
         "lose mission" => 2,
+        // Campaign commands (Majesty2.exe text generators, the block and
+        // one value per parameter; a type's parameters counted from its
+        // constructor's vtable pairs as above) [O].
+        // `{show_advisor` 0x6e7730: Message_Box's kingdom selector, two
+        // strings and a flag; its atom class is Message_Box's twin.
+        "show advisor" => 6,
+        // `{sc_protect_tag` / `_raw` (SC_Protect_Tag 0x6bf830 / _Raw
+        // 0x6bf8e0: 6 parameters).
+        "protect entity" => match t.as_str() {
+            "tag" | "raw" => 7,
+            _ => return None,
+        },
+        // `{Update_trigger` 0x6e5450: the trigger and the state.
+        "update trigger" => 3,
+        // `{sc_zone_tag` / `_name` (SC_LinkZoneTypeTag 0x6cb620: 2).
+        "link zone" => match t.as_str() {
+            "tag" | "name" => 3,
+            _ => return None,
+        },
+        // `{sc_delete_entity_*` (Tag 0x6d6b40 / Name 0x6d6bb0: 2, Class
+        // 0x6d6e70: 3); `{sc_delete_entity_script}` 0x6d61a0 has none.
+        "delete entity" => match t.as_str() {
+            "tag" | "name" => 3,
+            "class" => 4,
+            "script" => 1,
+            _ => return None,
+        },
+        // scene.dll eAtom_eEntitySpawn (0x100eb710, a plain atom): the
+        // block and the fx name [I].
+        "entity.spawn" => 2,
+        "attack entity" => match t.as_str() {
+            "tag" | "raw" => 6,
+            "zone" => 4,
+            _ => return None,
+        },
+        "experience" => match t.as_str() {
+            "tag" | "name" => 3,
+            "class" => 4,
+            "zone" => 5,
+            _ => return None,
+        },
+        "set rnd spawn prog" => 5,
+        "link fx" => match t.as_str() {
+            "tag" | "raw" => 6,
+            "script" => 4,
+            _ => return None,
+        },
+        "change fraction" => match t.as_str() {
+            "tag" | "name" => 4,
+            "raw" => 5,
+            _ => return None,
+        },
+        // `{SC_Regal_Artefact` 0x6dd7c0: the mode, two strings.
+        "player.regal_artefact" => 4,
+        // `{SC_change_kingdoms_diplomacy` 0x697380: two kingdoms, the
+        // relation.
+        "diplomacy" => 4,
+        "unit perk" | "unit action" | "unit artefact" => match t.as_str() {
+            "tag" | "name" | "zone" => 5,
+            "class" => 6,
+            _ => return None,
+        },
+        "unit elixir" => match t.as_str() {
+            "tag" => 5,
+            "class" => 6,
+            "script" => 3,
+            _ => return None,
+        },
+        "update behaviour" => match t.as_str() {
+            "tag" | "name" => 3,
+            "class" => 4,
+            _ => return None,
+        },
+        // `{Win_Mission` 0x6e11c0: one string, as `Lose_mission`.
+        "win mission" => 2,
+        // `{sc_lock_gui_item` 0x6dc160: the buttons and the mode.
+        "gui.lock_item" => 3,
+        "cast spell" => match t.as_str() {
+            "tag" | "name" => 4,
+            "zone" => 3,
+            "script" => 2,
+            _ => return None,
+        },
+        "pocket" => match t.as_str() {
+            "tag" | "name" => 4,
+            "class" => 6,
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -172,10 +266,43 @@ fn term_atoms(t: &Term) -> Option<u32> {
         // The condition writes its observer's block [I: the condition's
         // own Store was not read; the arrival observers fit this way].
         "annihilation" => match p("entity type").as_str() {
-            "tagged" => 2,
+            // `{SC_AllTagAnnihilation` 0x6fe120 writes the tag with
+            // SC_TagAnnihilation's 0x6fe100 (both vtables) [O].
+            "tagged" | "all tagged" => 2,
             _ => return None,
         },
         "random" => 4,
+        // ` {is_randomization_started}` (0x418610): no value [O].
+        "randomization" => 1,
+        // `{sc_days_counter` 0x707600: the count; `{sc_tags_counter`
+        // 0x7060d0: the count and the tag; `{sc_raw_counter` 0x706b60 and
+        // `{sc_class_counter` 0x707f10: the count and two strings [O].
+        "counter" => match p("type").as_str() {
+            "days" => 2,
+            "tags" => 3,
+            "raw" | "class" => 4,
+            _ => return None,
+        },
+        // `{SC_QuestComplete` 0x7044d0 → 0x704520: the quest and the
+        // state; `{SC_TriggerComplete` 0x704c90 → 0x704ce0: the trigger.
+        "quest complete" => 3,
+        "trigger complete" => 2,
+        // `{st_tags_count` (ST_TagsCountParams 0x6b3a60: 3).
+        "tags count" => 4,
+        "check level" => match p("type").as_str() {
+            "raw" => 4,
+            _ => return None,
+        },
+        "check player gold" => 4,
+        "ai task active" => 4,
+        // `{SC_check_health` 0x6f79d0 → 0x6f7a20 (vtable 0x8bd1c8 +0x20):
+        // the tag, the operation and the health [O].
+        "check health" => 4,
+        "flag exist" => match p("type").as_str() {
+            "tag" | "raw" => 6,
+            "zone" => 5,
+            _ => return None,
+        },
         _ => return None,
     };
     Some(n + t.inverse as u32)
@@ -355,4 +482,31 @@ mod tests {
         assert_eq!((block, bids), (374, vec![379]));
         assert_eq!(find_path(rcmds, &[354, 363, 365, 370, 384], 379), Some(vec![3, 0]));
     }
+
+    /// The campaign's commands are numbered too: every trigger of 33_lich
+    /// gets its root, and a command inside its `entity.for_each` bodies is
+    /// found from its atom.
+    #[test]
+    fn orignodes_number_33_lich() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let w = crate::world::World::load(std::sync::Arc::new(vfs), "map/campaign_01/33_lich", 0.0, 1).unwrap();
+        let s = &w.mission.script;
+        let roots = trigger_roots(s);
+        assert!(roots.iter().all(Option::is_some), "{roots:?}");
+        let mut found = 0;
+        for (t, r) in s.triggers.iter().zip(&roots) {
+            let ids = command_ids(r.unwrap(), &t.actions).unwrap();
+            for (i, c) in t.actions.iter().enumerate() {
+                if let Cmd::ForEach { body, .. } = c {
+                    let (block, _, bids) = body_ids(ids[i], c).unwrap();
+                    assert_eq!((block, bids[0]), (ids[i] + 1, ids[i] + 3));
+                    assert_eq!(find_path(&t.actions, &ids, bids[body.len() - 1]), Some(vec![i, body.len() - 1]));
+                    found += 1;
+                }
+            }
+        }
+        assert!(found >= 6, "{found}");
+    }
 }
+
+
