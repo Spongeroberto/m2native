@@ -349,6 +349,19 @@ pub fn obb_hits_disc(c: V2, ax: V2, half: [f32; 2], p: V2, r: f32) -> bool {
     u * u + v * v < r * r
 }
 
+/// geometry.dll `Intersecting(eObb2, eSphereGeneric<Vec2>)` 0x10018f80:
+/// `SqrDistance(eObb2, Vec2)` (0x10016ea0: the point in the box's frame,
+/// `u = ax·d`, `v = ax.y·dx - dy·ax.x`, each clamped to the half extent,
+/// `dv² + du²`) at most `r²` [O]. The axis is taken as it is (unit).
+pub fn obb_meets_circle(c: V2, ax: V2, half: [f32; 2], p: V2, r: f32) -> bool {
+    let (dx, dy) = (p.x - c.x, p.y - c.y);
+    let u = ax.x * dx + ax.y * dy;
+    let v = ax.y * dx - dy * ax.x;
+    let du = u.max(-half[0]).min(half[0]) - u;
+    let dv = v.max(-half[1]).min(half[1]) - v;
+    dv * dv + du * du <= r * r
+}
+
 /// geometry.dll's 2-D V-Clip distance between two convex polygons
 /// (`Distance(ePolygon2, ePolygon2)` 0x1001df20), as AllowedZone (0x4c9ea0)
 /// reaches it: `Intersecting(ePolygon2, eObb2)` 0x10019710 turns the box
@@ -723,9 +736,12 @@ impl World {
         let Some(pk) = self.player else { return };
         // 0x63ea50: the first castle of the kingdom in the EntityNationality
         // registry (static info 0xacad98, list +0x38..+0x3c, in the order
-        // entities registered) [O], which is load order [R obs-40308]; the
-        // port takes the first by id [I: the same for one castle a kingdom].
-        let Some(castle) = self.ents.values().find(|e| e.alive && e.kingdom == Some(pk) && e.has_class("castle")).map(|e| (e.id, [e.pos.x, e.pos.y, e.z])) else { return };
+        // entities registered) [O], which is load order [R obs-40308]:
+        // `load_order`, then any spawned since by id [I].
+        let is_castle = |e: &&super::Ent| e.alive && e.kingdom == Some(pk) && e.has_class("castle");
+        let first = self.load_order.iter().filter_map(|i| self.ents.get(i)).find(is_castle);
+        let first = first.or_else(|| self.ents.values().filter(|e| !self.load_order.contains(&e.id)).find(is_castle));
+        let Some(castle) = first.map(|e| (e.id, [e.pos.x, e.pos.y, e.z])) else { return };
         let order = self.zone_order.clone();
         for id in &order {
             let Some(at) = id.find('@') else { continue };
@@ -750,6 +766,23 @@ impl World {
                 }
             }
         }
+    }
+
+    /// The map scenery the zone moves carried (0x41b6d0 moves every scene
+    /// entity of a `DRAGGED` raw within `DRAG_RADIUS` (3-D) of the old
+    /// centre by the move) [O]: each moved prop's map id and offset. The
+    /// static scene draws them there (`game::carry_props`).
+    pub fn carried_props(&self) -> Vec<(i64, [f32; 3])> {
+        let mut pos: Vec<[f32; 3]> = self.drag_props.iter().map(|p| p.1).collect();
+        for m in &self.rnd_zone_moves {
+            let d = [m.to[0] - m.from[0], m.to[1] - m.from[1], m.to[2] - m.from[2]];
+            for p in &mut pos {
+                if dist3(*p, m.from) < DRAG_RADIUS as f64 {
+                    *p = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+                }
+            }
+        }
+        self.drag_props.iter().zip(pos).filter(|((_, a), b)| a != b).map(|((id, a), b)| (*id, [b[0] - a[0], b[1] - a[1], b[2] - a[2]])).collect()
     }
 
     /// 0x41b6d0: move zone `id` to `to`, its props along, trees there gone.
@@ -795,11 +828,13 @@ impl World {
             self.raise_obstacles(i);
         }
         // xEntity::Delete of the trees: gone at once (a fall already over).
+        // The distance is 3-D, the tree's map height to the new centre's
+        // (0x41b6d0) [O].
         let now = self.now();
-        let c = V2::new(m.to[0], m.to[1]);
         for k in 0..self.trees.len() {
             let (t, p) = self.trees[k];
-            if super::nav::dist(p, c) < radius + TREE_MARGIN {
+            let tz = self.tree_z.get(&t).copied().unwrap_or_else(|| self.ground(p));
+            if dist3([p.x, p.y, tz], m.to) < (radius + TREE_MARGIN) as f64 {
                 self.felled.insert(t, super::Fall { at_ms: now - m2_game::buildings::spawn::effects::TREE_FADE_MS, spin: [0.0, 0.0] });
             }
         }

@@ -444,6 +444,7 @@ impl Game {
         let mut scene = m2_render::load(&vfs, &dir, None, &opts).with_context(|| format!("loading {dir}"))?;
         let world = world(vfs.clone(), scene.water_altitude)?;
         nation_colours(&mut scene, &world);
+        carry_props(&mut scene, &world);
         // Boxes a saved script still waits on are shown again.
         let mut boxes = crate::msgbox::MsgBoxes::default();
         for (title, text, picture) in &world.script.boxes {
@@ -1191,6 +1192,30 @@ pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool
             for h in &mut hidden[draws.clone()] {
                 *h = true;
             }
+        }
+    }
+}
+
+/// The map scenery the zone randomizer carried (`World::carried_props`,
+/// 0x41b6d0): its static draws moved by the zone's move, and its fog
+/// position with them. Ground decals among the draws move as they are [I].
+pub fn carry_props(scene: &mut Scene, world: &World) {
+    for (id, d) in world.carried_props() {
+        let Some(r) = scene.entity_draws.iter().find(|(e, _)| *e == id).map(|(_, r)| r.clone()) else { continue };
+        let mut seen = std::collections::HashSet::new();
+        for k in r.clone() {
+            let dr = &mut scene.draws[k];
+            dr.center = [dr.center[0] + d[0], dr.center[1] + d[1], dr.center[2] + d[2]];
+            let (a, n) = (dr.first_index as usize, dr.index_count as usize);
+            for &i in &scene.indices[a..a + n] {
+                if seen.insert(i) {
+                    let v = &mut scene.vertices[i as usize];
+                    v.pos = [v.pos[0] + d[0], v.pos[1] + d[1], v.pos[2] + d[2]];
+                }
+            }
+        }
+        for f in scene.fog_entities.iter_mut().filter(|f| f.draws.contains(&r.start)) {
+            f.pos = [f.pos[0] + d[0], f.pos[1] + d[1]];
         }
     }
 }

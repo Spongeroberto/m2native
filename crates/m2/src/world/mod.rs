@@ -687,6 +687,10 @@ pub struct World {
     /// `{"randomization_manager" {prohibited_zone "..."}}`: zones the zone
     /// randomizer never moves (0x41b6d0's list at manager +0x44).
     pub rnd_prohibited: Vec<String>,
+    /// The map's kept entities in the order they loaded (the order they
+    /// joined the EntityNationality registry 0xacad98) [R obs-40308]. Not
+    /// saved: only the level start's randomizer reads it.
+    pub load_order: Vec<Id>,
     /// `prohibited_buildings_zones` polygons (world space).
     pub no_build_polys: Vec<Vec<V2>>,
     /// The zone moves RandomizeALL made (saved; a load puts them back on
@@ -749,6 +753,12 @@ pub struct World {
     /// Map entities of class `tree`: id and trunk position (map data, not
     /// saved).
     pub trees: Vec<(i64, V2)>,
+    /// The trees' map heights (0x41b6d0 measures in 3-D; not saved).
+    pub tree_z: HashMap<i64, f32>,
+    /// Map scenery (not kept as entities) of the raws the zone randomizer
+    /// carries (`randomize::DRAGGED`): id and map position (not saved;
+    /// `carried_props` replays the zone moves on them).
+    pub drag_props: Vec<(i64, [f32; 3])>,
     /// A map tree's def and its model's trunk cylinder (map data, not
     /// saved), for the physics start of its fall.
     pub tree_kind: BTreeMap<i64, (String, [f32; 2])>,
@@ -954,6 +964,7 @@ impl World {
         }
         let linked: std::collections::HashSet<i64> = all.links.iter().map(|l| l.child).collect();
         let mut ents = BTreeMap::new();
+        let mut load_order = Vec::new();
         let mut map_upgrade = HashMap::new();
         let mut map_upgrade_cap = HashMap::new();
         let mut outlines = Vec::new();
@@ -961,6 +972,8 @@ impl World {
         let mut max_id = 0i64;
         let mut permits = Vec::new();
         let mut trees = Vec::new();
+        let mut tree_z = HashMap::new();
+        let mut drag_props = Vec::new();
         let mut tree_kind = BTreeMap::new();
         let mut tp_markers = Vec::new();
         // The map's entities in the order they load: the first of a type
@@ -1001,6 +1014,7 @@ impl World {
             }
             if d.classes.iter().any(|c| c.eq_ignore_ascii_case("tree")) {
                 trees.push((id, V2::new(x, y)));
+                tree_z.insert(id, m.pos[2]);
                 if let Some(c) = d.fall_cylinder {
                     tree_kind.insert(id, (d.name.to_ascii_lowercase(), c));
                 }
@@ -1011,6 +1025,9 @@ impl World {
             // it the temple guards had nothing to protect and marched on the castle).
             let tagged = !x0.tags.is_empty() && !d.is_unit();
             if !(gameplay || tagged || d.is_unit() && d.behaviour.is_some()) {
+                if randomize::DRAGGED.iter().any(|r| d.name.eq_ignore_ascii_case(r)) {
+                    drag_props.push((id, [x, y, m.pos[2]]));
+                }
                 continue;
             }
             let kingdom = x0.nationality.as_deref().and_then(|k| kingdoms.find(k));
@@ -1070,6 +1087,7 @@ impl World {
                     map_upgrade_cap.insert(id as Id, m);
                 }
             }
+            load_order.push(id as Id);
             ents.insert(id as Id, ent);
         }
         // The synced generator: the level-load draws come first, from a
@@ -1285,6 +1303,7 @@ impl World {
             rnd_flags,
             zone_order,
             rnd_prohibited,
+            load_order,
             no_build_polys,
             rnd_zone_moves: Vec::new(),
             stats: Default::default(),
@@ -1308,6 +1327,8 @@ impl World {
             heroes: heroes::Heroes::new(&vfs_spells),
             permits,
             trees,
+            tree_z,
+            drag_props,
             tree_kind,
             felled: Default::default(),
             markers: tp_markers,

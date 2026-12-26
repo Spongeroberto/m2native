@@ -2606,6 +2606,15 @@ fn randomize_zones_and_save() {
         assert_eq!(r.zones[id].center, z.center, "{id}");
     }
     assert_eq!(r.permits, w.permits);
+    // The scenery carried along (0x41b6d0): each moved prop was within
+    // DRAG_RADIUS of a move's old centre, and a load replays the same.
+    let carried = w.carried_props();
+    for (id, _) in &carried {
+        let p = w.drag_props.iter().find(|q| q.0 == *id).unwrap().1;
+        assert!(w.rnd_zone_moves.iter().any(|m| (0..3).map(|i| (p[i] - m.from[i]).powi(2)).sum::<f32>().sqrt() < super::randomize::DRAG_RADIUS), "{id}");
+    }
+    eprintln!("carried props: {carried:?}");
+    assert_eq!(r.carried_props(), carried);
 }
 
 /// RandomizeALL on 05_exp_03 from the synced generator's state the game had
