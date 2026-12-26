@@ -10,8 +10,8 @@
 // [4] width, [5] height (as Include indexes it); +0x24/+0x28 the offset.
 // Writes <tmp>/m2oracle-<pid>-land-<label>.bin: "M2LD", u32 width, u32
 // height, f32 cell, f32 offx, f32 offy, then the cells as stored; and a
-// line per dump in <tmp>/m2oracle-<pid>-land.jsonl. Dumps at game 3 s and
-// 10 s (labels 3s, 10s), the destination and the source maps.
+// line per dump in <tmp>/m2oracle-<pid>-land.jsonl. Dumps at game 3, 10, 30, 60 and
+// 120 s (labels 3s ... 120s), the destination and the source maps.
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const meta = new File(dir + '/m2oracle-' + Process.id + '-land.jsonl', 'w');
@@ -40,7 +40,7 @@ const done = {};
 Interceptor.attach(scn.getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ'), {
   onEnter() {
     const t = this.context.ecx.add(0x40).readU32();
-    for (const [ms, label] of [[3000, '3s'], [10000, '10s']]) {
+    for (const [ms, label] of [[3000, '3s'], [10000, '10s'], [30000, '30s'], [60000, '60s'], [120000, '120s']]) {
       if (t >= ms && !done[label]) {
         // No UpdateHeightmap seen since the script loaded: take the singleton (eLand::Get).
         if (!land) { try { land = getLand(); } catch (e) {} }

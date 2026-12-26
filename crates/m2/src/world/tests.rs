@@ -3937,3 +3937,4 @@ fn install_homeless_hero_retires_in_the_castle() {
     assert_eq!(stays, 1, "one stay");
     assert!((450_000..=450_000 + 2 * TICK_MS as i64).contains(&stay), "the stay lasted {stay} ms");
 }
+

@@ -163,6 +163,8 @@ if (!scanOnly) {
   // (+0x54) of the entities and points, read only, for the order of the
   // spawns and the protector-target pairs of a script's Protect entity.
   const xy = (p) => { try { return [p.readFloat(), p.add(4).readFloat()]; } catch (e) { return null; } };
+  // The entity's name (std::string at +0x84, as record_lateset.js reads it).
+  const entName = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
   const arg = (ctx, i) => ctx.esp.add(4 + 4 * i).readPointer();
   const exe = Process.getModuleByName('Majesty2.exe').base;
   if (exe.add(0x21ac0).readU8() !== 0xcc) {
@@ -216,7 +218,8 @@ if (!scanOnly) {
   });
   // 'zq' on every 'b' line: the entities whose `eZones::Quant` (scene
   // 0x10097d70, thiscall [O]) starts its timer (+0xb8 still 0), in order,
-  // as the owner's (+0x14) position (+0x54) and the synced counter then.
+  // as the synced counter then and the owner's (+0x14) position (+0x54)
+  // and name.
   const zquant = sc.base.add(0x97d70);
   if (zquant.readU8() !== 0xcc) {
     Interceptor.attach(zquant, {
@@ -225,7 +228,7 @@ if (!scanOnly) {
         if (z.add(0xb8).readU32() !== 0) return;
         settle();
         const e = z.add(0x14).readPointer();
-        if (zq.length < 5000) zq.push([lastC, e.isNull() ? null : xy(e.add(0x54))]);
+        if (zq.length < 5000) zq.push([lastC, e.isNull() ? null : xy(e.add(0x54)), e.isNull() ? null : entName(e)]);
       },
     });
   }

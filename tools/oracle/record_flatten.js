@@ -28,6 +28,10 @@ const scn = Process.getModuleByName('scene.dll');
 const s = (va) => scn.base.add(va - 0x10000000);
 const pos = (e) => [e.add(0x54).readFloat(), e.add(0x58).readFloat(), e.add(0x5c).readFloat()];
 const hex = (p) => '0x' + p.toString(16);
+// The owner's name (std::string at +0x84) and the 12 floats at +0x30..+0x5c
+// (its placement: the rotation rows, then the position) for the facing.
+const nameOf = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
+const mat = (e) => { const r = []; for (let i = 0; i < 12; i++) r.push(e.add(0x30 + 4 * i).readFloat()); return r; };
 let seq = 0;
 // eExtender::Owner through the import the game calls (IAT 0x87df0c), a
 // const getter.
@@ -35,7 +39,7 @@ const owner = new NativeFunction(x(0x87df0c).readPointer(), 'pointer', ['pointer
 Interceptor.attach(x(0x54e8b0), {
   onEnter() {
     const o = owner(this.context.ecx);
-    log({ ev: 'flatten', seq: seq++, ext: hex(this.context.ecx), ret: hex(this.returnAddress), e: hex(o), pos: o.isNull() ? null : pos(o) });
+    log({ ev: 'flatten', seq: seq++, ext: hex(this.context.ecx), ret: hex(this.returnAddress), e: hex(o), pos: o.isNull() ? null : pos(o), name: o.isNull() ? null : nameOf(o), m: o.isNull() ? null : mat(o) });
   },
 });
 // SetPlacement (scene 0x10003c80, thiscall, ECX = the entity) when called
