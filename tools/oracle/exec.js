@@ -251,6 +251,29 @@ function special(cmd) {
   // chosen (ProcessClose 0x61d670 -> commit 0x62e1c0 with it), +0x2c and
   // +0x3c the list's picks (0x61b110, 0x61b580, 0x61c080 [O, REA
   // decompile]).
+  // The Hall of Lords list (lordsSelectionPanel, the in-game interface
+  // 0x628860's +0xb8): rows by mission tag, count +0x24, rows of 0x12d4
+  // from +0x28 with the tag record at +4 (name at +0xc); the chosen row's
+  // tag string +8, the hall +0x20f58 (0x5c0400, 0x5bf8b0 [O, REA]).
+  // `lordpanel` prints it; `lordrow N` does what clicking row N does
+  // (0x5bfab0 -> 0x5bf8b0, thiscall with the row's tag); `lordkey` runs the
+  // L key's handler 0x6233f0 (closes the list when open, else picks the
+  // first hall that can summon and opens it).
+  if (cmd === 'lordpanel' || /^lordrow\s+\d+$/.test(cmd) || cmd === 'lordkey') {
+    if (cmd === 'lordkey') { new NativeFunction(ptr(0x6233f0), 'uint32', [], 'mscdecl', { exceptions: 'propagate' })(); }
+    const iface = new NativeFunction(ptr(0x628860), 'pointer', [], 'mscdecl')();
+    const p = iface.add(0xb8).readPointer();
+    const n = p.add(0x24).readS32();
+    const tags = []; for (let k = 0; k < n && k < 28; k++) tags.push(stdString(p.add(0x28 + k * 0x12d4 + 4).readPointer().add(0xc)));
+    const m = /^lordrow\s+(\d+)$/.exec(cmd);
+    if (m) {
+      const t = tags[parseInt(m[1], 10)]; if (t === undefined) return 'lordrow: no row ' + m[1] + ' of ' + n;
+      const s = Memory.alloc(64); strCtor(s, Memory.allocUtf8String(t));
+      new NativeFunction(ptr(0x5bf8b0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(p, s);
+    }
+    const hall = p.add(0x20f58).readPointer();
+    return cmd + ': panel ' + p + ' open ' + p.readU8() + ' rows ' + tags.join(',') + ' chosen "' + stdString(p.add(8)) + '" hall ' + (hall.isNull() ? 'none' : nameOf(hall));
+  }
   if (cmd === 'lordwin') {
     const t = topWin();
     const nm = (o) => { const e = t.top.add(o).readPointer(); return e.isNull() ? 'null' : e + ' ' + nameOf(e); };

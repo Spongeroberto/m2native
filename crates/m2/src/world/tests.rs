@@ -3316,7 +3316,8 @@ fn trigger_trace() {
 fn install_door_fades_save_and_restore() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let vfs = Arc::new(vfs);
-    let mut w = World::load(vfs.clone(), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+    // On the grid of saves before 37, so the version 35 save restores.
+    let mut w = super::nav::legacy_grid(true, || World::load(vfs.clone(), "map/campaign_01/12_trade_posts", 0.0, 1)).unwrap();
     let mut seen_in = false;
     let mut seen_out = false;
     for _ in 0..(300 * 1000 / TICK_MS) {
@@ -3472,3 +3473,51 @@ fn install_pnet_input_against_recording() {
         eprintln!("  blocks with different edges: {diff}");
     }
 }
+
+/// A save below STATE_VERSION 37 was made on the port's old grid (ceil of
+/// a side over the block size; 12_trade_posts 30×30 where Build gives
+/// 31×31): it is restored on that grid, so its network changes apply, and
+/// the restored world keeps the grid and saves as 36 again. A save of the
+/// current grid is 37 and restores on Build's grid.
+#[test]
+fn install_v36_save_restores_on_the_old_grid() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let map = "map/campaign_01/12_trade_posts";
+    let side = |w: &World| w.nav.net.as_ref().map(|n| (n.nx, n.ny)).unwrap();
+    let edit = |w: &mut World| {
+        let k = w.player.unwrap();
+        let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+        raise(w, "market", V2::new(c.x + 30.0, c.y), k);
+        for _ in 0..(5 * 1000 / TICK_MS) {
+            w.quant(TICK_MS);
+        }
+        assert!(w.nav.edited);
+    };
+    let mut old = super::nav::legacy_grid(true, || World::load(vfs.clone(), map, 0.0, 1)).unwrap();
+    assert_eq!(side(&old), (30, 30));
+    edit(&mut old);
+    let v36 = old.state().unwrap();
+    assert_eq!(super::save::state_head_version(&v36).unwrap().2, 36);
+    let mut r = World::restore(vfs.clone(), 0.0, &v36).unwrap();
+    assert!(r.nav.legacy_grid && side(&r) == (30, 30));
+    assert_eq!(r.nav.obstacles, old.nav.obstacles);
+    assert_eq!(super::save::state_head_version(&r.state().unwrap()).unwrap().2, 36);
+    let pos = |x: &World| x.ents.values().map(|e| (e.id, e.pos.x.to_bits(), e.pos.y.to_bits())).collect::<Vec<_>>();
+    for _ in 0..(10 * 1000 / TICK_MS) {
+        old.quant(TICK_MS);
+        r.quant(TICK_MS);
+    }
+    assert_eq!(old.rng, r.rng);
+    assert!(pos(&old) == pos(&r), "the restored v36 world went astray");
+    // Restored on Build's grid, the old changes do not fit.
+    let mut new = World::load(vfs.clone(), map, 0.0, 1).unwrap();
+    assert!(new.apply_state(&v36).is_err());
+    assert_eq!(side(&new), (31, 31));
+    edit(&mut new);
+    let v37 = new.state().unwrap();
+    assert_eq!(super::save::state_head_version(&v37).unwrap().2, 37);
+    let r = World::restore(vfs, 0.0, &v37).unwrap();
+    assert!(!r.nav.legacy_grid && side(&r) == (31, 31));
+}
+
