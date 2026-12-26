@@ -246,7 +246,31 @@ pub fn execute(w: &mut World, id: Id) {
         Order::AttackZone { center, internal, external } => Run::AttackZone { center: *center, internal: *internal, external: *external },
         Order::GoSafety { building } => Run::GoSafety { building: *building, walk: None, inside: false, stay: true },
     };
+    let waypoint = matches!(run, Run::Waypoint { .. });
     ai::replace_task(w, id, Task::scripted(order.kind(), Body::Scripted(run)));
+    if waypoint {
+        start_waypoint_walk(w, id);
+    }
+}
+
+/// WaypointBoldTask OnStart (0x5253b0): the zone check is due one
+/// UpdateTime on, and the walk to the current waypoint starts at once
+/// (0x524f70: WalkStaticParams to the waypoint, distance -1, stop at end,
+/// then the sub-task's start) [O], not at the task's first process.
+fn start_waypoint_walk(w: &mut World, id: Id) {
+    let now = w.now();
+    let upd = w.task_set.waypoint_bold_update_time;
+    let cur = match w.ents.get(&id).and_then(|e| e.unit.as_ref()).and_then(|u| u.task.as_ref()).map(|t| &t.body) {
+        Some(Body::Scripted(Run::Waypoint { cur, .. })) => cur.clone(),
+        _ => return,
+    };
+    let Some(p) = w.script.waypoints.points.get(cur.as_str()).map(|p| p.pos) else { return };
+    let wk = walk_to(w, id, p, -1.0);
+    if let Some(Body::Scripted(Run::Waypoint { walk, next_check, first, .. })) = w.ents.get_mut(&id).and_then(|e| e.unit.as_deref_mut()).and_then(|u| u.task.as_mut()).map(|t| &mut t.body) {
+        *walk = wk;
+        *next_check = now + (upd * 1000.0) as i64;
+        *first = false;
+    }
 }
 
 /// ProtectEntityTask's own state (ctor 0x517ae0): the ring (+0x3c side,
