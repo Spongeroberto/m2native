@@ -80,5 +80,47 @@ Interceptor.attach(ptr(0x4da040), {
   onEnter() { try { log(Object.assign({ ev: 'hall', t: now(), e: hex(this.context.ecx), name: nameOf(this.context.ecx) }, axes(this.context.ecx))); } catch (x) { } },
   onLeave() { waitLord = 1; },
 });
+// Who the commit captures and what each capture leaves in the record, and
+// where a lord's exp comes from [O, REA: 0x62e1c0's loop over the player
+// kingdom's units, 0x71f6e0 copying the level extender's +0x1c/+0x24 into
+// record +0x60/+0x64]:
+//   0x4d9ed0  the summoned lord's creation (eSpawn + eEntity::Spawn): `made`
+//   0x61a3f0  a preview unit made from a record by the lord windows (eSpawn,
+//             no Spawn): `made` with kind preview and the caller
+//   0x56a460  the level extender's add-exp (thiscall, float): `exp` for a
+//             tracked unit's extender, with its caller
+//   0x71f6e0  capture: the unit, its kind and exp in; record level/exp out
+const LEVEL_IDX = ptr(0xa12a0c);
+function extOf(e) {
+  try {
+    const t = e.add(0xa0).readPointer(); if (t.isNull()) return ptr(0);
+    const b = t.add(0x14).readPointer(), end = t.add(0x18).readPointer(); const i = LEVEL_IDX.readU32();
+    if (b.isNull() || i >= end.sub(b).toInt32() >> 2) return ptr(0);
+    return b.add(4 * i).readPointer();
+  } catch (x) { return ptr(0); }
+}
+const tracked = new Map(); // level extender -> {e, kind}
+const kindOf = (e) => { for (const [, v] of tracked) if (v.e === e) return v.kind; return 'other'; };
+const levelOf = (x) => { try { return x.isNull() ? null : [x.add(0x1c).readS32(), x.add(0x24).readFloat()]; } catch (y) { return null; } };
+for (const [va, kind] of [[0x4d9ed0, 'lord'], [0x61a3f0, 'preview']]) {
+  Interceptor.attach(ptr(va), {
+    onEnter() { this.ret = hex(this.returnAddress); },
+    onLeave(rv) {
+      if (rv.isNull()) return;
+      const x = extOf(rv); tracked.set(x.toString(), { e: rv.toString(), kind });
+      log({ ev: 'made', kind, t: now(), ret: this.ret, e: rv.toString(), name: nameOf(rv), ext: x.toString(), level: levelOf(x) });
+    },
+  });
+}
+Interceptor.attach(ptr(0x56a460), {
+  onEnter() {
+    const k = this.context.ecx.toString(); const v = tracked.get(k); if (!v) return;
+    log({ ev: 'exp', t: now(), kind: v.kind, e: v.e, ret: hex(this.returnAddress), add: this.context.esp.add(4).readFloat(), before: levelOf(this.context.ecx) });
+  },
+});
+Interceptor.attach(ptr(0x71f6e0), {
+  onEnter() { const e = this.context.esp.add(4).readPointer(); this.rec = this.context.ecx; log({ ev: 'cap', ph: 'in', t: now(), e: e.toString(), kind: kindOf(e.toString()), name: nameOf(e), level: levelOf(extOf(e)) }); },
+  onLeave() { try { log({ ev: 'cap', ph: 'out', t: now(), rec: [this.rec.add(0x60).readS32(), this.rec.add(0x64).readFloat()] }); } catch (x) { } },
+});
 log({ ev: 'loaded', t: now() });
 send({ lords: 'recording' });
