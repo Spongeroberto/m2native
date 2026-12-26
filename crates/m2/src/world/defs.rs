@@ -126,6 +126,12 @@ pub struct DefData {
     /// The `build_area` obb2's `axis` in the entity's frame (the game's
     /// grass box is the world box of the rotated obb, 0x54e8b0 [O]).
     pub build_axis: [f32; 2],
+    /// The `build_area` obb2's extents as the model gives them, without the
+    /// def's scale: the place finder's probe box (BuildAreaStorage, filled
+    /// by 0x545010 from a probe spawned at (100000, 0)) [R rnd-3120: with
+    /// the scale AllowedZone rejects four of the game's places; why the
+    /// probe's zone is unscaled is not traced [I]].
+    pub build_ext_raw: Option<[f32; 2]>,
     /// The model's `{"volumes" ...}` boxes the cursor picks by (`VA_SELECT`,
     /// 0x577cd0).
     pub sel_volumes: Vec<SelVolume>,
@@ -602,6 +608,7 @@ impl Defs {
         let select_area = mdl.as_ref().and_then(|doc| zone_area(doc, "selection_area").or_else(|| zone_area(doc, "build_area"))).map(|a| a.map(|v| v * scale));
         let build_area = mdl.as_ref().and_then(|doc| zone_area(doc, "build_area")).map(|a| a.map(|v| v * scale));
         let build_axis = mdl.as_ref().and_then(|doc| zone_axis(doc, "build_area")).unwrap_or([1.0, 0.0]);
+        let build_ext_raw = mdl.as_ref().and_then(|doc| zone_area(doc, "build_area")).map(|a| [a[2], a[3]]);
         let spawner = def.component("spawner_extender").map(|n| {
             let s = |k: &str| n.child(k).and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("").to_owned();
             (s("spawn_progs"), s("global_spawn_progs"))
@@ -716,6 +723,7 @@ impl Defs {
             select_area,
             build_area,
             build_axis,
+            build_ext_raw,
             sel_volumes: volumes,
             door,
             doors,

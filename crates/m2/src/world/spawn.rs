@@ -84,17 +84,20 @@ impl PlaceWorld for SpawnAdapter<'_> {
     /// (BuildAreaStorage, filled by 0x545010 from the def's `build_area`
     /// zone; 0x541ed0 puts it at the probe's position along its direction)
     /// [O]:
-    /// - FreeFromOtherBuilding 0x4ca090: the box shrunk by
-    ///   m2BuildingsDistance (0.8 shipped) meets no other building's build
-    ///   area box (0x4c9330 -> 0x541ed0: at the building's position, along
-    ///   its direction; the zone's own centre offset is not used);
-    /// - AllowedZone 0x4c9ea0: geometry.dll `Intersecting` (0x4c9920) of
-    ///   the box and each zone's area of the prohibited-buildings registry
-    ///   0xacad80 (`no_build_polys`) must be false [O]. The port tests the
-    ///   box's centre inside the polygon: the whole box rejects places the
-    ///   game took, and the centre (or a box of up to 0.6 of the extents)
-    ///   gives all 16 moves of rnd-3120 [R]; what the polygon test does
-    ///   with the box is not traced (geometry.dll) [I].
+    /// The probe's box is the eObb2 (centre, axis, half extents) at the
+    /// probe's position along its turn with the model's unscaled extents
+    /// (`DefData::build_ext_raw`) [O / R].
+    /// - FreeFromOtherBuilding 0x4ca090: the box, both extents times
+    ///   m2BuildingsDistance (0.8 shipped; 0x4ca0c1..0x4ca0eb), meets no
+    ///   other building's build area box (0x4c9330: the building's own
+    ///   zone, scaled, at its position along its direction; the zone's own
+    ///   centre offset is not used) [O];
+    /// - AllowedZone 0x4c9ea0: geometry.dll `Intersecting(ePolygon2,
+    ///   eObb2)` (through 0x4c9920) of the box and each zone of the
+    ///   prohibited-buildings registry 0xacad80 (`no_build_polys`) must be
+    ///   false: `randomize::vclip::box_meets_zone` [O]; checked against
+    ///   geometry.dll itself on 10,400 boxes around the 05_exp_03 zones
+    ///   (same answer on all) [R].
     /// FreeFromBigObjects (0x4ca240) always passes [O]. Not modelled [I]:
     /// FreeFromUnits 0x4c9b70 (enemy units in the box), FreeFromSewers
     /// 0x4c9d30 (sewers' boxes, mostly buildings already), FogOfWar,
@@ -105,10 +108,10 @@ impl PlaceWorld for SpawnAdapter<'_> {
     fn probe_allowed(&mut self, raw: &str, pos: [f32; 3], turn: f32) -> bool {
         let vfs = self.w.vfs.clone();
         let Some(d) = self.w.defs.get(&vfs, raw) else { return true };
-        let Some([_, _, ex, ey]) = d.build_area else { return true };
+        let Some([ex, ey]) = d.build_ext_raw else { return true };
         let a = m2_game::buildings::spawn::finder::rotate_dir([1.0, 0.0, 0.0], turn);
         let (c, ax) = (V2::new(pos[0], pos[1]), V2::new(a[0], a[1]));
-        if self.w.no_build_polys.iter().any(|p| super::randomize::circle_hits_poly(c, 0.0, p)) {
+        if self.w.no_build_polys.iter().any(|p| super::randomize::vclip::box_meets_zone(c, ax, [ex, ey], p)) {
             return false;
         }
         let k = m2_game::buildings::consts::BUILDINGS_DISTANCE.value();
