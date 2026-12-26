@@ -43,7 +43,11 @@ use super::{fight, fog, Ent, Id, World};
 /// blocks); a save below 37 is restored on the grid it was made on
 /// ([`super::nav::legacy_grid`]), and a world restored from one keeps that
 /// grid and saves as 36.
-pub const STATE_VERSION: u32 = 37;
+/// 38: the same layout, the level load's grass clearing made by the map's
+/// buildground dummies; a save below 38 is restored with the buildings'
+/// clearing it was made with ([`super::nav::legacy_grass`]) and a world
+/// restored from one saves as 37 (36 on the old grid).
+pub const STATE_VERSION: u32 = 38;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -233,6 +237,8 @@ impl World {
                 35
             } else if self.nav.legacy_grid {
                 36
+            } else if self.nav.legacy_grass {
+                37
             } else {
                 STATE_VERSION
             },
@@ -294,7 +300,7 @@ impl World {
     /// back. `water` is the map's water altitude.
     pub fn restore(vfs: Arc<Vfs>, water: f32, bytes: &[u8]) -> Result<World> {
         let (dir, seed, version) = state_head_version(bytes)?;
-        let mut w = super::nav::legacy_grid(version < 37, || World::load(vfs, &dir, water, seed))?;
+        let mut w = super::nav::legacy_grid(version < 37, || super::nav::legacy_grass(version < 38, || World::load(vfs, &dir, water, seed)))?;
         w.apply_state(bytes)?;
         Ok(w)
     }

@@ -110,10 +110,35 @@ pub struct Nav {
     /// ([`legacy_grid`]): a world restored from such a save keeps that, and
     /// saves as version 36 so it is rebuilt the same way again.
     pub legacy_grid: bool,
+    /// Loaded as the port loaded maps before STATE_VERSION 38
+    /// ([`legacy_grass`]): a world restored from such a save keeps that,
+    /// and saves as version 37 (36 with `legacy_grid`).
+    pub legacy_grass: bool,
 }
 
 thread_local! {
     static LEGACY_GRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LEGACY_GRASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` (a map load) with the level load's grass clearing made as the
+/// port made it before STATE_VERSION 38: by the map's buildings, after the
+/// dummies' flattening, instead of by the buildground dummies as they
+/// flatten. The load's draws differ where the two give other counts
+/// (single_01: 14,338 against 19,593), and with them the networks' build a
+/// save's network changes were made against.
+pub fn legacy_grass<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let was = LEGACY_GRASS.with(|c| c.replace(on));
+    let r = f();
+    LEGACY_GRASS.with(|c| c.set(was));
+    r
+}
+
+/// Whether the load running on this thread clears grass as before
+/// STATE_VERSION 38 (also under [`legacy_grid`], as every save before 37
+/// was made so).
+pub fn legacy_grass_on() -> bool {
+    LEGACY_GRASS.with(|c| c.get()) || LEGACY_GRID.with(|c| c.get())
 }
 
 /// Run `f` (a map load) with the networks built as the port built them
@@ -256,7 +281,7 @@ impl Nav {
             .map(|(s, sidx)| Shadow { net: s, links: idx.iter().zip(&sidx).filter_map(|(a, b)| Some(((*a)?, (*b)?))).collect() })
             .collect();
         let areas = idx.iter().zip(outlines).filter_map(|(i, o)| Some(((*i)?, o.ccw_shape(false).map(|_| o.ccw_verts())?))).collect();
-        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas, base: None, legacy_grid: legacy }, idx)
+        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas, base: None, legacy_grid: legacy, legacy_grass: legacy_grass_on() }, idx)
     }
 
     /// One network with its obstacles, not built yet.
@@ -423,7 +448,7 @@ impl Nav {
     /// No network (straight paths only).
     #[cfg(test)]
     pub fn none(pather: [f32; 4]) -> Nav {
-        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new(), base: None, legacy_grid: false }
+        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new(), base: None, legacy_grid: false, legacy_grass: legacy_grass_on() }
     }
 
     /// Inside an entity obstacle. The terrain regions (owned boxes) are

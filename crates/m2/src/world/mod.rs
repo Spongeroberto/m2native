@@ -1163,9 +1163,18 @@ impl World {
                 build::place_around(&mut ents, &terrain, pos, area);
                 // 0x54e8b0 ends with the grass clearing of the dummy's zone
                 // (0x545980); the map's buildings clear none at load.
-                build::clear_grass_at(grass.as_ref(), pos, fwd, area, [g[4], g[5]], &mut rng);
+                if !nav::legacy_grass_on() {
+                    build::clear_grass_at(grass.as_ref(), pos, fwd, area, [g[4], g[5]], &mut rng);
+                }
             } else if let Some(e) = ents.get_mut(&(mid as Id)).filter(|e| e.kind == Kind::Building) {
                 e.z = build::dummy_z(&terrain, e.pos);
+            }
+        }
+        // Saves before STATE_VERSION 38 were made with the map's buildings
+        // clearing the grass after the flattening (nav::legacy_grass).
+        if nav::legacy_grass_on() {
+            for e in ents.values().filter(|e| e.kind == Kind::Building) {
+                build::clear_grass(grass.as_ref(), e, &mut rng);
             }
         }
         // Event 0x331d: BuildLODData over the whole working map, heights
