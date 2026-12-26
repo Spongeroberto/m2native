@@ -99,8 +99,11 @@ impl Adapter<'_> {
         p.str(key).and_then(|z| self.w.zones.get(z.trim()).copied())
     }
 
+    /// In the order of the scene's tagged-entity list (`World::tag_rank`).
     fn tagged(&self, tag: &str) -> Vec<Id> {
-        self.w.ents.values().filter(|e| has_tag(e, tag)).map(|e| e.id).collect()
+        let mut v: Vec<Id> = self.w.ents.values().filter(|e| has_tag(e, tag)).map(|e| e.id).collect();
+        v.sort_by_key(|id| (self.w.tag_rank.get(id).copied().unwrap_or(u32::MAX), *id));
+        v
     }
 
     /// The entities an action's `type` names: tag, zone, raw (def), script
@@ -302,21 +305,23 @@ impl Adapter<'_> {
             // element i (from 1) swaps with element `gen(i + 1)`. Protector
             // k then protects shuffled entity k mod n (0x4c7f20 each) [O].
             // Two draws for 13's three elf_guild entities [R
-            // loadsteps13h-22716, site 0x4e26d0]. Both lists in id order [I].
+            // loadsteps13h-22716, site 0x4e26d0]. Both lists in the tagged
+            // list's order (`World::tag_rank`); run J's state gives the
+            // game's pairs with it [R loadsteps13j-44792].
             if let Some(k) = p.str("protected_kingdom").and_then(|k| self.kingdom(&k)) {
                 protected.retain(|t| self.w.ents.get(t).is_some_and(|e| e.kingdom == Some(k)));
             }
             if protected.is_empty() {
                 return;
             }
-            protected.sort_unstable();
+            protected.sort_by_key(|id| (self.w.tag_rank.get(id).copied().unwrap_or(u32::MAX), *id));
             for i in 1..protected.len() {
                 let n = i as u32 + 1;
                 let j = ((self.w.rng.next_raw() >> 8) % n) as usize;
                 protected.swap(i, j);
             }
             let mut protectors = self.tagged_raw(p, "protector_tag", "protector_raw");
-            protectors.sort_unstable();
+            protectors.sort_by_key(|id| (self.w.tag_rank.get(id).copied().unwrap_or(u32::MAX), *id));
             for (k, id) in protectors.into_iter().enumerate() {
                 give(self.w, id, Order::Protect { target: protected[k % protected.len()], radius });
             }
