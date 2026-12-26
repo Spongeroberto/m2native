@@ -3607,3 +3607,21 @@ fn install_v37_save_restores_with_the_old_grass() {
     let r = World::restore(vfs, 0.0, &v38).unwrap();
     assert!(!r.nav.legacy_grass);
 }
+
+/// The level load's draws up to the first path network build, in the
+/// game's order [R loadsteps13g-30768, 13_giant_ogre]: from the game's
+/// generator (state 78,227,703 at counter 0, 2 Periodic draws before the
+/// load) the entities' views and polyhedra, then the 71 fx sprite starts
+/// (14,054), then each entity's notify 7 in load order: dummies' grass,
+/// FX delays and script frames (11,780), reaching the game's state at its
+/// first Build, 4,070,352,907.
+#[test]
+fn install_load_draws_reach_the_first_build_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut seed = m2_sim::num::Lcg::new(78_227_703);
+    seed.next_raw();
+    seed.next_raw();
+    World::load(Arc::new(vfs), "map/campaign_01/13_giant_ogre", 0.0, seed.state).unwrap();
+    let (poly, grass, state) = super::LOAD_DRAWS.with(|c| c.get());
+    assert_eq!((poly, grass - poly, state), (14_054, 11_780, 4_070_352_907));
+}

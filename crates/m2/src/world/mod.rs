@@ -78,6 +78,13 @@ pub type Id = u32;
 /// The mission file of a map folder: `NAME.mi` after the folder, else the
 /// folder's only `.mi` (campaign folders such as `12_trade_posts` hold
 /// `12_tradepost.mi`, named after the level).
+thread_local! {
+    /// The last map load on this thread: the generator's counter after the
+    /// entities' loading draws and before the first path network, and its
+    /// state then (for tests against a recording).
+    pub static LOAD_DRAWS: std::cell::Cell<(u32, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+
 pub fn mission_file(vfs: &Vfs, dir: &str) -> String {
     let mission = dir.rsplit('/').next().unwrap_or("");
     let f = format!("{dir}/{mission}.mi");
@@ -1120,8 +1127,15 @@ impl World {
         // 0x10012e64, 15); each instance draws twice per sprite view
         // (0x10012953, 205; 0x10013502, 215 with the fx starts) and once
         // for a `start_2_rnd_anim_frame` script (scene 0x1008d99c, 2).
-        // Before the placing draws [I].
+        // In the game the fx sprites' starts (0x10013502) come after the
+        // last entity's views, and the script draws with the entity's
+        // notify 7 below [R loadsteps13g-30768: 13_giant_ogre's 71 fx starts
+        // follow every view and polyhedron]. A load for a save before
+        // STATE_VERSION 38 (nav::legacy_grass_on) draws them with each
+        // entity as the port did then.
+        let old_order = nav::legacy_grass_on();
         let mut creatures = 0u32;
+        let mut fx_starts = 0u32;
         for (first, poly, ld) in &spawn_order {
             let views = ld.sprite_views;
             if let Some(d) = poly {
@@ -1129,11 +1143,19 @@ impl World {
                     m2_game::buildings::spawn::effects::polyhedron_random_points(p, 100_000, || rng.next_raw());
                 }
             }
-            let n = if *first { views } else { 0 } + 2 * views + ld.fx_sprites + ld.script_rand as u32;
+            let mut n = if *first { views } else { 0 } + 2 * views;
+            if old_order {
+                n += ld.fx_sprites + ld.script_rand as u32;
+            } else {
+                fx_starts += ld.fx_sprites;
+            }
             for _ in 0..n {
                 rng.next_raw();
             }
             creatures += ld.creatures_anim as u32;
+        }
+        for _ in 0..fx_starts {
+            rng.next_raw();
         }
         let poly_draws = rng.counter;
         let grass = build::GrassGrid::load(&vfs, &dir);
@@ -1151,7 +1173,13 @@ impl World {
         // it loads (its z = LandAltitude) and the buildings near it are
         // placed again after its flattening (build::place_around); a
         // building is placed on the land as it loads [I].
-        for me in &all.entities {
+        // Then each entity's notify 7 in load order: a dummy flattens and
+        // clears its grass, an entity's late FXAttachments draw their start
+        // delay (0x71c000, site 0x71c086) and a `start_2_rnd_anim_frame`
+        // script its frame [R loadsteps13g-30768: grass 147, delays 112,
+        // grass 10,829, script 2, grass 690 on 13_giant_ogre; I: the order
+        // within one entity].
+        for (mi, me) in all.entities.iter().enumerate() {
             let Some(mid) = me.id else { continue };
             if let (Some(g), Some([x, y])) = (me.build_ground, me.xy) {
                 let r = me.matrix(0.0).rows[0];
@@ -1169,6 +1197,12 @@ impl World {
             } else if let Some(e) = ents.get_mut(&(mid as Id)).filter(|e| e.kind == Kind::Building) {
                 e.z = build::dummy_z(&terrain, e.pos);
             }
+            if !old_order {
+                let n = ents.get(&(mid as Id)).map_or(0, |e| e.def.fx_delays.len()) + spawn_order[mi].2.script_rand as usize;
+                for _ in 0..n {
+                    rng.next_raw();
+                }
+            }
         }
         // Saves before STATE_VERSION 38 were made with the map's buildings
         // clearing the grass after the flattening (nav::legacy_grass).
@@ -1183,16 +1217,18 @@ impl World {
         for c in &mut terrain.cells {
             c.height_cm = nav::lod_height(c.height_cm);
         }
-        // Each map entity's late-starting FXAttachments draw their start
-        // delay as they spawn (0x71c000 notify 7, site 0x71c086: 94 on a
-        // single_03 load [R rng-single_03-54328]); their place among the
-        // load draws [I].
-        for e in ents.values() {
-            for _ in &e.def.fx_delays {
-                rng.next_raw();
+        // Before STATE_VERSION 38 the map entities' late FXAttachments drew
+        // their start delays here, by id (0x71c086: 94 on a single_03 load
+        // [R rng-single_03-54328]).
+        if old_order {
+            for e in ents.values() {
+                for _ in &e.def.fx_delays {
+                    rng.next_raw();
+                }
             }
         }
         let grass_draws = rng.counter;
+        LOAD_DRAWS.with(|c| c.set((poly_draws, grass_draws, rng.state)));
         let t0 = std::time::Instant::now();
         // A network builds as it is made (ctor 0x100fb190 -> Build
         // 0x100faee0), from the zones already in the path storage
