@@ -743,11 +743,14 @@ struct ThreadNode {
     evals: Vec<Vec<f64>>,
     strings: Vec<String>,
     ints: Vec<f64>,
+    /// `{context 1 0x<id>}`: the entity an `entity.for_each` body runs
+    /// for (origwrite.rs synth_thread) [R].
+    context: Vec<u32>,
 }
 
 impl ThreadNode {
     fn parse(n: &Node) -> ThreadNode {
-        let mut t = ThreadNode { evals: Vec::new(), strings: Vec::new(), ints: Vec::new() };
+        let mut t = ThreadNode { evals: Vec::new(), strings: Vec::new(), ints: Vec::new(), context: Vec::new() };
         for c in n.children() {
             match c.name.as_str() {
                 "eval" => t.evals.push(c.values().filter_map(Value::as_f64).collect()),
@@ -756,6 +759,10 @@ impl ThreadNode {
                     Some("int") | Some("float") => t.ints.extend(c.value(1).and_then(Value::as_f64)),
                     _ => {}
                 },
+                "context" => {
+                    let id = |v: &Value| v.as_i64().map(|i| i as u32).or_else(|| u32::from_str_radix(v.as_str()?.trim_start_matches("0x"), 16).ok());
+                    t.context.extend(c.values().skip(1).filter_map(id));
+                }
                 _ => {}
             }
         }
@@ -839,7 +846,7 @@ fn read_threads(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> Vec<
             let mut list: &[Cmd] = cmds;
             for &i in &path[..path.len() - 1] {
                 list = match &list[i] {
-                    Cmd::If { body, .. } | Cmd::While { body, .. } => body,
+                    Cmd::If { body, .. } | Cmd::While { body, .. } | Cmd::ForEach { body, .. } => body,
                     _ => return None,
                 };
             }
@@ -857,16 +864,38 @@ fn read_threads(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> Vec<
         let (owner, cmds) = (lists[li].0.clone(), Arc::new(lists[li].1.clone()));
         let mut list: &[Cmd] = &cmds;
         for &j in &path[..path.len() - 1] {
-            if let Cmd::If { body, .. } | Cmd::While { body, .. } = &list[j] {
+            if let Cmd::If { body, .. } | Cmd::While { body, .. } | Cmd::ForEach { body, .. } = &list[j] {
                 list = body;
             }
         }
         let i = *path.last().unwrap();
+        // The entity of each `entity.for_each` on the way, from `{context}`
+        // (0xffff once the body deleted it, so no entity) [R: one level].
+        // The save keeps none of the entities still to come, so the loaded
+        // loop ends with this one [R list; I that the game's does too].
+        let fors = {
+            let mut l: &[Cmd] = &cmds;
+            let mut n = 0;
+            for &j in &path[..path.len() - 1] {
+                if let Cmd::ForEach { .. } = &l[j] {
+                    n += 1;
+                }
+                if let Cmd::If { body, .. } | Cmd::While { body, .. } | Cmd::ForEach { body, .. } = &l[j] {
+                    l = body;
+                }
+            }
+            n
+        };
+        if fors != t.context.len() {
+            notes.push(format!("script thread {k} of {owner}: inside {fors} entity.for_each with context {:?}: not restored", t.context));
+            continue;
+        }
+        let subjects: Vec<(u32, Vec<u32>)> = t.context.iter().map(|&id| (id, Vec::new())).collect();
         let resume = |w: &mut World, until: i64, waiting: bool| {
             if path.len() == 1 {
                 w.mission.resume(cmds.clone(), owner.clone(), i + 1, until, waiting);
             } else {
-                w.mission.resume_path(cmds.clone(), owner.clone(), &path, until, waiting);
+                w.mission.resume_path_in(cmds.clone(), owner.clone(), &path, &subjects, until, waiting);
             }
         };
         // The state of the suspending command (the frame's fifth value).

@@ -506,3 +506,31 @@ fn thread_paths_inside_if_and_while() {
     run(&mut m2, &mut w2, 1_000, 1_500);
     assert!(w2.log.ends_with(&["d".to_string(), "e".to_string()]), "{:?}", w2.log);
 }
+
+/// A thread inside an `entity.for_each` body reports its path and its
+/// entity, and one resumed there runs the rest of the body for that entity,
+/// then for those still to come.
+#[test]
+fn thread_paths_inside_for_each() {
+    let src = r##"{"helper/triggers"
+        {"t" {condition {"Flag" {properties {name go}}}} {actions
+            {"entity.for_each" {selector {source step_select}} {"Log" {properties {text a}}} {"delay" 1} {"Log" {properties {text b}}}}
+            {"Log" {properties {text z}}}
+        }}
+    }"##;
+    let (mut m, mut w) = (Mission::new(script(src)), Flags::default());
+    w.set.push("go".into());
+    m.quant(&mut w, 0);
+    assert_eq!(w.log, ["a@9"]);
+    assert_eq!(m.thread_paths()[0].1, Some(vec![0, 1]));
+    assert_eq!(m.thread_subjects()[0], [(9, vec![7])]);
+    let s = script(src);
+    let cmds = std::sync::Arc::new(s.triggers[0].actions.clone());
+    let (mut m2, mut w2) = (Mission::new(s), Flags::default());
+    assert!(!m2.resume_path(cmds.clone(), "t".into(), &[0, 1], 500, false));
+    assert!(m2.resume_path_in(cmds, "t".into(), &[0, 1], &[(9, vec![7])], 500, false));
+    assert_eq!(m2.thread_paths().last().unwrap().1, Some(vec![0, 1]));
+    assert_eq!(m2.thread_subjects().last().unwrap(), &[(9, vec![7])]);
+    run(&mut m2, &mut w2, 500, 2_500);
+    assert!(w2.log.ends_with(&["b@9".to_string(), "a@7".to_string(), "b@7".to_string(), "z".to_string()]), "{:?}", w2.log);
+}
