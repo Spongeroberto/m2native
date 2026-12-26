@@ -319,6 +319,8 @@ fn floats(n: &Node) -> Vec<f32> {
 /// full sizes fit the guard's 0.5 x 0.4 x 1.9 and the castle's towers].
 #[derive(Debug, Clone)]
 pub struct SelVolume {
+    /// The volume's name in the model (`selection_box1`).
+    pub name: String,
     pub bone: String,
     /// The volume's frame in its bone's frame.
     pub local: m2_world::Matrix34,
@@ -350,6 +352,7 @@ fn sel_volumes(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32) -> Vec<SelVolu
             continue;
         }
         let bone = v.child("bone").and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("").to_owned();
+        let name = v.name.clone();
         let mut local = m2_world::Matrix34::IDENTITY;
         if let Some(f) = v.child("matrix34").map(floats).filter(|f| f.len() >= 12) {
             local.rows = [[f[0], f[1], f[2]], [f[3], f[4], f[5]], [f[6], f[7], f[8]]];
@@ -358,9 +361,27 @@ fn sel_volumes(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32) -> Vec<SelVolu
             local.pos = [f[0], f[1], f[2]];
         }
         let bw = sk.find(&bone).and_then(|i| world.get(i).copied()).unwrap_or(m2_world::Matrix34::IDENTITY);
-        out.push(SelVolume { bone, local, rest: local.then(&bw).then(&k), half: [b[0] * 0.5, b[1] * 0.5, b[2] * 0.5] });
+        out.push(SelVolume { name, bone, local, rest: local.then(&bw).then(&k), half: [b[0] * 0.5, b[1] * 0.5, b[2] * 0.5] });
     }
     out
+}
+
+/// The `visible` and `contact` abilities the def's `volumes` extender
+/// gives a model volume (`{"name" {able {visible 0}..{contact 1}}}`, `"*"`
+/// for every volume; a later node wins). `None` where the def says nothing.
+fn volume_ables(def: &EntityDef, name: &str) -> (Option<bool>, Option<bool>) {
+    let (mut visible, mut contact) = (None, None);
+    for v in def.nodes.iter().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
+        if !(v.name == "*" || v.name.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        for a in v.children().filter(|c| c.name.eq_ignore_ascii_case("able")) {
+            let flag = |k: &str| a.child(k).and_then(|c| c.value(0)).and_then(Value::as_f64).map(|x| x != 0.0);
+            visible = flag("visible").or(visible);
+            contact = flag("contact").or(contact);
+        }
+    }
+    (visible, contact)
 }
 
 /// `{"zones" ... {obstacle "name" {polygon2 {radius r} {vertex x y}...} | {obb2 {center}{extent}{axis}}}}`.
@@ -637,7 +658,19 @@ impl Defs {
             None => (Vec::new(), None),
         };
         let radius = obstacles.iter().flat_map(|o| o.verts.iter()).map(|v| (v.x * v.x + v.y * v.y).sqrt()).fold(0.0f32, f32::max);
-        let bound = volumes.iter().flat_map(|v| v.corners(&v.rest)).map(|c| (c[0] * c[0] + c[1] * c[1]).sqrt()).fold(0.0f32, f32::max);
+        // eZones::UpdateRadius 0x10097c30 [O]: the VISIBLE volumes' points,
+        // the CONTACT ones when there are none, else 0.5. A volume the def
+        // gives no ability is counted [I]. The caravan's three selection
+        // boxes are neither (caravan.def), so its radius is 0.5 x 1.4: run
+        // 4184 [R] fired skeleton_attack with the caravan 10.2 m from
+        // spawn_skeleton1 (r 10), where the boxes' 3.9 m had fired it 2.6 s
+        // early.
+        let ables: Vec<(Option<bool>, Option<bool>)> = volumes.iter().map(|v| volume_ables(&def, &v.name)).collect();
+        let tier = |pick: fn(&(Option<bool>, Option<bool>)) -> Option<bool>| -> Option<f32> {
+            let picked: Vec<&SelVolume> = volumes.iter().zip(&ables).filter(|(_, a)| pick(a).unwrap_or(true)).map(|(v, _)| v).collect();
+            (!picked.is_empty()).then(|| picked.iter().flat_map(|v| v.corners(&v.rest)).map(|c| (c[0] * c[0] + c[1] * c[1]).sqrt()).fold(0.0f32, f32::max))
+        };
+        let bound = tier(|a| a.0).or_else(|| tier(|a| a.1)).unwrap_or(0.0);
         let zone_radius = if bound > 0.0 { bound } else { 0.5 } * scale;
         let select_area = mdl.as_ref().and_then(|doc| zone_area(doc, "selection_area").or_else(|| zone_area(doc, "build_area"))).map(|a| a.map(|v| v * scale));
         let build_area = mdl.as_ref().and_then(|doc| zone_area(doc, "build_area")).map(|a| a.map(|v| v * scale));
