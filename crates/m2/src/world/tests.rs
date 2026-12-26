@@ -3306,6 +3306,53 @@ fn trigger_trace() {
     eprintln!("TRIGGER_END {}", w.now());
 }
 
+/// The units fading at a building's door (ai::Fade) are saved
+/// (STATE_VERSION 36): a world saved while one fades restores them and runs
+/// on as the one that ran on; a version 35 save (no fades) still loads.
+/// Also: going in takes the fade (no unit is inside the moment it reaches
+/// the door), and coming out ends on the door point.
+#[test]
+fn install_door_fades_save_and_restore() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let mut w = World::load(vfs.clone(), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+    let mut seen_in = false;
+    let mut seen_out = false;
+    for _ in 0..(300 * 1000 / TICK_MS) {
+        w.quant(TICK_MS);
+        for (id, f) in &w.fades {
+            let e = &w.ents[id];
+            match f {
+                super::ai::Fade::In(_) => {
+                    assert!(e.inside.is_none(), "{} inside while it fades in", e.def.name);
+                    seen_in = true;
+                }
+                super::ai::Fade::Out(_) => {
+                    assert!(e.inside.is_some(), "{} out while it fades out", e.def.name);
+                    seen_out = true;
+                }
+            }
+        }
+        if seen_in && seen_out && !w.fades.is_empty() {
+            break;
+        }
+    }
+    assert!(seen_in && seen_out, "no fades seen (in {seen_in}, out {seen_out})");
+    let v36 = w.state().unwrap();
+    let v35 = w.state_v35().unwrap();
+    let mut r = World::restore(vfs.clone(), 0.0, &v36).unwrap();
+    assert_eq!(r.fades, w.fades);
+    let r35 = World::restore(vfs.clone(), 0.0, &v35).unwrap();
+    assert!(r35.fades.is_empty());
+    let pos = |x: &World| x.ents.values().map(|e| (e.id, e.pos.x.to_bits(), e.pos.y.to_bits(), e.inside)).collect::<Vec<_>>();
+    for _ in 0..(20 * 1000 / TICK_MS) {
+        w.quant(TICK_MS);
+        r.quant(TICK_MS);
+    }
+    assert_eq!(w.rng, r.rng);
+    assert!(pos(&w) == pos(&r), "the restored world went astray");
+}
+
 /// A save keeps the networks' changes since the map load (STATE_VERSION 35)
 /// and puts them back exactly: the restored networks equal the saved ones
 /// and, after one more building destroyed in both, the restored world draws

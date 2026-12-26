@@ -684,7 +684,108 @@ pub(super) fn stop_walk(w: &mut World, id: Id, wk: &mut WalkTask) {
     with_mover(w, id, |mv, _| wk.on_stop(mv));
 }
 
+/// The unit goes in (UseBuildingTask: movement OnEnter, vt+0x14): its
+/// stay starts now.
+fn visit_enter(w: &mut World, id: Id, b: Id, purpose: Purpose, until: &mut i64) {
+    let now = w.now();
+    let secs = match purpose {
+        Purpose::Purchase => w.task_set.purchase_buying_time,
+        Purpose::Treatment => 10.0,
+        // GoSafetyBuildingMovement OnEnter 0x514340 [O] sets the stay
+        // deadline (+0x20) for a hero only; a non-hero's stay is polled.
+        Purpose::Safety if w.ents.get(&id).is_some_and(|e| e.has_class("hero")) => 8.0,
+        Purpose::Safety => 0.0,
+        Purpose::Collect | Purpose::Pay => 1.5,
+    };
+    enter(w, id, b);
+    if matches!(purpose, Purpose::Safety | Purpose::Treatment) {
+        inside(w, id, b);
+    }
+    // The movements' OnEnter (slot 3: 0x513c10, 0x4c4f00, 0x429950,
+    // 0x428ff0) clear the emotion; CollectDutyMovement does not.
+    if purpose != Purpose::Collect {
+        w.set_emotion(id, None);
+    }
+    *until = now + (secs * 1000.0) as i64;
+}
+
+/// The UseBuildingMovement visibility (+8) of a unit at a building's door
+/// (0x4c5b50, run at the top of every UseBuildingTask Process 0x522e40,
+/// so once per behaviour update [O]): after the walk the movement starts
+/// fading out (vt+0xc, state 0) and the unit goes in once the visibility is
+/// down to `m2UseBuildingMovement_MinVisibility` (0x4c6a00); when its stay
+/// is over it fades back in (vt+0x10, state 1) and comes out once the
+/// visibility is up to `MaxVisibility` (0x4c6ee0), still inside until then.
+/// Each step moves it by the quant's delta / `m2Unit_DisappearanceTimeInBuilding`
+/// (0.5 s shipped), the delta of the quant, not the time since the last
+/// update. Only movements made with the fade flag (+0xd, ctor 0x4c59e0(1))
+/// fade: all but CollectDutyMovement (0x428660 passes 0) [O].
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
+pub enum Fade {
+    /// Going in: the visibility, falling.
+    In(f32),
+    /// Coming out: the visibility, rising.
+    Out(f32),
+}
+
+const MIN_VISIBILITY: f32 = 0.0;
+const MAX_VISIBILITY: f32 = 1.0;
+
+/// One 0x4c5b50 step of the visibility.
+fn fade_step(w: &World, v: f32, up: bool) -> f32 {
+    let d = super::TICK_MS as f64 / 1000.0 / w.task_set.unit_disappearance_time_in_building.max(1e-3) as f64;
+    if up {
+        if v < MAX_VISIBILITY {
+            let n = m2_sim::num::st(d + v as f64);
+            return if MAX_VISIBILITY < n { MAX_VISIBILITY } else { n };
+        }
+    } else if MIN_VISIBILITY < v {
+        let n = m2_sim::num::st(v as f64 - d);
+        return if n < MIN_VISIBILITY { MIN_VISIBILITY } else { n };
+    }
+    v
+}
+
+/// Start the fade in at the door (the walk's end).
+pub(super) fn fade_in_start(w: &mut World, id: Id) {
+    w.fades.insert(id, Fade::In(MAX_VISIBILITY));
+}
+
+/// One step of going in; true once the unit may enter.
+pub(super) fn fade_in_step(w: &mut World, id: Id) -> bool {
+    let v = match w.fades.get(&id) {
+        Some(Fade::In(v)) => *v,
+        _ => return true,
+    };
+    let v = fade_step(w, v, false);
+    w.fades.insert(id, Fade::In(v));
+    v <= MIN_VISIBILITY
+}
+
+/// Start coming out (the stay is over); the unit stays inside.
+pub(super) fn fade_out_start(w: &mut World, id: Id) {
+    w.fades.insert(id, Fade::Out(MIN_VISIBILITY));
+}
+
+/// Coming out: Some(true) once the unit may leave, Some(false) while it
+/// fades, None when it is not coming out.
+pub(super) fn fade_out_step(w: &mut World, id: Id) -> Option<bool> {
+    let v = match w.fades.get(&id) {
+        Some(Fade::Out(v)) => *v,
+        _ => return None,
+    };
+    let v = fade_step(w, v, true);
+    w.fades.insert(id, Fade::Out(v));
+    Some(MAX_VISIBILITY <= v)
+}
+
+/// Going in at the door (fading out, not inside yet).
+pub(super) fn fading_in(w: &World, id: Id) -> bool {
+    matches!(w.fades.get(&id), Some(Fade::In(_)))
+}
+
 pub(super) fn enter(w: &mut World, id: Id, b: Id) {
+    w.fades.remove(&id);
     if let Some(e) = w.ents.get_mut(&id) {
         e.inside = Some(b);
         if let Some(u) = e.unit.as_mut() {
@@ -695,8 +796,10 @@ pub(super) fn enter(w: &mut World, id: Id, b: Id) {
 }
 
 pub fn leave(w: &mut World, id: Id) {
+    w.fades.remove(&id);
     let Some(b) = w.ents.get(&id).and_then(|e| e.inside) else { return };
-    let at = w.ents.get(&b).map(|b| b.approach.or(b.door).unwrap_or(b.pos));
+    // On the door point (the UseBuildingTask walk's "door_p" bone, 0x5441b0).
+    let at = w.ents.get(&b).map(|b| b.door.or(b.approach).unwrap_or(b.pos));
     if let Some(e) = w.ents.get_mut(&id) {
         e.inside = None;
         if let Some(at) = at {
@@ -1306,31 +1409,28 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                         *walk = None;
                         if st == Status::Failed && !at_door(w, id, b) {
                             Status::Failed
+                        } else if *purpose != Purpose::Collect {
+                            // UseBuildingTask at the door: the fade-out
+                            // starts (vt+0xc), the unit goes in later.
+                            fade_in_start(w, id);
+                            Status::Working
                         } else {
-                            let secs = match purpose {
-                                Purpose::Purchase => w.task_set.purchase_buying_time,
-                                Purpose::Treatment => 10.0,
-                                // GoSafetyBuildingMovement OnEnter 0x514340 [O]
-                                // sets the stay deadline (+0x20) for a hero
-                                // only; a non-hero's stay is polled below.
-                                Purpose::Safety if w.ents.get(&id).is_some_and(|e| e.has_class("hero")) => 8.0,
-                                Purpose::Safety => 0.0,
-                                Purpose::Collect | Purpose::Pay => 1.5,
-                            };
-                            enter(w, id, b);
-                            if matches!(purpose, Purpose::Safety | Purpose::Treatment) {
-                                inside(w, id, b);
-                            }
-                            // The movements' OnEnter (slot 3: 0x513c10,
-                            // 0x4c4f00, 0x429950, 0x428ff0) clear the
-                            // emotion; CollectDutyMovement does not.
-                            if *purpose != Purpose::Collect {
-                                w.set_emotion(id, None);
-                            }
-                            *until = now + (secs * 1000.0) as i64;
+                            visit_enter(w, id, b, *purpose, until);
                             Status::Working
                         }
                     }
+                }
+            } else if fading_in(w, id) {
+                if fade_in_step(w, id) {
+                    visit_enter(w, id, b, *purpose, until);
+                }
+                Status::Working
+            } else if let Some(out) = fade_out_step(w, id) {
+                if out {
+                    leave(w, id);
+                    Status::Done
+                } else {
+                    Status::Working
                 }
             } else if *purpose == Purpose::Safety && now >= *until && !safety_exit(w, id) {
                 // IsDone 0x514450 [O]: a non-hero with an exit condition
@@ -1352,8 +1452,14 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                     claim_repair(w, id);
                 }
                 settle(w, id, *purpose, b);
-                leave(w, id);
-                Status::Done
+                if *purpose == Purpose::Collect {
+                    leave(w, id);
+                    Status::Done
+                } else {
+                    // IsDone, then the fade back in (vt+0x10).
+                    fade_out_start(w, id);
+                    Status::Working
+                }
             }
         }
         Body::Repair { walk, skip } => {

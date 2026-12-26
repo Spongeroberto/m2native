@@ -766,6 +766,8 @@ pub struct World {
     /// Trees a building's WoodCutter spawn effect felled (0x42f8f0, see
     /// m2_game::buildings::spawn::effects), by map id (saved).
     pub felled: BTreeMap<i64, Fall>,
+    /// Units fading at a building's door, going in or out ([`ai::Fade`]).
+    pub fades: BTreeMap<Id, ai::Fade>,
     /// Trade-post markers (`place_tradepost`): taken by a building put on
     /// one (0x430b90), put back when a trade post dies (0x670430) (saved).
     pub markers: Vec<markers::Marker>,
@@ -1332,6 +1334,7 @@ impl World {
             drag_props,
             tree_kind,
             felled: Default::default(),
+            fades: BTreeMap::new(),
             markers: tp_markers,
         };
         // Each map building ran WoodCutter as it entered the world (notify 7).
@@ -2216,6 +2219,7 @@ impl World {
         for id in gone {
             // UnitDeath phase 7: a dead hero goes to its kingdom's list of
             // the dead (the graveyard), other corpses are deleted.
+            self.fades.remove(&id);
             if !self.bury(id) {
                 self.ents.remove(&id);
             }

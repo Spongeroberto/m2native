@@ -38,7 +38,8 @@ use super::{fight, fog, Ent, Id, World};
 /// Version of the state layout; a save of another version is refused.
 /// 35: the path networks follow the state as their changes since the map
 /// load ([`super::navsave`]) instead of whole in `nav` / `nav_shadow`.
-pub const STATE_VERSION: u32 = 35;
+/// 36: then the units fading at a building's door ([`super::ai::Fade`]).
+pub const STATE_VERSION: u32 = 36;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -181,7 +182,7 @@ pub fn state_head(bytes: &[u8]) -> Result<(String, u32)> {
 impl World {
     /// The world's state as save bytes.
     pub fn state(&self) -> Result<Vec<u8>> {
-        self.state_as(None)
+        self.state_as(None, true)
     }
 
     /// A STATE_VERSION 34 save, the networks whole; with `strip` the shadows
@@ -203,14 +204,21 @@ impl World {
                 }
             }
         }
-        self.state_as(Some(&shadow))
+        self.state_as(Some(&shadow), false)
     }
 
-    /// With `v34` the version 34 layout and these shadows.
-    fn state_as(&self, v34: Option<&[super::nav::Shadow]>) -> Result<Vec<u8>> {
+    /// A STATE_VERSION 35 save: no door fades.
+    #[cfg(test)]
+    pub fn state_v35(&self) -> Result<Vec<u8>> {
+        self.state_as(None, false)
+    }
+
+    /// With `v34` the version 34 layout and these shadows; without `fades`
+    /// version 35.
+    fn state_as(&self, v34: Option<&[super::nav::Shadow]>, fades: bool) -> Result<Vec<u8>> {
         let whole = v34.is_some() && self.nav.edited;
         let out = StateOut {
-            version: if v34.is_some() { OLDEST_STATE_VERSION } else { STATE_VERSION },
+            version: if v34.is_some() { OLDEST_STATE_VERSION } else if !fades { 35 } else { STATE_VERSION },
             dir: &self.dir,
             seed: self.seed,
             clock: &self.clock,
@@ -255,8 +263,13 @@ impl World {
         if v34.is_some() {
             return Ok(bytes);
         }
-        // The networks' changes follow (STATE_VERSION 35).
-        postcard::to_extend(&self.nav.delta(), bytes).map_err(|e| anyhow!("save state: {e}"))
+        // The networks' changes follow (STATE_VERSION 35), then the door
+        // fades (36).
+        let bytes = postcard::to_extend(&self.nav.delta(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        if !fades {
+            return Ok(bytes);
+        }
+        postcard::to_extend(&self.fades, bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -280,7 +293,9 @@ impl World {
         if !(OLDEST_STATE_VERSION..=STATE_VERSION).contains(&s.version) {
             return Err(anyhow!("save state version {} (this program reads {OLDEST_STATE_VERSION} to {STATE_VERSION})", s.version));
         }
-        let nav_delta: Option<super::navsave::NavIn> = if s.version >= 35 { postcard::from_bytes(rest).map_err(|e| anyhow!("save state networks: {e}"))? } else { None };
+        let (nav_delta, rest): (Option<super::navsave::NavIn>, &[u8]) = if s.version >= 35 { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state networks: {e}"))? } else { (None, rest) };
+        let fades: BTreeMap<Id, super::ai::Fade> = if s.version >= 36 { postcard::from_bytes(rest).map_err(|e| anyhow!("save state fades: {e}"))? } else { BTreeMap::new() };
+        self.fades = fades;
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
