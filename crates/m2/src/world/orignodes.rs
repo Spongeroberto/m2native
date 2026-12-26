@@ -68,6 +68,9 @@ pub fn cmd_atoms(c: &Cmd) -> Option<u32> {
         Cmd::If { cond, body } => IF_ATOMS + cond_atoms(cond)? + list_atoms(body)?,
         Cmd::While { cond, body } => WHILE_ATOMS + cond_atoms(cond)? + list_atoms(body)?,
         Cmd::ForEach { body, .. } => FOR_EACH_ATOMS + list_atoms(body)?,
+        // Game::eAtom_Rnd_command (Majesty2.exe 0x40aac0, a plain atom):
+        // its block and the commands it picks from [I].
+        Cmd::Rnd(v) => 1 + list_atoms(v)?,
         Cmd::Action(a) => action_atoms(a)?,
         _ => return None,
     })
@@ -147,9 +150,11 @@ fn action_atoms(a: &Action) -> Option<u32> {
         },
         "fog of war" => 3,
         "update spawner" => 4,
+        // A command with no `Raw` type class takes the editor's `raw` with
+        // its `Class` one (the entity raw names) [I].
         "health lock" => match t.as_str() {
             "tag" | "name" | "zone" => 4,
-            "class" => 5,
+            "class" | "raw" => 5,
             _ => return None,
         },
         "camera.linked_trajectory" => match t.as_str() {
@@ -198,7 +203,7 @@ fn action_atoms(a: &Action) -> Option<u32> {
         },
         "experience" => match t.as_str() {
             "tag" | "name" => 3,
-            "class" => 4,
+            "class" | "raw" => 4,
             "zone" => 5,
             _ => return None,
         },
@@ -220,18 +225,18 @@ fn action_atoms(a: &Action) -> Option<u32> {
         "diplomacy" => 4,
         "unit perk" | "unit action" | "unit artefact" => match t.as_str() {
             "tag" | "name" | "zone" => 5,
-            "class" => 6,
+            "class" | "raw" => 6,
             _ => return None,
         },
         "unit elixir" => match t.as_str() {
             "tag" => 5,
-            "class" => 6,
+            "class" | "raw" => 6,
             "script" => 3,
             _ => return None,
         },
         "update behaviour" => match t.as_str() {
             "tag" | "name" => 3,
-            "class" => 4,
+            "class" | "raw" => 4,
             _ => return None,
         },
         // `{Win_Mission` 0x6e11c0: one string, as `Lose_mission`.
@@ -298,6 +303,12 @@ fn term_atoms(t: &Term) -> Option<u32> {
         // `{SC_check_health` 0x6f79d0 → 0x6f7a20 (vtable 0x8bd1c8 +0x20):
         // the tag, the operation and the health [O].
         "check health" => 4,
+        // `{sc_building_upgrade_tag` / `_class` (SC_CheckUpgradeTypeTag
+        // 0x6ee000 / Class 0x6edf60: 5); `raw` as `class` [I].
+        "building upgrade" => match p("type").as_str() {
+            "tag" | "class" | "raw" => 6,
+            _ => return None,
+        },
         "flag exist" => match p("type").as_str() {
             "tag" | "raw" => 6,
             "zone" => 5,
