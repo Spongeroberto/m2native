@@ -3323,6 +3323,17 @@ fn trigger_trace() {
     // the castle back to full health every second (exec.js `castlehp`).
     let bot = std::env::var("M2_TRIGBOT").is_ok();
     let keep = std::env::var("M2_TRIGKEEP").is_ok();
+    // `M2_TRIGSPAWN=MS:RAW:X:Y[;...]`: a player unit RAW put at (X, Y) at game
+    // time MS (a multiple of the 50 ms quant), as exec.js `spawnat RAW
+    // player_kingdom 1 X Y` does in the game.
+    let spawns: Vec<(i64, String, V2)> = std::env::var("M2_TRIGSPAWN")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|s| {
+            let f: Vec<&str> = s.split(':').collect();
+            Some((f.first()?.parse().ok()?, f.get(1)?.to_string(), V2::new(f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?)))
+        })
+        .collect();
     let k = w.player.unwrap();
     let mut kb = bot.then(|| {
         use m2_game::economy::treasure::Keeper;
@@ -3344,6 +3355,11 @@ fn trigger_trace() {
             if let Some(e) = castle.and_then(|c| w.ents.get_mut(&c)) {
                 e.hp = e.max_hp;
             }
+        }
+        let t = w.now();
+        for (ms, raw, at) in spawns.iter().filter(|s| s.0 == t) {
+            let id = w.spawn_unit_at(raw, *at, Some(k), None);
+            eprintln!("SPAWN {ms} {raw} {:?}", id);
         }
         w.quant(TICK_MS);
     }

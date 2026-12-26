@@ -22,8 +22,8 @@
 //   {ev:"evlog", id, data}             EventLogPanel handler 0x5ccca0
 //   {ev:"row", fn, ecx, args}          a row added (0x5cf930 / 0x5cfb10)
 //                                      while the handler runs
-//   {ev:"findhome", e, name, ret, rname} FindHome 0x7172c0
-//   {ev:"sethome", ecx, args}          0x716fc0
+//   {ev:"findhome", unit, found}      FindHome 0x7172c0 (unit = Owner(this+8))
+//   {ev:"sethome", unit, home}         0x716fc0(unit, home)
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 // A second load in the same process appends to the same file.
@@ -104,9 +104,25 @@ for (const [va, fn] of [[0x5cf930, '5cf930'], [0x5cfb10, '5cfb10']]) {
 
 // row 107
 attach(0x7172c0, {
-  onEnter() { this.r = { ev: 'findhome', t: now(), ecx: hex(this.context.ecx), unit: who(this.context.ecx), args: words(this.context.esp, 3) }; },
-  onLeave(rv) { this.r.ret = hex(rv); try { this.r.retAsExt = who(rv); } catch (x) {} log(this.r); },
+  onEnter() { this.r = { ev: 'findhome', t: now(), unit: who(this.context.ecx.add(8)) }; },
+  onLeave(rv) { this.r.found = rv.toInt32() & 0xff; log(this.r); },
 });
-attach(0x716fc0, { onEnter() { const a = words(this.context.esp, 3); let b = null; try { const o = ptr(a[0]); b = { e: hex(o), id: o.add(0xa8).readU16(), name: nameOf(o) }; } catch (e) {} log({ ev: 'sethome', t: now(), ecx: hex(this.context.ecx), unit: who(this.context.ecx), args: a, arg0: b }); } });
+// 0x716fc0(unit entity, home entity): FindHome 0x7172c0 calls it with
+// Owner(this+8) and the chosen building [O REA pseudocode 0x7172c0].
+const ent = (o) => { try { return o.isNull() ? null : { e: hex(o), id: o.add(0xa8).readU16(), name: nameOf(o), pos: pos(o) }; } catch (e) { return null; } };
+attach(0x716fc0, { onEnter(a) { log({ ev: 'sethome', t: now(), unit: ent(a[0]), home: ent(a[1]) }); } });
+// row 92: RandomizerLootPickUpStrategy 0x414dc0(hero, chest): one rand
+// % 100 against the shares picks 0x414b00 (armour), 0x414330 (weapon),
+// 0x414050, 0x413d50 (potion) or 0x414880 (artefact); if that gives
+// nothing, gold 1..N through GiveMoney 0x718280 [O REA pseudocode].
+let inChest = null;
+attach(0x414dc0, {
+  onEnter(a) { inChest = { ev: 'chest', t: now(), hero: ent(a[0]), chest: ent(a[1]), seed: null, calls: [] }; try { const r = ptr(0xa0eef4); inChest.shares = [0xa0eef4, 0xa0efb4, 0xa0f074, 0xa0f0a4, 0xa0ee28].map((x) => ptr(x).readS32()); } catch (e) {} },
+  onLeave() { if (inChest) log(inChest); inChest = null; },
+});
+for (const [va, fn] of [[0x414b00, 'armour'], [0x414330, 'weapon'], [0x414050, '414050'], [0x413d50, 'potion'], [0x414880, 'artefact']]) {
+  attach(va, { onLeave(rv) { if (inChest) inChest.calls.push([fn, rv.toInt32() & 0xff]); } });
+}
+attach(0x718280, { onEnter() { if (inChest) inChest.calls.push(['gold', this.context.esp.add(4).readFloat()]); } });
 log({ ev: 'loaded', t: now() });
 send({ bldrows: 'recording' });
