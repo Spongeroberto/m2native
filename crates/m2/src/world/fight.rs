@@ -543,7 +543,7 @@ impl World {
     }
 
     /// 0x5488b0 itself: a new point at `b` for its current level.
-    fn assign_force_point(&mut self, id: Id, b: Id) {
+    pub(super) fn assign_force_point(&mut self, id: Id, b: Id) {
         let Some(t) = self.ents.get(&b) else { return };
         let level = t.upgrade.unwrap_or(0);
         let points = self.force_points(b, level);
@@ -571,6 +571,14 @@ impl World {
         if let Some(e) = self.ents.get_mut(&id) {
             e.fighter.force_point = Some(ForcePoint { building: b, level, slot });
         }
+    }
+
+    /// The xy of the force point `id` holds at `b` (0x433060 on the held
+    /// slot), if it holds a valid one there.
+    pub(super) fn held_force_point(&self, id: Id, b: Id) -> Option<m2_sim::loco::V2> {
+        let fp = self.ents.get(&id)?.fighter.force_point.filter(|fp| fp.building == b)?;
+        let p = *self.force_points(b, fp.level).get(fp.slot as usize)?;
+        Some(m2_sim::loco::V2::new(p[0], p[1]))
     }
 
     /// Where a missile of `id` starts (0x4a3030 → 0x4a3280) [O]. A unit:
