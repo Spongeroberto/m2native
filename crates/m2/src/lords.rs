@@ -72,8 +72,10 @@ fn set(win: &mut Window, name: &str, prop: &str, v: Value) {
 }
 
 impl LordsTransfer {
-    pub fn open(gui: &Gui, vfs: &Vfs, world: &World, roster: LordRoster, size: (i32, i32)) -> anyhow::Result<LordsTransfer> {
+    pub fn open(gui: &Gui, vfs: &Vfs, world: &World, mut roster: LordRoster, size: (i32, i32)) -> anyhow::Result<LordsTransfer> {
         let kingdom = world.player.unwrap_or(0);
+        // 0x4d9d20: the living lords' records first take their units' state.
+        world.capture_living_lords(kingdom, &mut roster);
         let mission = world.mission_name();
         let mut ids = world.lord_candidates(kingdom);
         ids.sort_unstable();

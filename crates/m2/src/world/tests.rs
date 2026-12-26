@@ -3598,4 +3598,18 @@ fn install_lord_summon_matches_the_game() {
     w.commit_lords(k, None, &mut after);
     assert_eq!(after.lords.len(), 1);
     assert_eq!((after.lords[0].mission.as_str(), after.lords[0].unit_type.as_str(), after.lords[0].level, after.lords[0].exp), ("12_tradepost", "hero_warrior", 14, 557.2));
+    // Run 13228 [R]: the lord fought to level 15, exp 248.933; opening the
+    // transfer window (0x4d9d20) already captures it, before any commit,
+    // and the commit's later captures (lord, then two previews) leave the
+    // same record.
+    let _ = w.ents.get_mut(&lord).map(|e| {
+        e.fighter.level.level = 15;
+        e.fighter.level.exp = 248.933;
+    });
+    let mut open = w.heroes.roster.clone();
+    w.capture_living_lords(k, &mut open);
+    assert_eq!((open.lords[0].level, open.lords[0].exp), (15, 248.933));
+    w.commit_lords(k, None, &mut open);
+    assert_eq!(open.lords.len(), 1);
+    assert_eq!((open.lords[0].level, open.lords[0].exp), (15, 248.933));
 }
