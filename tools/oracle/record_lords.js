@@ -5,12 +5,16 @@
 //   0x62e1c0  mission-end commit (re-captures the living lords through
 //             0x71f6e0, then the selected hero under the mission's name)
 //   0x71f6e0  capture of one lord
-//   0x4d9940  a lord's price (level, hire price; x87 return read as ST0 is
-//             not possible here, so the kingdom gold before and after the
-//             summon is logged instead)
+//   0x4d9940  a lord's price (level, hire price). It returns in ST0, which
+//             Frida's context does not hold: SummonSelectedLord stores it
+//             at 0x5c0612 (FSTP [ESP+0x34]), so 0x5c0616 reads it there;
+//             it pays its negation through the treasury's vfunc +0x10 at
+//             0x5c0645 (too short for Frida to hook) [O, REA instructions]
 //   0x4d9a00  the affordability check
 //   0x5c0400  SummonSelectedLord
-//   0x4da040  the lord's spawn (its unit, position and facing on leave)
+//   0x4da040  the lord's spawn: the hall (ecx) position and axes on enter;
+//             the first unit updated (0x4ebb90) that was not seen before
+//             it is the lord, logged with its position and axes as `lord`
 //
 // Writes <tmp>/m2oracle-<pid>-lords.jsonl:
 //   {ev, t, ret, ecx, args:[...], ...}
@@ -57,5 +61,24 @@ for (const [va, ev, n] of [[0x62e1c0, 'commit', 4], [0x71f6e0, 'capture', 4], [0
     },
   });
 }
+// The price as SummonSelectedLord keeps it, and what it pays.
+Interceptor.attach(ptr(0x5c0616), { onEnter() { log({ ev: 'price_st0', t: now(), price: this.context.esp.add(0x34).readFloat() }); } });
+// The new lord: units seen updating before the spawn, and the first unseen
+// one after it.
+const seen = new Set();
+let waitLord = 0;
+const axes = (e) => { const f = (k) => e.add(k).readFloat(); return { pos: pos(e), m30: [f(0x30), f(0x34), f(0x38)], m3c: [f(0x3c), f(0x40), f(0x44)], m48: [f(0x48), f(0x4c), f(0x50)], m24: [f(0x24), f(0x28), f(0x2c)] }; };
+Interceptor.attach(ptr(0x4ebb90), {
+  onEnter() {
+    let e; try { e = this.context.ecx.add(0x14).readPointer(); } catch (x) { return; }
+    const k = e.toString();
+    if (waitLord && !seen.has(k)) { waitLord = 0; try { log(Object.assign({ ev: 'lord', t: now(), e: k, name: nameOf(e) }, axes(e))); } catch (x) { } }
+    seen.add(k);
+  },
+});
+Interceptor.attach(ptr(0x4da040), {
+  onEnter() { try { log(Object.assign({ ev: 'hall', t: now(), e: hex(this.context.ecx), name: nameOf(this.context.ecx) }, axes(this.context.ecx))); } catch (x) { } },
+  onLeave() { waitLord = 1; },
+});
 log({ ev: 'loaded', t: now() });
 send({ lords: 'recording' });

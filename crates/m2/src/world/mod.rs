@@ -998,15 +998,32 @@ impl World {
             // The def's obstacles and door already carry its scale; a map
             // `scale` replaces the def's (eEntity::LoadIt 0x10002730).
             let mut e = e.clone();
+            let full_scale = if e.scale_given { e.scale } else { d.scale };
             e.scale = if e.scale_given { e.scale / d.scale.max(1e-6) } else { 1.0 };
             let m = e.matrix(if e.constrain.as_deref() == Some("water") { water } else { ground });
             let x0 = extra.get(&id).cloned().unwrap_or_default();
-            for o in d.obstacles.iter().filter(|o| !x0.disabled.contains(&o.name.to_ascii_lowercase())) {
-                let verts = o.verts.iter().map(|v| {
-                    let p = m.transform([v.x, v.y, 0.0]);
-                    V2::new(p[0], p[1])
-                });
-                outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts: verts.collect(), class: o.class });
+            // The obstacle zones go through the entity's matrix, which
+            // carries the whole scale (Compose, m2_world::compose), from
+            // the model's own vertices, each coordinate a sum kept in x87
+            // precision and stored once [O; R obst13-39748: all 454 polygon
+            // zones 13_giant_ogre inserts are these bits]. A load for a
+            // save before STATE_VERSION 37 (nav::legacy) keeps the f32
+            // matrix and the def-scaled vertices the port used then.
+            let legacy = nav::legacy();
+            let (r, ml) = (m2_world::compose(e.angles, full_scale), e.matrix_f32(m.pos[2]));
+            for (oi, o) in d.obstacles.iter().enumerate().filter(|(_, o)| !x0.disabled.contains(&o.name.to_ascii_lowercase())) {
+                let verts: Vec<V2> = if legacy {
+                    o.verts.iter().map(|v| ml.transform([v.x, v.y, 0.0])).map(|p| V2::new(p[0], p[1])).collect()
+                } else {
+                    d.obstacles_raw[oi]
+                        .iter()
+                        .map(|v| {
+                            let c = |k: usize| (m.pos[k] as f64 + v.x as f64 * r[0][k] as f64 + v.y as f64 * r[1][k] as f64) as f32;
+                            V2::new(c(0), c(1))
+                        })
+                        .collect()
+                };
+                outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts, class: o.class });
                 owner_of.push(id);
             }
             if d.permit_body && !d.obstacles.is_empty() {

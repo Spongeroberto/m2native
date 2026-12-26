@@ -106,6 +106,32 @@ pub struct Nav {
     /// The networks as the map load left them (not saved): a save stores
     /// only what changed since ([`super::navsave`]).
     pub base: Option<std::rc::Rc<super::navsave::NavBase>>,
+    /// Built as the port built networks before STATE_VERSION 37
+    /// ([`legacy_grid`]): a world restored from such a save keeps that, and
+    /// saves as version 36 so it is rebuilt the same way again.
+    pub legacy_grid: bool,
+}
+
+thread_local! {
+    static LEGACY_GRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` (a map load) with the networks built as the port built them
+/// before STATE_VERSION 37: ceil((max - min) / S) blocks a side, one fewer
+/// than Build's on a side of a whole number of blocks, the obstacle zones
+/// through the f32 entity matrix and the polygon edge directions in f32
+/// (see [`legacy`]). A save's network changes apply only to the networks
+/// they were made on.
+pub fn legacy_grid<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let was = LEGACY_GRID.with(|c| c.replace(on));
+    let r = f();
+    LEGACY_GRID.with(|c| c.set(was));
+    r
+}
+
+/// Whether the load running on this thread builds as before STATE_VERSION 37.
+pub fn legacy() -> bool {
+    LEGACY_GRID.with(|c| c.get())
 }
 
 /// A network other than "medium", with the index each "medium" obstacle
@@ -129,8 +155,14 @@ pub struct Outline {
 }
 
 impl Outline {
-    /// The `ePolygon2` vertex records: position and the edge's outward normal.
-    fn shape(&self) -> Option<Shape> {
+    /// The `ePolygon2` vertex records: position and the edge's outward
+    /// normal, (uy, -ux) of the edge's direction u = d / sqrt(|d|^2) with
+    /// |d|^2 summed in x87 precision and stored as a float, the root and
+    /// quotient kept in x87 precision and stored once [R obst13-39748: all
+    /// 3,694 edge directions of 13_giant_ogre's polygons; f32 arithmetic
+    /// missed 1,891]. `legacy` keeps the f32 directions of networks before
+    /// STATE_VERSION 37.
+    fn shape(&self, legacy: bool) -> Option<Shape> {
         let n = self.verts.len();
         if n < 3 {
             return None;
@@ -143,7 +175,13 @@ impl Outline {
             if l <= 1e-6 {
                 return None;
             }
-            verts.push((p, V2::new(dy / l, -dx / l)));
+            let u = if legacy {
+                V2::new(dx / l, dy / l)
+            } else {
+                let l = ((dx as f64 * dx as f64 + dy as f64 * dy as f64) as f32 as f64).sqrt();
+                V2::new((dx as f64 / l) as f32, (dy as f64 / l) as f32)
+            };
+            verts.push((p, V2::new(u.y, -u.x)));
         }
         Some(Shape::Polygon { radius: self.radius, verts })
     }
@@ -158,12 +196,12 @@ impl Outline {
         v
     }
 
-    fn ccw_shape(&self) -> Option<Shape> {
+    fn ccw_shape(&self, legacy: bool) -> Option<Shape> {
         let mut o = Outline { name: String::new(), radius: self.radius, verts: self.verts.clone(), class: self.class };
         if o.area2() < 0.0 {
             o.verts.reverse();
         }
-        o.shape()
+        o.shape(legacy)
     }
 
     /// The upgrade level a zone belongs to (`obstacle_l1_1` -> 1), if named.
@@ -197,8 +235,9 @@ impl Nav {
     pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Nav, Vec<Option<u32>>) {
         // The obstacles take no draws, so the seven networks get theirs at
         // once; the builds then draw in name order as the game's do.
+        let legacy = LEGACY_GRID.with(|c| c.get());
         let mut nets: Vec<_> = std::thread::scope(|sc| {
-            let hs: Vec<_> = NETWORKS.iter().enumerate().map(|(k, &(_, r))| sc.spawn(move || Self::network(world, k, r, outlines, terrain))).collect();
+            let hs: Vec<_> = NETWORKS.iter().enumerate().map(|(k, &(_, r))| sc.spawn(move || Self::network(world, k, r, outlines, terrain, legacy))).collect();
             hs.into_iter().map(|h| h.join().expect("network obstacles")).collect()
         });
         let mut kept = None;
@@ -216,16 +255,23 @@ impl Nav {
             .into_iter()
             .map(|(s, sidx)| Shadow { net: s, links: idx.iter().zip(&sidx).filter_map(|(a, b)| Some(((*a)?, (*b)?))).collect() })
             .collect();
-        let areas = idx.iter().zip(outlines).filter_map(|(i, o)| Some(((*i)?, o.ccw_shape().map(|_| o.ccw_verts())?))).collect();
-        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas, base: None }, idx)
+        let areas = idx.iter().zip(outlines).filter_map(|(i, o)| Some(((*i)?, o.ccw_shape(false).map(|_| o.ccw_verts())?))).collect();
+        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas, base: None, legacy_grid: legacy }, idx)
     }
 
     /// One network with its obstacles, not built yet.
-    fn network(world: [f32; 4], k: usize, radius: f32, outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>) -> (Network, usize, Vec<Option<u32>>) {
+    fn network(world: [f32; 4], k: usize, radius: f32, outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, legacy: bool) -> (Network, usize, Vec<Option<u32>>) {
         // Build 0x100faee0 [O, REA instructions]: ftol((max - min) / S + 1)
         // in x87 precision, so a side of a whole number of blocks gets one
         // more (13_giant_ogre's 400 m: 41 blocks, not 40 [R pnet13-25476]).
-        let side = |a: f32, b: f32| ((b as f64 - a as f64) / GRID as f64 + 1.0).trunc().max(1.0) as usize;
+        // Saves before STATE_VERSION 37 were made on ceil((max - min) / S).
+        let side = |a: f32, b: f32| {
+            if legacy {
+                ((b - a) / GRID).ceil().max(1.0) as usize
+            } else {
+                ((b as f64 - a as f64) / GRID as f64 + 1.0).trunc().max(1.0) as usize
+            }
+        };
         let nx = side(world[0], world[2]);
         let ny = side(world[1], world[3]);
         let mut net = Network {
@@ -249,7 +295,7 @@ impl Nav {
         let mut idx = Vec::with_capacity(outlines.len());
         for o in outlines {
             let c = costs(k, o.class);
-            let i = if c[0] == 0.0 { None } else { o.ccw_shape().and_then(|s| net.insert_shape(&s, &c, false)).map(|i| i as u32) };
+            let i = if c[0] == 0.0 { None } else { o.ccw_shape(legacy).and_then(|s| net.insert_shape(&s, &c, false)).map(|i| i as u32) };
             n += i.is_some() as usize;
             idx.push(i);
         }
@@ -273,7 +319,7 @@ impl Nav {
         let mut out = Vec::new();
         // 0x100fab60 inserts into every network in turn [O].
         for o in outlines {
-            let Some(shape) = o.ccw_shape() else { continue };
+            let Some(shape) = o.ccw_shape(self.legacy_grid) else { continue };
             let c = costs(MEDIUM, o.class);
             let mine = if c[0] == 0.0 { None } else { net.insert_obstacle(&shape, &c, false) };
             for (k, sh) in self.shadow.iter_mut().enumerate() {
@@ -377,7 +423,7 @@ impl Nav {
     /// No network (straight paths only).
     #[cfg(test)]
     pub fn none(pather: [f32; 4]) -> Nav {
-        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new(), base: None }
+        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new(), base: None, legacy_grid: false }
     }
 
     /// Inside an entity obstacle. The terrain regions (owned boxes) are

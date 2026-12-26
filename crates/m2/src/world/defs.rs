@@ -117,6 +117,10 @@ pub struct DefData {
     /// Obstacle outlines from the model's `zones` (model space), with the
     /// def's obstacle class.
     pub obstacles: Vec<Outline>,
+    /// The obstacles' vertices as the model gives them, before the def's
+    /// scale: the game transforms these by the entity matrix, which
+    /// carries the scale (one rounding, not two).
+    pub obstacles_raw: Vec<Vec<V2>>,
     /// The path network of the def's `pathprofile` (`nav::NETWORKS`
     /// index; DEFAULT's "medium" without one).
     pub path_net: usize,
@@ -577,6 +581,7 @@ impl Defs {
         let mut missile_points = Vec::new();
         let mut chest_point = None;
         let mut doors: Vec<(i64, [f32; 3])> = Vec::new();
+        let mut obstacles_raw = Vec::new();
         let (obstacles, door) = match &mdl {
             Some(doc) => {
                 let sk = Skeleton::parse(doc);
@@ -620,6 +625,7 @@ impl Defs {
                     Some("no_pass") => m2_sim::pather::obstacle::NO_PASS,
                     _ => m2_sim::pather::obstacle::NONE,
                 };
+                obstacles_raw = obstacles.iter().map(|o| o.verts.clone()).collect();
                 for o in &mut obstacles {
                     o.class = class;
                     for v in &mut o.verts {
@@ -748,6 +754,7 @@ impl Defs {
             spawner,
             generator,
             obstacles,
+            obstacles_raw,
             select_area,
             build_area,
             build_axis,

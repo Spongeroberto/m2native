@@ -39,7 +39,11 @@ use super::{fight, fog, Ent, Id, World};
 /// 35: the path networks follow the state as their changes since the map
 /// load ([`super::navsave`]) instead of whole in `nav` / `nav_shadow`.
 /// 36: then the units fading at a building's door ([`super::ai::Fade`]).
-pub const STATE_VERSION: u32 = 36;
+/// 37: the same layout, the networks on Build's grid (ftol(side / S + 1)
+/// blocks); a save below 37 is restored on the grid it was made on
+/// ([`super::nav::legacy_grid`]), and a world restored from one keeps that
+/// grid and saves as 36.
+pub const STATE_VERSION: u32 = 37;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -166,6 +170,11 @@ struct StateIn {
 
 /// The map folder and seed a state was saved with, without loading it.
 pub fn state_head(bytes: &[u8]) -> Result<(String, u32)> {
+    state_head_version(bytes).map(|(d, s, _)| (d, s))
+}
+
+/// [`state_head`] and the state's version.
+pub fn state_head_version(bytes: &[u8]) -> Result<(String, u32, u32)> {
     #[derive(Deserialize)]
     struct Head {
         version: u32,
@@ -176,7 +185,7 @@ pub fn state_head(bytes: &[u8]) -> Result<(String, u32)> {
     if !(OLDEST_STATE_VERSION..=STATE_VERSION).contains(&h.version) {
         return Err(anyhow!("save state version {} (this program reads {OLDEST_STATE_VERSION} to {STATE_VERSION})", h.version));
     }
-    Ok((h.dir, h.seed))
+    Ok((h.dir, h.seed, h.version))
 }
 
 impl World {
@@ -218,7 +227,15 @@ impl World {
     fn state_as(&self, v34: Option<&[super::nav::Shadow]>, fades: bool) -> Result<Vec<u8>> {
         let whole = v34.is_some() && self.nav.edited;
         let out = StateOut {
-            version: if v34.is_some() { OLDEST_STATE_VERSION } else if !fades { 35 } else { STATE_VERSION },
+            version: if v34.is_some() {
+                OLDEST_STATE_VERSION
+            } else if !fades {
+                35
+            } else if self.nav.legacy_grid {
+                36
+            } else {
+                STATE_VERSION
+            },
             dir: &self.dir,
             seed: self.seed,
             clock: &self.clock,
@@ -276,8 +293,8 @@ impl World {
     /// with (the path network's build draws from it), and put the state
     /// back. `water` is the map's water altitude.
     pub fn restore(vfs: Arc<Vfs>, water: f32, bytes: &[u8]) -> Result<World> {
-        let (dir, seed) = state_head(bytes)?;
-        let mut w = World::load(vfs, &dir, water, seed)?;
+        let (dir, seed, version) = state_head_version(bytes)?;
+        let mut w = super::nav::legacy_grid(version < 37, || World::load(vfs, &dir, water, seed))?;
         w.apply_state(bytes)?;
         Ok(w)
     }

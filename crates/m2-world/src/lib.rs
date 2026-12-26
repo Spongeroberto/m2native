@@ -221,6 +221,16 @@ impl Entity {
     /// (provisional: only `zl` and `scale` occur in shipped maps).
     pub fn matrix(&self, ground: f32) -> Matrix34 {
         let [x, y] = self.xy.unwrap_or([0.0; 2]);
+        let mut m = Matrix34 { rows: compose(self.angles, self.scale), pos: [0.0; 3] };
+        m.pos = [x, y, self.z.unwrap_or(ground)];
+        m
+    }
+
+    /// The matrix as the port built it before `compose`: scale, z, y and z
+    /// rotations multiplied in f32. Kept for path networks rebuilt for old
+    /// saves.
+    pub fn matrix_f32(&self, ground: f32) -> Matrix34 {
+        let [x, y] = self.xy.unwrap_or([0.0; 2]);
         let rz = |deg: f32| {
             let (s, c) = deg.to_radians().sin_cos();
             Matrix34 { rows: [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]], pos: [0.0; 3] }
@@ -424,4 +434,33 @@ mod tests {
         }
         assert!(i.pos.iter().all(|v| v.abs() < 1e-3));
     }
+}
+
+/// `Matrix33::Compose` (geometry.dll 0x100132a0) of `xform` angles in
+/// degrees and a scale: the angles to radians by `Angles::Radians`
+/// (0x10012fe0, one float product each), the z rotation of `zl` set from
+/// FSINCOS, then `RotateY` (0x100130f0) by `y` and `RotateZ` (0x10013070)
+/// by `zw` on every row, each new entry a sum of two products kept in x87
+/// precision and stored once, then every entry times the scale [O, REA
+/// instructions]. Rows are (x, y, z) images of the axes.
+pub fn compose(angles: [f32; 3], scale: f32) -> [[f32; 3]; 3] {
+    let sc = |deg: f32| {
+        let a = deg.to_radians() as f64;
+        (a.sin() as f32 as f64, a.cos() as f32 as f64)
+    };
+    let (s, c) = sc(angles[0]);
+    let mut m = [[c as f32, s as f32, 0.0], [-s as f32, c as f32, 0.0], [0.0, 0.0, 1.0]];
+    let (s, c) = sc(angles[1]);
+    for row in &mut m {
+        let (x, z) = (row[0] as f64, row[2] as f64);
+        row[0] = (x * c + z * s) as f32;
+        row[2] = (z * c - x * s) as f32;
+    }
+    let (s, c) = sc(angles[2]);
+    for row in &mut m {
+        let (x, y) = (row[0] as f64, row[1] as f64);
+        row[0] = (x * c - y * s) as f32;
+        row[1] = (x * s + y * c) as f32;
+    }
+    m.map(|row| row.map(|v| v * scale))
 }
