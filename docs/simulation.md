@@ -1055,8 +1055,10 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
   - [I] There is no fixed attack interval: cadence is animation timing plus AI latency.
 - **`Attacker`** (0x52c170):
   - Same team: start immediately.
-  - `edge = |tp - owner|_2D - rsum`.
-  - `maxRange = ranged ? dstDe + rsum : avg h2hDe + rsum`; if exceeded → approach.
+  - `edge = |tp - owner|_2D - rsum`, where `tp` is 0x52c020(0): a building's held force point (a unit's chest point or position, 0x52b9d0).
+  - `rsum` (0x4f7c60) is the sum of both mover sizes (extender 0x41fdc0 → 0x4213d0). A building has no mover, so against it `rsum` is the attacker's own radius; its footprint and centre never enter.
+  - `maxRange = ranged ? dstDe + rsum : avg h2hDe + rsum`; if exceeded → approach. Against a `building`-class target (0x572160) the melee limit is the attacker's own `h2hDe`, not the mean.
+  - The best action (0x52bbc0) only counts actions whose target groups take the target (0x4a2670: one predicate per group flag at static +0x34..+0x39, for every alignment), so an `enemy_unit`-only action is never chosen against a building. UnitAction's melee trim (0x4a2780) skips targets with the Building extender (0x413200).
   - Facing limit: `ranged ? Angle.h2hDe : Angle.dstDe` (**swapped** relative to the names, [O]). `!(angle < limit)` → turn. A NaN angle passes.
 
 ### 4.6 Missiles [O]

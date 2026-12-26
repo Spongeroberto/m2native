@@ -272,8 +272,19 @@ impl World {
         let e = self.ents.get(&id)?;
         let rpg = e.fighter.rpg.as_ref()?;
         let now = self.now();
+        // A harm action's enemy group must take the target's kind: the
+        // group loop of 0x4a2670 (static +0x34..+0x39, one predicate each)
+        // runs for every action, so `boss_ogre_aoe_knock_attack`
+        // (`enemy_unit` only) is no choice against a house [O]. [I] the
+        // relation stays the caller's (a harm target is an enemy already).
+        let bld = self.ents.get(&target).is_some_and(|t| t.kind == super::Kind::Building);
+        let group = if bld { "enemy_building" } else { "enemy_unit" };
         let list = e.def.actions.iter().enumerate().filter_map(|(i, a)| {
-            let fits = if align == Alignment::Harm { a.hits_enemies() && a.kind != "summon" } else { super::ability::can_use(self, id, i, target) };
+            let fits = if align == Alignment::Harm {
+                a.kind != "summon" && a.targets.iter().any(|t| t == group)
+            } else {
+                super::ability::can_use(self, id, i, target)
+            };
             let usable = a.alignment == align
                 && fits
                 && e.fighter.active.get(i).copied().unwrap_or(true)
@@ -374,6 +385,44 @@ impl World {
         f.swings = f.swings.wrapping_add(1);
         f.swing = Some(Swing { action: i, target, hit_at: start + (hit * 1000.0) as i64, end_at: start + (dur * 1000.0).max(100.0) as i64, duration: dur, hit_done: false });
         Strike::Busy
+    }
+
+    /// Swings their unit's task did not step this quant (it was blacked
+    /// out, walking, or had ended or switched its fight): the ATTACK marker
+    /// comes from the animation FSM (notify 0x37/0x38 to the ActionManager,
+    /// docs/simulation.md 4.5), which every unit runs each quant whatever
+    /// its AI does, so the hit still lands at its frame and the clip still
+    /// ends [O]. Before this, a swing left pending fired late, and the
+    /// swings chained from its stale end (`strike_as`) fired one per quant:
+    /// single_03's giant ogres put three 80-damage hits on a guard in 0.3 s
+    /// (the game's land about 3 s apart) [R siege-single_03-45140 combat3].
+    /// [I] the task's end does not cancel the action.
+    pub(super) fn unattended_swings(&mut self, now: i64) {
+        let due: Vec<Id> = self
+            .ents
+            .iter()
+            .filter(|(_, e)| e.fighter.swing.as_ref().is_some_and(|s| (!s.hit_done && now >= s.hit_at) || now >= s.end_at))
+            .map(|(&i, _)| i)
+            .collect();
+        for id in due {
+            let Some(sw) = self.ents.get(&id).and_then(|e| e.fighter.swing.clone()) else { continue };
+            if !sw.hit_done && now >= sw.hit_at {
+                if let Some(s) = self.ents.get_mut(&id).and_then(|e| e.fighter.swing.as_mut()) {
+                    s.hit_done = true;
+                }
+                if self.release(id, sw.target, sw.action, sw.duration) {
+                    if let Some(e) = self.ents.get_mut(&id) {
+                        e.fighter.swing = None;
+                    }
+                    continue;
+                }
+            }
+            if now >= sw.end_at {
+                if let Some(e) = self.ents.get_mut(&id) {
+                    e.fighter.swing = None;
+                }
+            }
+        }
     }
 
     /// The `ATTACK` frame: UnitAction::Execute (0x4a3820). The pets that
@@ -589,6 +638,29 @@ impl World {
         let me = &self.ents[&id];
         let my_radius = me.unit.as_ref().map_or(0.0, |u| u.motion.radius);
         Some((m2_sim::loco::V2::new(p[0], p[1]), my_radius + if ranged { reach.1 } else { reach.0 }))
+    }
+
+    /// The Attacker's reach test at building `b` (0x52c170) [O]: the 2-D
+    /// distance from the attacker to the xy of 0x52c020(0) (the held force
+    /// point, as [`World::approach_point`] takes it) minus the radii sum
+    /// 0x4f7c60, against the radii sum plus the limit of the best action's
+    /// kind: melee 0x4f7ea0 (the attacker's own `h2hDe`; no mean with a
+    /// `building`-class target, 0x572160), ranged 0x4f8020 (`dstDe`). The
+    /// radii are the mover sizes (0x41fdc0 → 0x4213d0); a building has no
+    /// mover, so the sum is the attacker's own radius and it counts on both
+    /// sides. Neither the building's footprint nor its centre enters, and
+    /// UnitAction's melee trim (0x4a2780) skips a target with the Building
+    /// extender (0x413200). Returns `(point, edge, limit)`, in reach when
+    /// `edge <= limit`; the point is also where the attacker turns to
+    /// (state 3 rotates to 0x52c020(0)). None as for `approach_point`.
+    pub(super) fn building_reach(&mut self, id: Id, b: Id, align: Alignment) -> Option<(m2_sim::loco::V2, f32, f32)> {
+        let (p, _) = self.approach_point(id, b, align)?;
+        let ranged = self.choose_action(id, b, 0.0, (f32::MAX, f32::MAX), align).is_some_and(|i| self.ents[&id].def.actions[i].ranged);
+        let lim = self.max_reach(id, b);
+        let me = &self.ents[&id];
+        let my_radius = me.unit.as_ref().map_or(0.0, |u| u.motion.radius);
+        let edge = ((me.pos.x - p.x).powi(2) + (me.pos.y - p.y).powi(2)).sqrt() - my_radius;
+        Some((p, edge, my_radius + if ranged { lim.1 } else { lim.0 }))
     }
 
     /// Where a missile of `id` aims at `target` (0x723ca0). A unit: its

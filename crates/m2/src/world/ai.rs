@@ -928,22 +928,35 @@ fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
     }
     let tp = t.pos;
     let t_radius = if t.is_unit() { t.unit.as_ref().map_or(0.5, |u| u.motion.radius) } else { t.def.radius };
+    let at_building = t.kind == super::Kind::Building;
+    let (melee, ranged) = w.reach(id);
+    let reach = melee.max(ranged);
+    // A building: the Attacker's test from the held force point (0x52c170,
+    // `World::building_reach`) [O]; `d` is then the edge less the limit's
+    // radius term, so a strike's choice (`max_reach`) sees what the
+    // Attacker saw. [I] a building without a force point keeps the
+    // centre-less-footprint distance below.
+    let bld = if at_building { w.building_reach(id, f.target, m2_game::combat::Alignment::Harm) } else { None };
     let me = &w.ents[&id];
     let my_radius = me.unit.as_ref().map_or(0.5, |u| u.motion.radius);
     let swinging = me.fighter.swing.is_some();
-    let (melee, ranged) = w.reach(id);
-    let reach = melee.max(ranged);
     // Edge to edge (0x4f7c60).
-    let d = (dist(me.pos, tp) - t_radius - my_radius).max(0.0);
+    let (d, out) = match bld {
+        Some((_, edge, limit)) => ((edge - my_radius).max(0.0), edge > limit),
+        None => {
+            let d = (dist(me.pos, tp) - t_radius - my_radius).max(0.0);
+            (d, d > reach)
+        }
+    };
     // Only a pursuit gives up: in reach, AttackEntity keeps striking until
     // the target is gone or the attacker lets go (0x50c790) [O].
-    if !swinging && !f.chase && d > reach && (d > sight(w, id) * 2.0 || now > f.give_up) {
+    if !swinging && !f.chase && out && (d > sight(w, id) * 2.0 || now > f.give_up) {
         if let Some(mut wk) = f.walk.take() {
             stop_walk(w, id, &mut wk);
         }
         return Status::Failed;
     }
-    if !swinging && d > reach {
+    if !swinging && out {
         if (!f.chase || zone) && f.pursue_until != UNLIMITED {
             if f.pursue_until == 0 {
                 f.pursue_until = now + (w.task_set.pursue_limit_time * 1000.0) as i64;
@@ -990,7 +1003,8 @@ fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
     }
     if let Some(mut wk) = f.walk.take() {
         stop_walk(w, id, &mut wk);
-        let _ = with_mover(w, id, |mv, _| mv.rotate(p2(tp)));
+        let face = bld.map_or(p2(tp), |(p, ..)| p2(p));
+        let _ = with_mover(w, id, |mv, _| mv.rotate(face));
     }
     match w.strike(id, f.target, d) {
         super::fight::Strike::Killed => Status::Done,
@@ -1171,7 +1185,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         // pursuit start from the lost target and take a different one
         // (median 2.0 s later; the port re-picks at once [I]).
         if let (Status::Failed, Some((c, r))) = (s, zone) {
-            if let Some(e) = super::ability::zone_target_but(w, id, c, r, Some(f.target)) {
+            if let Some(e) = super::ability::zone_target_but(w, id, c, r, Some(f.target), true) {
                 t.fight = Some(super::orders::fight_on(w, e, true));
                 return Status::Working;
             }
@@ -1219,7 +1233,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             // AttackEntity (record_town.js, town-single_02-36960) [R].
             let gp = w.ents[&id].unit.as_ref().map(|u| u.guard_point).unwrap_or_default();
             if let Some(c) = *zone {
-                if let Some(e) = super::ability::zone_target(w, id, c, gp.zone_radius) {
+                if let Some(e) = super::ability::zone_target(w, id, c, gp.zone_radius, true) {
                     t.fight = Some(Fight { target: e, walk: None, repath: 0, give_up: now + 30_000, chase: true, pursue_until: 0 });
                     return Status::Working;
                 }
@@ -1235,7 +1249,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             }
             let me = w.ents[&id].pos;
             if post.is_some_and(|p| dist(me, V2 { x: p.0, y: p.1 }) <= gp.guard_radius) {
-                if let Some(e) = super::ability::zone_target(w, id, me, gp.zone_radius) {
+                if let Some(e) = super::ability::zone_target(w, id, me, gp.zone_radius, true) {
                     if let Some(mut wk) = walk.take() {
                         stop_walk(w, id, &mut wk);
                     }

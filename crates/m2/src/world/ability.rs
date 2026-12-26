@@ -153,17 +153,26 @@ fn offer(w: &World, id: Id, kind: allure::TaskKind, cands: Vec<Id>, skip: bool) 
 /// wolves and skeletons score the castle, the houses, a guard and a peasant
 /// of the town zone this way (targets-single_02-25544: 31 AttackEntityInZone
 /// allures; the best was taken, not the nearest to the centre).
-pub fn zone_target(w: &World, id: Id, center: m2_sim::loco::V2, r: f32) -> Option<Id> {
-    zone_target_but(w, id, center, r, None)
+///
+/// `aggressive` is AttackEntityInZoneStaticParams +0xc (0x427fc0): the
+/// test functor 0x50b340 takes a target of a non-aggressive zone only
+/// when it has the actions extender (0x4f8c70) holding a harm action
+/// (0x506990(0): static +0x1c, the mode, 0), so houses and other unarmed
+/// buildings are no zone targets there [O]. Aggressive (1): script zone
+/// orders (0x4b4e40) and Patrol (0x526d00); not (0): WaypointBold
+/// (0x525040) and ProtectEntity (0x5175d0) [O].
+pub fn zone_target(w: &World, id: Id, center: m2_sim::loco::V2, r: f32, aggressive: bool) -> Option<Id> {
+    zone_target_but(w, id, center, r, None, aggressive)
 }
 
 /// [`zone_target`] without `lost`, the target a pursuit just lost.
-pub fn zone_target_but(w: &World, id: Id, center: m2_sim::loco::V2, r: f32, lost: Option<Id>) -> Option<Id> {
+pub fn zone_target_but(w: &World, id: Id, center: m2_sim::loco::V2, r: f32, lost: Option<Id>, aggressive: bool) -> Option<Id> {
     let me = w.ents.get(&id)?;
     let cands: Vec<Id> = w
         .ents
         .values()
         .filter(|e| e.id != id && Some(e.id) != lost && attackable(e) && super::ai::at_war(w, me.kingdom, e.kingdom) && super::nav::dist(e.pos, center) <= r)
+        .filter(|e| aggressive || e.def.actions.iter().any(|a| a.alignment == m2_game::combat::Alignment::Harm))
         .map(|e| e.id)
         .collect();
     pick(w, id, allure::TaskKind::AttackEntityInZoneTask, cands, false)
