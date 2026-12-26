@@ -154,20 +154,37 @@ impl Adapter<'_> {
         let kingdom = p.str("nationality").and_then(|k| self.kingdom(&k));
         let tag = p.str("tag").filter(|t| !t.is_empty());
         for _ in 0..count {
-            let mut at = zone.center;
-            for _ in 0..8 {
-                let q = disc_point(&mut self.w.rng, (zone.center.x, zone.center.y), zone.radius);
-                let q = V2::new(q.0, q.1);
-                if self.w.walkable(q) {
-                    at = q;
-                    break;
-                }
-            }
+            // SpawnInZone 0x6b5690 [O]: eSpawn at the zone's centre (the
+            // creation draws: name 0x568240, random stats 0x66c840), then,
+            // for a `unit`-class entity (0x572040), the zone's
+            // RandomInsidePoint (a circle: geometry.dll 0x10007940, one disc
+            // point, no retry), the land height there and the placement
+            // 0x421ca0 = 0x421ac0(e, p, p), whose origin is the point
+            // itself, so it always draws the facing (2 draws). Order
+            // checked against run H [R loadsteps13h-22716: 0x5687fc,
+            // 0x568829, 0x66c841.., 0x100077d4 x2, 0x421b93, 0x421bb3 per
+            // spawned hero]. The placement's push-out (0x421a40) is not
+            // ported [I].
+            let at = zone.center;
             // A building def goes down as a building (a lair, a spawner),
             // anything else as a unit [I: eSpawn makes whatever the def is].
             let vfs = self.w.vfs.clone();
             let building = self.w.defs.get(&vfs, &raw).is_some_and(|d| d.is_building());
             let id = if building { self.w.spawn_building_at(&raw, at, V2::new(1.0, 0.0), kingdom) } else { self.w.spawn_unit_at(&raw, at, kingdom, None) };
+            if let Some(id) = id.filter(|id| self.w.ents.get(id).is_some_and(|e| e.has_class("unit"))) {
+                let q = disc_point(&mut self.w.rng, (zone.center.x, zone.center.y), zone.radius);
+                let q = V2::new(q.0, q.1);
+                let d = m2_game::buildings::hire::production::spawn_direction([q.x, q.y, 0.0], [q.x, q.y, 0.0], &mut self.w.rng);
+                let z = self.w.ground(q);
+                if let Some(e) = self.w.ents.get_mut(&id) {
+                    e.pos = q;
+                    e.z = z;
+                    let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                    if l > 0.0 {
+                        e.fwd = V2::new(d[0] / l, d[1] / l);
+                    }
+                }
+            }
             if let Some(id) = id {
                 if let Some(e) = self.w.ents.get_mut(&id) {
                     if let Some(t) = &tag {
@@ -262,8 +279,9 @@ impl Adapter<'_> {
         }
     }
 
-    /// `Protect entity`: each protector protects the nearest protected
-    /// entity (0x6815.. loop above 0x4c7f20) with the radius [O].
+    /// `Protect entity`: by raw, each protector protects the nearest
+    /// protected entity (0x6815.. loop above 0x4c7f20) with the radius [O];
+    /// by tag, the shuffled list below.
     fn protect(&mut self, p: &Props) {
         use super::orders::{give, Order};
         let radius = p.num("protect_radius").unwrap_or(20.0) as f32;
@@ -276,7 +294,34 @@ impl Adapter<'_> {
         } else {
             self.tagged(&p.str("protected_tag").unwrap_or_default()).into_iter().filter(|t| self.w.ents.get(t).is_some_and(|e| e.alive)).collect()
         };
-        let protected: Vec<Id> = protected.into_iter().filter(|t| zone.is_none_or(|z| self.w.ents.get(t).is_some_and(|e| in_zone(e.pos, z)))).collect();
+        let mut protected: Vec<Id> = protected.into_iter().filter(|t| zone.is_none_or(|z| self.w.ents.get(t).is_some_and(|e| in_zone(e.pos, z)))).collect();
+        if ty != "raw" {
+            // The tag variant (0x6be600) [O]: the protected entities of the
+            // kingdom, then std::random_shuffle (0x5b6fe0) with the synced
+            // generator 0x4e26d0 (`(r >> 8) % n`, no draw for n = 0):
+            // element i (from 1) swaps with element `gen(i + 1)`. Protector
+            // k then protects shuffled entity k mod n (0x4c7f20 each) [O].
+            // Two draws for 13's three elf_guild entities [R
+            // loadsteps13h-22716, site 0x4e26d0]. Both lists in id order [I].
+            if let Some(k) = p.str("protected_kingdom").and_then(|k| self.kingdom(&k)) {
+                protected.retain(|t| self.w.ents.get(t).is_some_and(|e| e.kingdom == Some(k)));
+            }
+            if protected.is_empty() {
+                return;
+            }
+            protected.sort_unstable();
+            for i in 1..protected.len() {
+                let n = i as u32 + 1;
+                let j = ((self.w.rng.next_raw() >> 8) % n) as usize;
+                protected.swap(i, j);
+            }
+            let mut protectors = self.tagged_raw(p, "protector_tag", "protector_raw");
+            protectors.sort_unstable();
+            for (k, id) in protectors.into_iter().enumerate() {
+                give(self.w, id, Order::Protect { target: protected[k % protected.len()], radius });
+            }
+            return;
+        }
         for id in self.tagged_raw(p, "protector_tag", "protector_raw") {
             let from = self.w.ents[&id].pos;
             let target = protected

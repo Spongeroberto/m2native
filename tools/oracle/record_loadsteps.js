@@ -29,6 +29,18 @@
 //      thiscall, ecx the network [O, REA]): the steps since the last such
 //      line, by site and in order (runs of one site; at most 50,000 runs,
 //      then 'cut'). The 'q' lines still count every step.
+//   {ev:"b", at:"quant", ...}  the same at the end of a quant whose steps
+//      since the last Build or quant line are not empty and a Build ran in
+//      it or the line before was a Build's (the load quant's tail).
+//   's' on every 'b' line: the synced state then.
+//   'place' / 'protect' lines: see the hooks below.
+//   'timers' on every 'b' line: the random-phase starts of scene.dll's
+//      periodic timers since the last line, by the caller of the check
+//      0x10013410 (thiscall: the timer, float period [O, REA decompile]; a
+//      timer of 0 starts, 0x10013300 drawing its phase), keyed
+//      'synced ' or 'std ' (whether the synced counter moved in the call)
+//      plus 'module:address of the return' plus '/period'. (Run H hooked
+//      0x10013300, whose only caller is 0x10013410, so it saw one key.)
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-loadsteps.jsonl', 'w');
@@ -88,7 +100,7 @@ for (const [name, pref, slotVa, list] of LIST) {
 }
 
 let d = {}, last = 'start', lastC = count();
-let sd = {}, seq = [], cut = 0;
+let sd = {}, seq = [], cut = 0, timers = {}, lastB = false;
 function settle() {
   const c = count();
   const dc = (c - lastC) >>> 0;
@@ -103,9 +115,10 @@ function settle() {
 }
 function mark(at, net) {
   settle();
-  out.write(JSON.stringify({ ev: 'b', at, net: net.toString(), t: now(), c: lastC, d: sd, seq, cut }) + '\n');
+  out.write(JSON.stringify({ ev: 'b', at, net: net.toString(), t: now(), c: lastC, s: synced.readU32(), d: sd, seq, cut, timers }) + '\n');
   out.flush();
-  sd = {}; seq = []; cut = 0;
+  sd = {}; seq = []; cut = 0; timers = {};
+  lastB = at !== 'quant';
 }
 // The candidates go to the file before any probe goes in, then each probe
 // is logged as it goes in, so a crash shows where.
@@ -121,6 +134,53 @@ for (const [at, site] of scanOnly ? [] : readers) {
   try { Interceptor.attach(at, function () { settle(); last = site; }); } catch (e) { bad.push(site + ':' + e); }
 }
 if (!scanOnly) {
+  const sc = Process.getModuleByName('scene.dll');
+  const check = sc.base.add(0x13410);
+  if (check.readU8() === 0x51 || check.readU8() === 0x83 || check.readU8() === 0x8b || check.readU8() === 0x55) {
+    Interceptor.attach(check, {
+      onEnter() {
+        if (this.context.ecx.readU32() !== 0) return;
+        const ra = this.returnAddress;
+        const m = Process.findModuleByAddress(ra);
+        const per = this.context.esp.add(4).readFloat();
+        this.k = (m ? m.name.split('.')[0] + ':0x' + ra.sub(m.base).add(0x10000000).toString(16) : ra.toString()) + '/' + per.toFixed(4);
+        this.c = count();
+      },
+      onLeave() {
+        if (this.k === undefined) return;
+        // Synced when the synced counter moved in the call; else the
+        // variable pointed at xRnd::std (rendering).
+        const k = (count() !== this.c ? 'synced ' : 'std ') + this.k;
+        timers[k] = (timers[k] || 0) + 1;
+      },
+    });
+  } else {
+    out.write(JSON.stringify({ ev: 'timers-skip', b: check.readU8() }) + '\n');
+  }
+  // 'place' (0x421ac0(entity, pos, origin), cdecl [O]) and 'protect'
+  // (0x4c7f20(entity, target), ecx the params [O]) lines: the positions
+  // (+0x54) of the entities and points, read only, for the order of the
+  // spawns and the protector-target pairs of a script's Protect entity.
+  const xy = (p) => { try { return [p.readFloat(), p.add(4).readFloat()]; } catch (e) { return null; } };
+  const arg = (ctx, i) => ctx.esp.add(4 + 4 * i).readPointer();
+  const exe = Process.getModuleByName('Majesty2.exe').base;
+  if (exe.add(0x21ac0).readU8() !== 0xcc) {
+    Interceptor.attach(exe.add(0x21ac0), {
+      onEnter() {
+        settle();
+        out.write(JSON.stringify({ ev: 'place', t: now(), c: lastC, s: synced.readU32(), e: xy(arg(this.context, 0).add(0x54)), p: xy(arg(this.context, 1)), o: xy(arg(this.context, 2)) }) + '\n');
+      },
+    });
+  }
+  if (exe.add(0xc7f20).readU8() !== 0xcc) {
+    Interceptor.attach(exe.add(0xc7f20), {
+      onEnter() {
+        settle();
+        const a0 = arg(this.context, 0), a1 = arg(this.context, 1);
+        out.write(JSON.stringify({ ev: 'protect', t: now(), c: lastC, s: synced.readU32(), a0: a0.isNull() ? null : xy(a0.add(0x54)), a1: a1.isNull() ? null : xy(a1.add(0x54)), a1raw: a1.toString() }) + '\n');
+      },
+    });
+  }
   const build = Process.getModuleByName('scene.dll').base.add(0xfaee0);
   Interceptor.attach(build, {
     onEnter() { this.net = this.context.ecx; mark('in', this.net); },
@@ -131,6 +191,8 @@ const nq = Process.getModuleByName('scene.dll').getExportByName('?NextQuant@eQua
 Interceptor.attach(nq, {
   onLeave() {
     settle();
+    if (lastB && seq.length) mark('quant', ptr(0));
+    lastB = false;
     last = 'quant';
     if (Object.keys(d).length) {
       out.write(JSON.stringify({ ev: 'q', t: now(), c: lastC, d }) + '\n');
