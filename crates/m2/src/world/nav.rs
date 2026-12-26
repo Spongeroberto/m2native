@@ -110,10 +110,35 @@ pub struct Nav {
     /// ([`legacy_grid`]): a world restored from such a save keeps that, and
     /// saves as version 36 so it is rebuilt the same way again.
     pub legacy_grid: bool,
+    /// Loaded as the port loaded maps before STATE_VERSION 38
+    /// ([`legacy_grass`]): a world restored from such a save keeps that,
+    /// and saves as version 37 (36 with `legacy_grid`).
+    pub legacy_grass: bool,
 }
 
 thread_local! {
     static LEGACY_GRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LEGACY_GRASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` (a map load) with the level load's grass clearing made as the
+/// port made it before STATE_VERSION 38: by the map's buildings, after the
+/// dummies' flattening, instead of by the buildground dummies as they
+/// flatten. The load's draws differ where the two give other counts
+/// (single_01: 14,338 against 19,593), and with them the networks' build a
+/// save's network changes were made against.
+pub fn legacy_grass<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let was = LEGACY_GRASS.with(|c| c.replace(on));
+    let r = f();
+    LEGACY_GRASS.with(|c| c.set(was));
+    r
+}
+
+/// Whether the load running on this thread clears grass as before
+/// STATE_VERSION 38 (also under [`legacy_grid`], as every save before 37
+/// was made so).
+pub fn legacy_grass_on() -> bool {
+    LEGACY_GRASS.with(|c| c.get()) || LEGACY_GRID.with(|c| c.get())
 }
 
 /// Run `f` (a map load) with the networks built as the port built them
@@ -132,6 +157,36 @@ pub fn legacy_grid<T>(on: bool, f: impl FnOnce() -> T) -> T {
 /// Whether the load running on this thread builds as before STATE_VERSION 37.
 pub fn legacy() -> bool {
     LEGACY_GRID.with(|c| c.get())
+}
+
+/// The order the map's zones come out of the path storage (`PathStorage`,
+/// scene.dll), which Build's zone gathering 0x100fad50 walks with
+/// `eArea::Intersect` over the whole world [O, REA decompile]: the storage
+/// is a point quadtree of 7 levels over the world box (0x1010de10 ->
+/// 0x1010a8e0 / 0x1010b060), each zone in the one leaf of its box's centre
+/// ((min + max) * 0.5, 0x10109f80; GetLeafIndex 0x100131d0: trunc(64 * (p
+/// - min) / side), clamped), the leaves walked depth first, children in
+/// the order (x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1) (0x1010aa20),
+/// a leaf's zones in the order they went in (0x1010ac00 appends). So the
+/// outlines, in load order, sorted by their leaf's Z order [R
+/// loadsteps13g-30768: 13_giant_ogre's 454 polygon obstacles come in this
+/// order, with the world box as the storage's (I: its Create call is not
+/// traced)]. Returns the outline indices in that order.
+pub fn storage_order(world: [f32; 4], outlines: &[Outline]) -> Vec<usize> {
+    let n = 64.0f32;
+    let cell = |p: f32, lo: f32, side: f32| ((n * (p - lo)) / side).trunc().clamp(0.0, n - 1.0) as u32;
+    let key = |o: &Outline| {
+        let (mut lo, mut hi) = (V2::new(f32::MAX, f32::MAX), V2::new(f32::MIN, f32::MIN));
+        for v in &o.verts {
+            lo = V2::new(lo.x.min(v.x), lo.y.min(v.y));
+            hi = V2::new(hi.x.max(v.x), hi.y.max(v.y));
+        }
+        let (x, y) = (cell((lo.x + hi.x) * 0.5, world[0], world[2] - world[0]), cell((lo.y + hi.y) * 0.5, world[1], world[3] - world[1]));
+        (0..6).fold(0u32, |k, b| k | ((x >> b) & 1) << (2 * b) | ((y >> b) & 1) << (2 * b + 1))
+    };
+    let mut order: Vec<usize> = (0..outlines.len()).collect();
+    order.sort_by_key(|&i| key(&outlines[i]));
+    order
 }
 
 /// A network other than "medium", with the index each "medium" obstacle
@@ -232,12 +287,23 @@ impl Nav {
     /// synced generator at level load, radius in the recorded inputs 1.0,
     /// 0.8, 0.5, 1.0, 1.5, 1.0, 1.5 [R m2oracle-pnet]). Each obstacle has
     /// its class's cost in each network's profile ([`class_cost`]).
-    pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Nav, Vec<Option<u32>>) {
+    /// `actors`, by outline (empty: none), marks an outline whose owner is
+    /// an actor: as 0x100fad50 gathers the map's zones, 0x100f9fa0 gives its
+    /// obstacle the unit bit (flag 2) in every network but
+    /// "dont_delete_modify" [R loadsteps13g-30768: 13_giant_ogre's 29
+    /// building obstacles carry it in the other six; I: the eHandle test
+    /// that leaves the first out is not traced]. Not for a load of a save
+    /// before STATE_VERSION 38.
+    pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], actors: &[bool], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Nav, Vec<Option<u32>>) {
         // The obstacles take no draws, so the seven networks get theirs at
         // once; the builds then draw in name order as the game's do.
         let legacy = LEGACY_GRID.with(|c| c.get());
+        let old = legacy_grass_on();
+        let order = if old { (0..outlines.len()).collect() } else { storage_order(world, outlines) };
+        let actors = if old { &[][..] } else { actors };
+        let order = &order;
         let mut nets: Vec<_> = std::thread::scope(|sc| {
-            let hs: Vec<_> = NETWORKS.iter().enumerate().map(|(k, &(_, r))| sc.spawn(move || Self::network(world, k, r, outlines, terrain, legacy))).collect();
+            let hs: Vec<_> = NETWORKS.iter().enumerate().map(|(k, &(_, r))| sc.spawn(move || Self::network(world, k, r, outlines, order, actors, terrain, legacy))).collect();
             hs.into_iter().map(|h| h.join().expect("network obstacles")).collect()
         });
         let mut kept = None;
@@ -256,11 +322,11 @@ impl Nav {
             .map(|(s, sidx)| Shadow { net: s, links: idx.iter().zip(&sidx).filter_map(|(a, b)| Some(((*a)?, (*b)?))).collect() })
             .collect();
         let areas = idx.iter().zip(outlines).filter_map(|(i, o)| Some(((*i)?, o.ccw_shape(false).map(|_| o.ccw_verts())?))).collect();
-        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas, base: None, legacy_grid: legacy }, idx)
+        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas, base: None, legacy_grid: legacy, legacy_grass: legacy_grass_on() }, idx)
     }
 
     /// One network with its obstacles, not built yet.
-    fn network(world: [f32; 4], k: usize, radius: f32, outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, legacy: bool) -> (Network, usize, Vec<Option<u32>>) {
+    fn network(world: [f32; 4], k: usize, radius: f32, outlines: &[Outline], order: &[usize], actors: &[bool], terrain: Option<&m2_sim::terrain::Field>, legacy: bool) -> (Network, usize, Vec<Option<u32>>) {
         // Build 0x100faee0 [O, REA instructions]: ftol((max - min) / S + 1)
         // in x87 precision, so a side of a whole number of blocks gets one
         // more (13_giant_ogre's 400 m: 41 blocks, not 40 [R pnet13-25476]).
@@ -292,12 +358,16 @@ impl Nav {
             pending: Vec::new(),
         };
         let mut n = 0;
-        let mut idx = Vec::with_capacity(outlines.len());
-        for o in outlines {
+        let mut idx = vec![None; outlines.len()];
+        for &oi in order {
+            let o = &outlines[oi];
             let c = costs(k, o.class);
             let i = if c[0] == 0.0 { None } else { o.ccw_shape(legacy).and_then(|s| net.insert_shape(&s, &c, false)).map(|i| i as u32) };
             n += i.is_some() as usize;
-            idx.push(i);
+            if let Some(i) = i.filter(|_| k != 0 && actors.get(oi) == Some(&true)) {
+                net.obstacles[i as usize].flags |= 2;
+            }
+            idx[oi] = i;
         }
         if let Some(f) = terrain {
             n += f.insert_regions(&mut net, &[default_profile()]);
@@ -423,7 +493,7 @@ impl Nav {
     /// No network (straight paths only).
     #[cfg(test)]
     pub fn none(pather: [f32; 4]) -> Nav {
-        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new(), base: None, legacy_grid: false }
+        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new(), base: None, legacy_grid: false, legacy_grass: legacy_grass_on() }
     }
 
     /// Inside an entity obstacle. The terrain regions (owned boxes) are
@@ -988,7 +1058,7 @@ mod tests {
     #[test]
     fn paths_go_around_an_obstacle() {
         let mut rng = Lcg::new(1);
-        let (nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[square(50.0, 50.0, 10.0)], None, &mut rng);
+        let (nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[square(50.0, 50.0, 10.0)], &[], None, &mut rng);
         assert_eq!(nav.obstacles, 1);
         assert!(nav.blocked(V2::new(50.0, 50.0)));
         assert!(!nav.blocked(V2::new(20.0, 20.0)));
@@ -1011,7 +1081,7 @@ mod tests {
     #[test]
     fn raised_and_removed_obstacles_change_paths() {
         let mut rng = Lcg::new(7);
-        let (mut nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[], None, &mut rng);
+        let (mut nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[], &[], None, &mut rng);
         let (a, b) = (V2::new(30.0, 20.0), V2::new(70.0, 20.0));
         let straight = length(&nav.path(a, b, PROFILE_RADIUS).unwrap());
         assert!((straight - 40.0).abs() < 0.5, "{straight}");
@@ -1043,7 +1113,7 @@ mod tests {
     #[test]
     fn actor_obstacles_block_as_units() {
         let mut rng = Lcg::new(9);
-        let (mut nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[], None, &mut rng);
+        let (mut nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[], &[], None, &mut rng);
         let ids = nav.insert(&[wall(50.0)], true);
         let net = nav.net.as_ref().unwrap();
         assert_eq!(net.obstacles[ids[0] as usize].flags & 2, 2);

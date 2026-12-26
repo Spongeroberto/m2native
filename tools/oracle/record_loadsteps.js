@@ -24,6 +24,11 @@
 //   {ev:"q", t, c, d:{site:n}}            each quant whose counter moved
 //                                         (site = module:address of the load)
 //   {ev:"reset", t, from, c}              the counter was set back (seeding)
+//   {ev:"b", at:"in"|"out", net, t, c, d:{site:n}, seq:[[site,n]...]}
+//      at the entry and return of each path network Build (scene 0x100faee0,
+//      thiscall, ecx the network [O, REA]): the steps since the last such
+//      line, by site and in order (runs of one site; at most 50,000 runs,
+//      then 'cut'). The 'q' lines still count every step.
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-loadsteps.jsonl', 'w');
@@ -83,11 +88,24 @@ for (const [name, pref, slotVa, list] of LIST) {
 }
 
 let d = {}, last = 'start', lastC = count();
+let sd = {}, seq = [], cut = 0;
 function settle() {
   const c = count();
   const dc = (c - lastC) >>> 0;
   if (dc > 0x1000000) { out.write(JSON.stringify({ ev: 'reset', t: now(), from: lastC, c }) + '\n'); lastC = c; return; }
-  if (dc) { d[last] = (d[last] || 0) + dc; lastC = c; }
+  if (dc) {
+    d[last] = (d[last] || 0) + dc;
+    sd[last] = (sd[last] || 0) + dc;
+    const r = seq.length ? seq[seq.length - 1] : null;
+    if (r && r[0] === last) r[1] += dc; else if (seq.length < 50000) seq.push([last, dc]); else cut += dc;
+    lastC = c;
+  }
+}
+function mark(at, net) {
+  settle();
+  out.write(JSON.stringify({ ev: 'b', at, net: net.toString(), t: now(), c: lastC, d: sd, seq, cut }) + '\n');
+  out.flush();
+  sd = {}; seq = []; cut = 0;
 }
 // The candidates go to the file before any probe goes in, then each probe
 // is logged as it goes in, so a crash shows where.
@@ -101,6 +119,13 @@ for (const [at, site] of scanOnly ? [] : readers) {
   out.write(JSON.stringify({ ev: 'attach', site }) + '\n');
   out.flush();
   try { Interceptor.attach(at, function () { settle(); last = site; }); } catch (e) { bad.push(site + ':' + e); }
+}
+if (!scanOnly) {
+  const build = Process.getModuleByName('scene.dll').base.add(0xfaee0);
+  Interceptor.attach(build, {
+    onEnter() { this.net = this.context.ecx; mark('in', this.net); },
+    onLeave() { mark('out', this.net); },
+  });
 }
 const nq = Process.getModuleByName('scene.dll').getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ');
 Interceptor.attach(nq, {

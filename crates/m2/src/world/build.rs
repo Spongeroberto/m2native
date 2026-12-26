@@ -459,14 +459,25 @@ impl GrassGrid {
 /// while the grass manager is active: here, when the map has a `.grass`
 /// [I]; WorldToCell is taken as floor(p / cell) [I]. Returns the draws.
 pub fn clear_grass(g: Option<&GrassGrid>, e: &super::Ent, rng: &mut m2_sim::num::Lcg) -> u32 {
-    let (Some(g), Some([cx, cy, ex, ey])) = (g, e.def.build_area) else { return 0 };
-    let l = (e.fwd.x * e.fwd.x + e.fwd.y * e.fwd.y).sqrt();
-    let f = if l > 1e-6 { V2::new(e.fwd.x / l, e.fwd.y / l) } else { V2::new(1.0, 0.0) };
+    let Some(area) = e.def.build_area else { return 0 };
+    clear_grass_at(g, e.pos, e.fwd, area, e.def.build_axis, rng)
+}
+
+/// [`clear_grass`] for a `build_area` box `area` (centre and half sizes in
+/// the owner's frame) of an owner at `pos` facing `fwd`, turned by `axis`.
+/// At load the map's buildground dummies clear it, each at the end of its
+/// flatten, and the map's buildings do not [R loadsteps13-44820: 13's 31
+/// dummies make the game's 11,666 draws at 0x545cbc, where its buildings'
+/// areas make 10,993; single_03's 22 make its 14,066 either way].
+pub fn clear_grass_at(g: Option<&GrassGrid>, pos: V2, fwd: V2, area: [f32; 4], axis: [f32; 2], rng: &mut m2_sim::num::Lcg) -> u32 {
+    let (Some(g), [cx, cy, ex, ey]) = (g, area) else { return 0 };
+    let l = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
+    let f = if l > 1e-6 { V2::new(fwd.x / l, fwd.y / l) } else { V2::new(1.0, 0.0) };
     let s = V2::new(-f.y, f.x);
-    let c = V2::new(e.pos.x + f.x * cx + s.x * cy, e.pos.y + f.y * cx + s.y * cy);
+    let c = V2::new(pos.x + f.x * cx + s.x * cy, pos.y + f.y * cx + s.y * cy);
     // The box is the world box of the zone's obb2, turned by its `axis`
     // (logovo_ogre's build_area has axis (0, -1)) [O, 0x54e8b0].
-    let [ax, ay] = e.def.build_axis;
+    let [ax, ay] = axis;
     let a = V2::new(f.x * ax + s.x * ay, f.y * ax + s.y * ay);
     let b = V2::new(-a.y, a.x);
     let hx = a.x.abs() * ex + b.x.abs() * ey;

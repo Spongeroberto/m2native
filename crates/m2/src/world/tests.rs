@@ -3531,11 +3531,113 @@ fn install_v36_save_restores_on_the_old_grid() {
     assert_eq!(side(&new), (31, 31));
     edit(&mut new);
     let v37 = new.state().unwrap();
-    assert_eq!(super::save::state_head_version(&v37).unwrap().2, 37);
+    assert_eq!(super::save::state_head_version(&v37).unwrap().2, super::save::STATE_VERSION);
     let r = World::restore(vfs, 0.0, &v37).unwrap();
     assert!(!r.nav.legacy_grid && side(&r) == (31, 31));
 }
 
+/// The level load's grass clearing (0x545980, site 0x545cbc) comes from
+/// the map's buildground dummies, each at the end of its flatten: 11,666
+/// draws on 13_giant_ogre [R loadsteps13-44820] and 14,066 on single_03
+/// [R av2-9676]; the map's buildings would make 10,993 on 13.
+#[test]
+fn install_load_grass_draws_come_from_the_dummies() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    for (dir, want) in [("map/campaign_01/13_giant_ogre", 11_666), ("map/single_missions/single_03", 14_066)] {
+        let g = super::build::GrassGrid::load(&vfs, dir);
+        let mut rng = m2_sim::num::Lcg::new(1);
+        for f in [format!("{dir}/map"), super::mission_file(&vfs, dir)] {
+            if !vfs.exists(&f) {
+                continue;
+            }
+            for me in m2_world::Instances::parse(&m2_sdl::parse(&vfs.read(&f).unwrap()).unwrap()).entities {
+                let (Some(gb), Some([x, y])) = (me.build_ground, me.xy) else { continue };
+                let r = me.matrix(0.0).rows[0];
+                let l = (r[0] * r[0] + r[1] * r[1]).sqrt().max(1e-6);
+                let k = if me.scale_given { me.scale } else { 1.0 };
+                let area = [gb[0] * k, gb[1] * k, gb[2] * k, gb[3] * k];
+                super::build::clear_grass_at(g.as_ref(), V2::new(x, y), V2::new(r[0] / l, r[1] / l), area, [gb[4], gb[5]], &mut rng);
+            }
+        }
+        assert_eq!(rng.counter, want, "{dir}");
+    }
+}
+
+/// A save below STATE_VERSION 38 was made on a map load whose grass was
+/// cleared by the map's buildings (single_01: 14,338 draws, where its 27
+/// buildground dummies make 19,593), so its networks were built from
+/// another generator state: it is restored with that load, so its network
+/// changes apply, runs on as the world it was saved from, and saves as 37
+/// again. A save of the current load is 38.
+#[test]
+fn install_v37_save_restores_with_the_old_grass() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let map = "map/single_missions/single_01";
+    let edit = |w: &mut World| {
+        let k = w.player.unwrap();
+        let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+        raise(w, "market", V2::new(c.x + 30.0, c.y), k);
+        for _ in 0..(5 * 1000 / TICK_MS) {
+            w.quant(TICK_MS);
+        }
+        assert!(w.nav.edited);
+    };
+    let mut old = super::nav::legacy_grass(true, || World::load(vfs.clone(), map, 0.0, 1)).unwrap();
+    let new = World::load(vfs.clone(), map, 0.0, 1).unwrap();
+    assert!(old.nav.legacy_grass && !new.nav.legacy_grass);
+    assert_ne!(old.rng, new.rng, "the two loads draw alike");
+    edit(&mut old);
+    let v37 = old.state().unwrap();
+    assert_eq!(super::save::state_head_version(&v37).unwrap().2, 37);
+    let mut r = World::restore(vfs.clone(), 0.0, &v37).unwrap();
+    assert!(r.nav.legacy_grass && !r.nav.legacy_grid);
+    assert_eq!(super::save::state_head_version(&r.state().unwrap()).unwrap().2, 37);
+    let pos = |x: &World| x.ents.values().map(|e| (e.id, e.pos.x.to_bits(), e.pos.y.to_bits())).collect::<Vec<_>>();
+    for _ in 0..(10 * 1000 / TICK_MS) {
+        old.quant(TICK_MS);
+        r.quant(TICK_MS);
+    }
+    assert_eq!(old.rng, r.rng);
+    assert!(pos(&old) == pos(&r), "the restored v37 world went astray");
+    let mut new = new;
+    edit(&mut new);
+    let v38 = new.state().unwrap();
+    assert_eq!(super::save::state_head_version(&v38).unwrap().2, 38);
+    let r = World::restore(vfs, 0.0, &v38).unwrap();
+    assert!(!r.nav.legacy_grass);
+}
+
+/// The level load's draws up to the first path network build, in the
+/// game's order [R loadsteps13g-30768, 13_giant_ogre]: from the game's
+/// generator (state 78,227,703 at counter 0, 2 Periodic draws before the
+/// load) the entities' views and polyhedra, then the 71 fx sprite starts
+/// (14,054), then each entity's notify 7 in load order: dummies' grass,
+/// FX delays and script frames (11,780), reaching the game's state at its
+/// first Build, 4,070,352,907, and its state after the seventh.
+#[test]
+fn install_load_draws_reach_the_first_build_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut seed = m2_sim::num::Lcg::new(78_227_703);
+    seed.next_raw();
+    seed.next_raw();
+    World::load(Arc::new(vfs), "map/campaign_01/13_giant_ogre", 0.0, seed.state).unwrap();
+    let (poly, grass, state, c1, s1) = super::LOAD_DRAWS.with(|c| c.get());
+    assert_eq!((poly, grass - poly, state), (14_054, 11_780, 4_070_352_907));
+    // Then the seven networks' BSP draws block by block as the game's,
+    // with the zones in the path storage's order and the actors' unit bit
+    // (Nav::build), to the game's state after its last Build.
+    assert_eq!((c1 + 2, s1), (161_428, 996_911_139));
+    // The same from run pnet13-25476's seed (69,835,312): 26,046 and
+    // 963,422,610 at the first Build, 161,198 and 3,598,390,626 after the
+    // last [R].
+    let mut seed = m2_sim::num::Lcg::new(69_835_312);
+    seed.next_raw();
+    seed.next_raw();
+    World::load(Arc::new(m2_game::install::vfs().unwrap()), "map/campaign_01/13_giant_ogre", 0.0, seed.state).unwrap();
+    let (_, grass, state, c1, s1) = super::LOAD_DRAWS.with(|c| c.get());
+    assert_eq!((grass + 2, state, c1 + 2, s1), (26_046, 963_422_610, 161_198, 3_598_390_626));
+}
 
 /// The game's summon in 21_gasterbaters [R lords-33436, `record_lords.js`]:
 /// mission 12's level-14 warrior from a hall of lords put down at (43, 22)
