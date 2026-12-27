@@ -343,7 +343,8 @@ impl Dialog {
     /// `s_buttonPassed` + `_f` (state 0) or `_n`, `_h`, `_n` and `_d`, the
     /// opened button's the same from `s_buttonActive` [R lords13 cmap2/
     /// cmap3 for the textures, visibility, activity and places; the
-    /// pressed `_n` is by elimination of the four suffixes, I].
+    /// pressed `_n` is by elimination of the four suffixes]. The names are
+    /// `texture_units.xml` units on the `but_cmap*` atlases (cmp_icons.dds).
     fn place_battles(&mut self, gui: &Gui, ci: usize) {
         let _ = gui;
         let (Some(c), Some(p)) = (self.campaigns.get(ci).cloned(), self.progress.clone()) else { return };

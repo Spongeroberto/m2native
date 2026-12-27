@@ -867,6 +867,18 @@ mod tests {
         let at = |k: usize| { let b = m.dlg.win.root.find(&format!("battle_{k}")).unwrap(); (b.props.int("left"), b.props.int("top")) };
         assert_eq!([at(2), at(3), at(4), at(5), at(6), at(7), at(8), at(9), at(10), at(11), at(12)],
             [(604, 304), (895, 325), (988, 274), (1085, 344), (393, 229), (1004, 403), (733, 279), (306, 331), (458, 357), (345, 466), (529, 418)]);
+        // The names are texture units of `texture_units.xml` (atlases
+        // `but_cmap` = cmp_icons.dds and the expansions' `but_cmap2..4`),
+        // so every button draws: no missing texture.
+        gui.missing.clear();
+        let list = m.dlg.draw(&mut gui, &vfs);
+        let icons = list.cmds.iter().filter(|c| matches!(c, m2_ui::draw::DrawCmd::Quad(q) if q.texture.to_ascii_lowercase().contains("cmp_icons"))).count();
+        assert!(icons >= 7, "{icons} quads from cmp_icons");
+        let missing: Vec<&String> = gui.missing.iter().filter(|t| t.to_ascii_lowercase().contains("cmap")).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+        let units = |n: &str| gui.skin.units.get(n).map(|u| (u.file.clone(), u.tuv));
+        assert_eq!(units("BUT_CMAP_02_TRADEPOSTS_F"), Some(("BUT_CMAP".into(), 33)));
+        assert_eq!(units("BUT_CMAP_08_DRAGON_N"), Some(("BUT_CMAP".into(), 7)));
         let _ = std::fs::remove_dir_all(&store.profile);
     }
 
