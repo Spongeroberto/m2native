@@ -41,6 +41,9 @@ pub trait Mover {
     fn status(&self, h: MoveHandle) -> u32;
     /// Stop + Release.
     fn stop(&mut self, h: MoveHandle);
+    /// The synced generator (`xRnd::randomizer`): a task's own draws and
+    /// its walk's path costs come from the one stream, in order.
+    fn rng(&mut self) -> &mut m2_sim::num::Lcg;
 }
 
 /// Status mapping shared by Walk (0x5243b0) and Rotate (0x51cad0).
@@ -271,6 +274,7 @@ pub(super) mod tests {
         pub stops: Vec<MoveHandle>,
         pub next: MoveHandle,
         pub st: u32,
+        pub rng: m2_sim::num::Lcg,
     }
     impl Mover for FakeMover {
         fn walk(&mut self, p: P2, d: f32) -> MoveHandle {
@@ -288,6 +292,9 @@ pub(super) mod tests {
         }
         fn stop(&mut self, h: MoveHandle) {
             self.stops.push(h);
+        }
+        fn rng(&mut self) -> &mut m2_sim::num::Lcg {
+            &mut self.rng
         }
     }
 

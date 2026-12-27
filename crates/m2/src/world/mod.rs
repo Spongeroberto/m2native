@@ -239,6 +239,13 @@ pub struct Ent {
     /// none and start a new one.
     #[serde(default)]
     pub beh: Option<Behaviour>,
+    /// It has had its first quant, the one that starts its zone timer,
+    /// picks its first idle clip and runs its behaviour's first update at
+    /// its place in the list (`World::first_quant`); a new entity's comes
+    /// in the quant after the one that made it [R q15-13-33936]. Saves made
+    /// before it have only quanted entities.
+    #[serde(default = "yes")]
+    pub quanted: bool,
     /// Building +0xc0, the health percent the last health update stored
     /// (`building::HpTracker`); NaN until the first building quant.
     pub hp_last: f32,
@@ -1137,6 +1144,7 @@ impl World {
             ruined: None,
             tower: Default::default(),
             beh: None,
+            quanted: true,
             hp_last: f32::NAN,
             mood: 80.0,
             mood_factor: 1.0,
@@ -1651,6 +1659,7 @@ impl World {
             ruined: None,
             tower: Default::default(),
             beh: None,
+            quanted: false,
             hp_last: f32::NAN,
             mood: 80.0,
             mood_factor: 1.0,
@@ -1959,12 +1968,18 @@ impl World {
         // first quant ran at their place in the quant list are done.
         ids.retain(|id| *id < new_from);
         let think: Vec<Id> = ids.iter().copied().filter(|id| !early.contains(id)).collect();
-        // Guard towers' behaviours quant with them, in id (load) order [I].
-        let towers: Vec<Id> = self.ents.iter().filter(|(i, e)| **i < new_from && e.alive && tower_behaviour(&e.def).is_some() && !early.contains(i)).map(|(i, _)| *i).collect();
+        // Guard towers' behaviours quant with them, in id (load) order [I];
+        // so do the first quants of entities made since the last quant.
+        let towers: Vec<Id> = self.ents.iter().filter(|(i, e)| **i < new_from && e.alive && (e.quanted && tower_behaviour(&e.def).is_some() || !e.quanted && e.unit.is_none()) && !early.contains(i)).map(|(i, _)| *i).collect();
         let mut all: Vec<Id> = think.iter().chain(&towers).copied().collect();
         all.sort_unstable();
+        let mut firsts = Vec::new();
         for id in all {
-            if self.ents.get(&id).is_some_and(|e| e.unit.is_some()) {
+            let Some(e) = self.ents.get(&id) else { continue };
+            if !e.quanted {
+                self.first_quant(id, now, delta, &hits);
+                firsts.push(id);
+            } else if e.unit.is_some() {
                 self.unit_think(id, now, &hits);
             } else {
                 self.tower_think(id, now);
@@ -2005,7 +2020,9 @@ impl World {
         }
         // AnimationsFSM's idle loop, after the legs moved.
         for &id in &think {
-            self.idle_anims(id, delta);
+            if !firsts.contains(&id) {
+                self.idle_anims(id, delta);
+            }
         }
     }
 
@@ -2016,13 +2033,11 @@ impl World {
         let Some(mut b) = e.beh.take().or_else(|| tower_behaviour(&e.def).map(Behaviour::new)) else { return };
         let set = self.behaviour_set;
         let speed = self.clock.speed;
-        let mut rng = self.rng;
         {
             let mut env = ai::UnitEnv { w: self, id };
-            let mut cx = Ctx { now, speed, rng: &mut rng, set: &set, motivator: None, modifiers: None, env: &mut env };
+            let mut cx = Ctx { now, speed, set: &set, motivator: None, modifiers: None, env: &mut env };
             b.on_quant(&mut cx);
         }
-        self.rng = rng;
         if let Some(e) = self.ents.get_mut(&id) {
             e.beh = Some(b);
         }
@@ -2074,10 +2089,9 @@ impl World {
             let sleeping = self.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::Sleep);
             // Event 0x6ad121 (mana lowered) for the mana reflex.
             let mana_ev = self.ents.get_mut(&id).is_some_and(|e| std::mem::take(&mut e.fighter.mana_dropped));
-            let mut rng = self.rng;
             {
                 let mut env = ai::UnitEnv { w: self, id };
-                let mut cx = Ctx { now, speed, rng: &mut rng, set: &set, motivator: mot.as_mut(), modifiers: mods.as_ref(), env: &mut env };
+                let mut cx = Ctx { now, speed, set: &set, motivator: mot.as_mut(), modifiers: mods.as_ref(), env: &mut env };
                 let gate = |b: &Behaviour, cx: &Ctx<ai::UnitEnv>| ReflexGate {
                     game_mode: true,
                     in_safety_mode: b.is_safety_mode,
@@ -2124,7 +2138,6 @@ impl World {
                 }
                 b.on_quant(&mut cx);
             }
-            self.rng = rng;
         }
         if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
             u.behaviour = b;
@@ -2583,6 +2596,10 @@ pub struct LoadTail {
     pub units_from: Id,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// A guard tower's behaviour def (the only building Behaviour the port
 /// quants, `World::tower_think`).
 pub fn tower_behaviour(d: &DefData) -> Option<&m2_game::behaviour::data::BehaviourDef> {
@@ -2661,21 +2678,40 @@ impl World {
         }
         let vfs = self.vfs.clone();
         let hits = self.hits.clone();
-        let spawned: Vec<(Id, String)> = self.ents.range(t.units_from..).filter(|(_, e)| e.unit.is_some()).map(|(i, e)| (*i, e.def.name.clone())).collect();
-        for (id, name) in spawned {
-            let zones = LoadTail::flags(&self.defs.load_draws(&vfs, &name)) & LoadTail::ZONES != 0;
-            for slot in self.defs.quant_slots(&vfs, &name) {
-                match slot {
-                    defs::QuantSlot::Zones if zones => {
-                        self.rng.next_raw();
-                    }
-                    defs::QuantSlot::Zones => {}
-                    defs::QuantSlot::Anims => self.idle_anims(id, delta),
-                    defs::QuantSlot::Behaviour => self.unit_think(id, now, &hits),
-                }
-            }
+        let _ = vfs;
+        let spawned: Vec<Id> = self.ents.range(t.units_from..).filter(|(_, e)| e.unit.is_some() && !e.quanted).map(|(i, _)| *i).collect();
+        for id in spawned {
+            self.first_quant(id, now, delta, &hits);
             done.push(id);
         }
         (true, done)
+    }
+
+    /// An entity's first quant at its place in the list: its extenders in
+    /// its def's order, each as it starts (a `creatures_anim` idle time,
+    /// the zone timer's start, the first idle clip, the behaviour's first
+    /// update) [R run L, q15-13-33936].
+    fn first_quant(&mut self, id: Id, now: i64, delta: f32, hits: &[(Id, Id, f32)]) {
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        e.quanted = true;
+        let name = e.def.name.clone();
+        let unit = e.unit.is_some();
+        let vfs = self.vfs.clone();
+        let f = LoadTail::flags(&self.defs.load_draws(&vfs, &name));
+        if f & LoadTail::ANIM != 0 {
+            self.rng.next_raw();
+        }
+        for slot in self.defs.quant_slots(&vfs, &name) {
+            match slot {
+                defs::QuantSlot::Zones if f & LoadTail::ZONES != 0 => {
+                    self.rng.next_raw();
+                }
+                defs::QuantSlot::Zones => {}
+                defs::QuantSlot::Anims if unit => self.idle_anims(id, delta),
+                defs::QuantSlot::Behaviour if unit => self.unit_think(id, now, hits),
+                defs::QuantSlot::Behaviour if tower_behaviour(&self.ents[&id].def).is_some() => self.tower_think(id, now),
+                _ => {}
+            }
+        }
     }
 }

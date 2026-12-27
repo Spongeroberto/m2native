@@ -57,9 +57,9 @@ impl RandomWalkTask {
         self.min != -1.0 && self.max != -1.0 && self.min <= self.max && self.max > 0.0
     }
     /// OnStart: centre = owner position, walk to [`ring_point`] (2 draws).
-    pub fn on_start(&mut self, owner: P2, rng: &mut Lcg, mover: &mut dyn Mover) {
+    pub fn on_start(&mut self, owner: P2, mover: &mut dyn Mover) {
         self.center = owner;
-        let p = ring_point(rng, self.center, self.min, self.max);
+        let p = ring_point(mover.rng(), self.center, self.min, self.max);
         self.walk = WalkTask::new(WalkParams::to(p));
         self.walk.on_start(mover);
     }
@@ -141,8 +141,8 @@ impl HuntingTask {
     /// OnStart 0x515840: walk to a ring point around the owner with
     /// `m2HuntingTask_MinDistance`/`MaxDistance` (12/20), distance −1,
     /// stop 1. Two draws.
-    pub fn on_start(&mut self, owner: P2, min: f32, max: f32, rng: &mut Lcg, mover: &mut dyn Mover) {
-        let p = ring_point(rng, owner, min, max);
+    pub fn on_start(&mut self, owner: P2, min: f32, max: f32, mover: &mut dyn Mover) {
+        let p = ring_point(mover.rng(), owner, min, max);
         let mut w = WalkTask::new(WalkParams::to(p));
         w.on_start(mover);
         self.sub = Some(RoamSub::Walk(w));
@@ -201,13 +201,13 @@ impl SearchAdventureTask {
     /// OnStart 0x51dbd0: walk to a ring point around the owner (2 draws),
     /// play the start sound (0x680820), then the elixir draw (1 draw,
     /// unconditional). Returns whether to drink a type-6 elixir.
-    pub fn on_start(&mut self, owner: P2, radii: (f32, f32), rng: &mut Lcg, mover: &mut dyn Mover) -> bool {
+    pub fn on_start(&mut self, owner: P2, radii: (f32, f32), mover: &mut dyn Mover) -> bool {
         let (min, max) = Self::radii(radii.0, radii.1);
-        let p = ring_point(rng, owner, min, max);
+        let p = ring_point(mover.rng(), owner, min, max);
         let mut w = WalkTask::new(WalkParams::to(p));
         w.on_start(mover);
         self.sub = Some(RoamSub::Walk(w));
-        adventure_elixir_roll(rng)
+        adventure_elixir_roll(mover.rng())
     }
 
     /// Process 0x51db30 with `m2SearchAdventureTask_UpdateTime` (0.5).
@@ -245,11 +245,10 @@ mod tests {
         assert!(r.validate());
         r.min = 16.0;
         assert!(!r.validate());
-        let mut m = FakeMover::default();
-        let mut rng = Lcg::new(5);
+        let mut m = FakeMover { rng: Lcg::new(5), ..Default::default() };
         r.min = 10.0;
-        r.on_start((0.0, 0.0), &mut rng, &mut m);
-        assert_eq!(rng.counter, 2);
+        r.on_start((0.0, 0.0), &mut m);
+        assert_eq!(m.rng.counter, 2);
         r.reset();
         assert_eq!((r.min, r.max), (-1.0, -1.0));
     }
@@ -287,14 +286,13 @@ mod tests {
     #[test]
     fn search_adventure_start_draws() {
         let mut s = SearchAdventureTask::default();
-        let mut m = FakeMover::default();
-        let mut rng = Lcg::new(42);
-        let mut probe = rng;
+        let mut m = FakeMover { rng: Lcg::new(42), ..Default::default() };
+        let mut probe = m.rng;
         probe.next_raw();
         probe.next_raw();
         let want = probe.unit() <= 0.5;
-        assert_eq!(s.on_start((5.0, 5.0), (15.0, 10.0), &mut rng, &mut m), want);
-        assert_eq!(rng.counter, 3);
+        assert_eq!(s.on_start((5.0, 5.0), (15.0, 10.0), &mut m), want);
+        assert_eq!(m.rng.counter, 3);
         assert_eq!(SearchAdventureTask::radii(15.0, 10.0), (10.0, 15.0));
         assert!(matches!(s.sub, Some(RoamSub::Walk(_))));
     }

@@ -12,10 +12,11 @@
 //! buffs, healing others, repairs, waypoints) never evaluate, so the
 //! behaviour falls through to the ones it can.
 //!
-//! Task internals draw from `World::task_rng`: the behaviour's own
-//! generator is borrowed by its `Ctx` for the whole quant, so the two
-//! cannot be the same object here (the game draws both from one
-//! generator; the order of draws is the same, the stream is not).
+//! Task internals draw from the synced generator `World::rng`, as the
+//! game's do (run L's guard routes, 0x56e2a4 / 0x527dfc, are synced
+//! draws [R]): the behaviour's `Ctx` reaches it through the unit port, so
+//! the behaviour's, the tasks' and the walks' draws are one stream in
+//! order. (`World::task_rng` is kept for older saves and no longer drawn.)
 
 use m2_game::behaviour::ids::{notify, Ask, ElixirType, EntityId, ModeTag, Strategy, TaskKind, TaskStatus};
 use m2_game::behaviour::ports::{DynamicParams, PartyPort, TaskParams, TaskPort, UnitPort};
@@ -195,6 +196,9 @@ pub struct WMover<'a> {
 }
 
 impl Mover for WMover<'_> {
+    fn rng(&mut self) -> &mut Lcg {
+        self.pass.rng
+    }
     fn walk(&mut self, point: P2, distance: f32) -> MoveHandle {
         let dest = V2::new(point.0, point.1);
         let r = self.nav.rect;
@@ -508,7 +512,7 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 _ => pos,
             };
             let mut rw = RandomWalkTask { min, max, ..Default::default() };
-            with_mover(w, id, |mv, rng| rw.on_start(p2(center), rng, mv));
+            with_mover(w, id, |mv, _| rw.on_start(p2(center), mv));
             t.body = Body::RandomWalk(rw);
         }
         K::Waiting => {
@@ -523,13 +527,13 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
         K::Hunting => {
             let mut h = HuntingTask::default();
             let (min, max) = (w.task_set.hunting_min_distance, w.task_set.hunting_max_distance);
-            with_mover(w, id, |mv, rng| h.on_start(p2(pos), min, max, rng, mv));
+            with_mover(w, id, |mv, _| h.on_start(p2(pos), min, max, mv));
             t.body = Body::Hunting(h);
         }
         K::SearchAdventure => {
             let mut s = SearchAdventureTask::default();
             let radii = w.ents[&id].unit.as_ref().and_then(|u| u.class).and_then(|c| c.random_walk_radii()).unwrap_or((10.0, 15.0));
-            if with_mover(w, id, |mv, rng| s.on_start(p2(pos), radii, rng, mv)) == Some(true) {
+            if with_mover(w, id, |mv, _| s.on_start(p2(pos), radii, mv)) == Some(true) {
                 w.use_elixir(id, &[ELIXIR_SPEED]);
             }
             t.body = Body::Search(s);
@@ -543,12 +547,12 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 u.guard_point.zone_radius = gp.zone_radius;
                 u.guard_point.guard_radius = gp.guard_radius;
             }
-            let mut rng = w.task_rng;
+            let mut rng = w.rng;
             let route = {
                 let u = w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap();
                 guard_route(&mut u.guard_point, p2(post), &mut rng)
             };
-            w.task_rng = rng;
+            w.rng = rng;
             // The radius test reads the post's own position (0x527690).
             let at = w.ents[&id].home.and_then(|h| w.ents.get(&h)).map_or(post, |h| h.pos);
             t.body = Body::Patrol { route, i: 0, walk: None, until: 0, post: Some(p2(at)), zone: None };
@@ -573,7 +577,7 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 K::ProtectQuest => Body::Guard { walk: None, pe: Default::default() },
                 _ => {
                     // 0x504ab0: one draw, `u <= 0.75` uses a speed elixir.
-                    if m2_game::tasks::quests::explore_elixir_roll(&mut w.task_rng) {
+                    if m2_game::tasks::quests::explore_elixir_roll(&mut w.rng) {
                         w.use_elixir(id, &[ELIXIR_SPEED]);
                     }
                     Body::Explore { walk: None }
@@ -1374,17 +1378,17 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         Body::Hunting(h) => {
             let enemy = super::ability::attack_target(w, id, false);
             let period = w.task_set.hunting_update_time;
-            let mut rng = w.task_rng;
+            let mut rng = w.rng;
             let r = h.update(period, now, &mut rng, |a| a == Attempt::AttackEntity && enemy.is_some());
-            w.task_rng = rng;
+            w.rng = rng;
             roam(w, id, t, r, enemy, &mut h.sub)
         }
         Body::Search(s) => {
             let enemy = super::ability::attack_target(w, id, false);
             let period = w.task_set.search_adventure_update_time;
-            let mut rng = w.task_rng;
+            let mut rng = w.rng;
             let r = s.update(period, now, &mut rng, |a| a == Attempt::AttackEntity && enemy.is_some());
-            w.task_rng = rng;
+            w.rng = rng;
             roam(w, id, t, r, enemy, &mut s.sub)
         }
         Body::Patrol { route, i, walk, until, post, zone } => {
@@ -1407,11 +1411,11 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                     return Status::Working;
                 }
                 *zone = None;
-                let mut rng = w.task_rng;
+                let mut rng = w.rng;
                 let me = &w.ents[&id];
                 let p = p2(me.home.and_then(|h| w.ents.get(&h)).map(|h| h.approach.unwrap_or(h.pos)).unwrap_or(me.pos));
                 *route = guard_route(&mut w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap().guard_point, p, &mut rng);
-                w.task_rng = rng;
+                w.rng = rng;
                 *i = 0;
                 *until = 0;
                 return Status::Working;
@@ -1883,6 +1887,9 @@ impl TaskPort for UnitEnv<'_> {
 }
 
 impl UnitPort for UnitEnv<'_> {
+    fn rng(&mut self) -> &mut Lcg {
+        &mut self.w.rng
+    }
     fn alive(&self) -> bool {
         self.ent().is_some_and(|e| e.alive)
     }

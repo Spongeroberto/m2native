@@ -162,7 +162,7 @@ pub fn start_work<E: Env>(b: &mut Behaviour, prev: Option<TaskKind>, cx: &mut Ct
                 return;
             }
             // 0x4e64b0: one synced draw every time; `u <= crazy_factor` attacks.
-            let u = unit_of(draw24(cx.rng));
+            let u = unit_of(draw24(cx.rng()));
             if u <= h.crazy_factor as f64 && try_set(cx, TaskKind::AttackEntity, TaskParams::Attack { a: true, b: true, reason: 0 }) {
                 return; // logs "Crazy hero"
             }
@@ -376,8 +376,12 @@ mod tests {
     fn run(class: BehaviourClass, env: &mut Mock, rng: &mut Lcg, f: impl FnOnce(&mut Behaviour, &mut Ctx<Mock>)) {
         let set = Settings::default();
         let mut b = Behaviour::new(&def(class));
-        let mut cx = Ctx { now: 0, speed: 1.0, rng, set: &set, motivator: None, modifiers: None, env };
-        f(&mut b, &mut cx);
+        env.rng = *rng;
+        {
+            let mut cx = Ctx { now: 0, speed: 1.0, set: &set, motivator: None, modifiers: None, env: &mut *env };
+            f(&mut b, &mut cx);
+        }
+        *rng = env.rng;
     }
 
     #[test]

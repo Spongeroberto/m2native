@@ -35,8 +35,6 @@ pub struct Ctx<'a, E: Env> {
     pub now: i64,
     /// `xScene::eQuantControl::Speed()` (read only when `m2AIFix1` is on).
     pub speed: f32,
-    /// The synced generator (`xRnd::randomizer` inside quants).
-    pub rng: &'a mut Lcg,
     /// Console settings.
     pub set: &'a Settings,
     /// The owner's Motivator, if it has one (0x4b8cf0).
@@ -49,6 +47,12 @@ pub struct Ctx<'a, E: Env> {
 
 impl<'a, E: Env> Ctx<'a, E> {
     /// 0x4f0ff0: the owner's motive, work without a Motivator.
+    /// The synced generator (`xRnd::randomizer` inside quants), the env's:
+    /// the behaviour's draws and its tasks' come from the one stream.
+    pub fn rng(&mut self) -> &mut Lcg {
+        self.env.rng()
+    }
+
     pub fn motive(&self) -> Motive {
         motive_of(self.motivator.as_deref())
     }
@@ -185,10 +189,10 @@ impl Behaviour {
                 self.request_strategy(Strategy::Everyday, cx);
             }
             self.is_start = true;
-            let r = draw24(cx.rng);
+            let r = draw24(cx.rng());
             self.update_timer = timer_set(cx.now, num::first_update_secs(cx.set.update_period, r));
         }
-        if self.elixir_timer.poll(cx.now, cx.set.use_elixir_period, cx.rng) && cx.motive() == Motive::Work {
+        if self.elixir_timer.poll(cx.now, cx.set.use_elixir_period, cx.rng()) && cx.motive() == Motive::Work {
             cx.env.use_elixir(&ELIXIRS_PERIODIC);
         }
         self.cadence(cx);
@@ -200,7 +204,7 @@ impl Behaviour {
         if !self.is_force && (self.update_timer == 0 || cx.now < self.update_timer) {
             return;
         }
-        let r = draw24(cx.rng);
+        let r = draw24(cx.rng());
         // fcomp [freq]; test ah,0x41; jp: pass when u <= freq.
         if !(unit_of(r) <= cx.set.update_frequency as f64) {
             return;
@@ -297,7 +301,7 @@ impl Behaviour {
         if cx.env.home() == Some(building) {
             return self.react(true, false, 3, Some(enemy), cx);
         }
-        let r = draw24(cx.rng);
+        let r = draw24(cx.rng());
         if unit_of(r) <= chance as f64 {
             return self.react(true, false, 3, Some(enemy), cx);
         }
@@ -475,9 +479,9 @@ impl Behaviour {
         if self.current_strategy != Strategy::Everyday {
             return false;
         }
-        let r = draw24(cx.rng);
+        let r = draw24(cx.rng());
         let period = num::ask_period(cx.set.hero_ask_period, r);
-        if self.ask_timer.poll(cx.now, period, cx.rng)
+        if self.ask_timer.poll(cx.now, period, cx.rng())
             && cx.env.is_hero()
             && cx.env.current() == Some(TaskKind::SearchAdventure)
             && !self.is_attack_mode
@@ -487,7 +491,7 @@ impl Behaviour {
         if self.is_safety_mode
             && self.safety_timer != 0
             && cx.now >= self.safety_timer
-            && self.safety_exit_timer.poll(cx.now, SAFETY_EXIT_CHECK_PERIOD, cx.rng)
+            && self.safety_exit_timer.poll(cx.now, SAFETY_EXIT_CHECK_PERIOD, cx.rng())
             && cx.modifiers.is_some_and(|mm| mm.leave_ok(&EnvQuery(&*cx.env)))
         {
             if cx.env.current().is_some() && cx.env.can_stop() {
@@ -677,6 +681,7 @@ pub(crate) mod tests {
         pub startable: Vec<TaskKind>,
         pub attackable: bool,
         pub log: Vec<String>,
+        pub rng: Lcg,
     }
 
     impl Mock {
@@ -739,6 +744,9 @@ pub(crate) mod tests {
     }
 
     impl UnitPort for Mock {
+        fn rng(&mut self) -> &mut Lcg {
+            &mut self.rng
+        }
         fn alive(&self) -> bool {
             self.alive
         }
@@ -846,8 +854,8 @@ pub(crate) mod tests {
     #[test]
     fn first_quant_draw_order() {
         let set = Settings::default();
-        let mut rng = Lcg::new(12345);
         let mut env = Mock::new();
+        env.rng = Lcg::new(12345);
         env.hero = true;
         env.startable = vec![TaskKind::SearchAdventure];
         let mut b = Behaviour::new(&def(BehaviourClass::Guard));
@@ -855,10 +863,10 @@ pub(crate) mod tests {
         assert!(b.is_force);
         b.is_force = false;
         let mut mot = Motivator::default();
-        let mut cx = Ctx { now: 1000, speed: 1.0, rng: &mut rng, set: &set, motivator: Some(&mut mot), modifiers: None, env: &mut env };
+        let mut cx = Ctx { now: 1000, speed: 1.0, set: &set, motivator: Some(&mut mot), modifiers: None, env: &mut env };
         b.on_quant(&mut cx);
         // Draw 1: first update delay; draw 2: elixir timer random start.
-        assert_eq!(cx.rng.counter, 2);
+        assert_eq!(cx.env.rng.counter, 2);
         assert_eq!(b.current_strategy, Strategy::Everyday);
         let mut r = Lcg::new(12345);
         let r1 = draw24(&mut r);
@@ -867,58 +875,58 @@ pub(crate) mod tests {
         assert_eq!(b.elixir_timer.deadline, 1000 + (r2 * 10.0 * num::TWO_POW_M24 * 1000.0).trunc() as i64);
         assert!(env.log.iter().any(|l| l.starts_with("elixir")));
         // Not due: no more draws.
-        let mut cx = Ctx { now: 1001, speed: 1.0, rng: &mut rng, set: &set, motivator: Some(&mut mot), modifiers: None, env: &mut env };
+        let mut cx = Ctx { now: 1001, speed: 1.0, set: &set, motivator: Some(&mut mot), modifiers: None, env: &mut env };
         b.on_quant(&mut cx);
-        assert_eq!(cx.rng.counter, 2);
+        assert_eq!(cx.env.rng.counter, 2);
         // Due: cadence draw, then ask-period draw and ask random start, then the guard's StartWork.
         let due = b.update_timer;
-        let mut cx = Ctx { now: due, speed: 1.0, rng: &mut rng, set: &set, motivator: Some(&mut mot), modifiers: None, env: &mut env };
+        let mut cx = Ctx { now: due, speed: 1.0, set: &set, motivator: Some(&mut mot), modifiers: None, env: &mut env };
         b.on_quant(&mut cx);
-        assert_eq!(cx.rng.counter, 5);
+        assert_eq!(cx.env.rng.counter, 5);
         assert_eq!(b.update_timer, due + 100);
     }
 
     #[test]
     fn sos_draws_only_for_other_buildings() {
         let set = Settings::default();
-        let mut rng = Lcg::new(1);
         let mut env = Mock::new();
+        env.rng = Lcg::new(1);
         env.home = Some(EntityId(3));
         let mut b = Behaviour::new(&def(BehaviourClass::Guard));
-        let mut cx = Ctx { now: 0, speed: 1.0, rng: &mut rng, set: &set, motivator: None, modifiers: None, env: &mut env };
+        let mut cx = Ctx { now: 0, speed: 1.0, set: &set, motivator: None, modifiers: None, env: &mut env };
         assert!(b.on_building_sos(EntityId(3), Some(EntityId(9)), &mut cx));
-        assert_eq!(cx.rng.counter, 0);
+        assert_eq!(cx.env.rng.counter, 0);
         b.on_building_sos(EntityId(4), Some(EntityId(9)), &mut cx);
-        assert_eq!(cx.rng.counter, 1);
+        assert_eq!(cx.env.rng.counter, 1);
         b.on_building_sos(EntityId(4), None, &mut cx);
-        assert_eq!(cx.rng.counter, 1);
+        assert_eq!(cx.env.rng.counter, 1);
     }
 
     #[test]
     fn hit_asks_and_reacts() {
         let set = Settings::default();
-        let mut rng = Lcg::new(1);
         let mut env = Mock::new();
+        env.rng = Lcg::new(1);
         env.hero = true;
         env.health = (60.0, 100.0);
         let mut b = Behaviour::new(&def(BehaviourClass::Hero));
-        let mut cx = Ctx { now: 0, speed: 1.0, rng: &mut rng, set: &set, motivator: None, modifiers: None, env: &mut env };
+        let mut cx = Ctx { now: 0, speed: 1.0, set: &set, motivator: None, modifiers: None, env: &mut env };
         assert!(b.on_hit(Some(EntityId(5)), 0.1, &mut cx));
         assert!(!b.on_hit(Some(EntityId(5)), -0.1, &mut cx));
         assert_eq!(env.log.iter().filter(|l| *l == "ask Help").count(), 2);
         assert!(env.log.iter().any(|l| l.starts_with("init AttackEntity ReactAttack { reason: 1")));
-        assert_eq!(rng.counter, 0);
+        assert_eq!(env.rng.counter, 0);
     }
 
     #[test]
     fn safety_enter_and_leave() {
         let set = Settings::default();
-        let mut rng = Lcg::new(1);
         let mut env = Mock::new();
+        env.rng = Lcg::new(1);
         env.startable = vec![TaskKind::GoSafetyBuildingFear];
         let mut b = Behaviour::new(&def(BehaviourClass::Peasant));
         b.current_strategy = Strategy::Everyday;
-        let mut cx = Ctx { now: 500, speed: 1.0, rng: &mut rng, set: &set, motivator: None, modifiers: None, env: &mut env };
+        let mut cx = Ctx { now: 500, speed: 1.0, set: &set, motivator: None, modifiers: None, env: &mut env };
         b.enter_safety(&mut cx);
         assert!(b.is_safety_mode);
         assert_eq!(b.safety_timer, 5500);
@@ -935,8 +943,8 @@ pub(crate) mod tests {
     #[test]
     fn everyday_counts_finished_tasks() {
         let set = Settings::default();
-        let mut rng = Lcg::new(1);
         let mut env = Mock::new();
+        env.rng = Lcg::new(1);
         env.task = Some(TaskKind::Patrol);
         env.status = Some(TaskStatus::Done);
         env.succeeded = true;
@@ -944,11 +952,11 @@ pub(crate) mod tests {
         let mut b = Behaviour::new(&def(BehaviourClass::Guard));
         b.current_strategy = Strategy::Everyday;
         let mut mot = Motivator { max_tasks: [4, 2], ..Motivator::default() };
-        let mut cx = Ctx { now: 100, speed: 1.0, rng: &mut rng, set: &set, motivator: Some(&mut mot), modifiers: None, env: &mut env };
+        let mut cx = Ctx { now: 100, speed: 1.0, set: &set, motivator: Some(&mut mot), modifiers: None, env: &mut env };
         assert!(b.everyday(&mut cx));
         assert_eq!(mot.counters[0], 1);
         assert_eq!(mot.values[0].value, 25.0);
         assert_eq!(env.task, Some(TaskKind::Patrol));
-        assert_eq!(rng.counter, 2); // ask-period jitter + ask timer start
+        assert_eq!(env.rng.counter, 2); // ask-period jitter + ask timer start
     }
 }
