@@ -284,10 +284,89 @@ function special(cmd) {
   // `herox NAME`: each living unit whose name holds NAME with its position
   // and the extender 0x415590 returns (the one 0x43d120 reads +0x20 of for
   // own units: its byte 0 there makes the card list take the unit).
+  // `cardpage N`: what a page button does after its checks: 0x5d96f0
+  // (thiscall on the EntityCard, the page) sets +0x3c, the card_*_visible
+  // aliases (each only when the page exists, +0x40+N) and tab_title from
+  // the table 0x9be050 [O, REA].
+  if ((m = /^cardpage\s+(\d)$/.exec(cmd))) {
+    const c = new NativeFunction(ptr(0x628860), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })().add(0xa4).readPointer();
+    new NativeFunction(ptr(0x5d96f0), 'void', ['pointer', 'int'], 'thiscall', { exceptions: 'propagate' })(c, parseInt(m[1], 10));
+    return 'cardpage ' + m[1] + ' -> page ' + c.add(0x3c).readS32();
+  }
+  // `speed TEXT`: the speed counter's listener, GameSpeedSwitcher (at
+  // GameWindow +0xb0, vtable 0x8a9378) slot 1 = 0x5cb920 (thiscall, the
+  // counter's value as a std::string, "2x"): below 1e-5 it pauses (+5 =
+  // 1, BeginPause), else clears +5, ends its pause unless the user pause
+  // +4 is set and BeginSpeed(v) [O, REA]. `pausetoggle`: the pause
+  // button's ToggleGamePauseAction execute 0x5cb440 (thiscall, 4 args, none read; not
+  // in MP, not while +5): flips +4 [O, REA]. Both print +4/+5 and the game
+  // clock (eQuantControl +0x40) so two reads a few seconds apart give the
+  // rate.
+  if ((m = /^speed\s+(\S+)$/.exec(cmd)) || cmd === 'pausetoggle' || cmd === 'speedx') {
+    const g = new NativeFunction(ptr(0x620cc0), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    const sw = g.add(0xb0).readPointer();
+    if (m) { const s = Memory.alloc(0x20); strCtor(s, Memory.allocUtf8String(m[1])); new NativeFunction(ptr(0x5cb920), 'void', ['pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(sw, s, ptr(0)); } // RET 8: a 2nd arg, unread
+    else if (cmd === 'pausetoggle') new NativeFunction(ptr(0x5cb440), 'void', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(ptr(0), ptr(0), ptr(0), ptr(0), ptr(0)); // RET 0x10
+    return cmd + ' user=' + sw.add(4).readU8() + ' zero=' + sw.add(5).readU8() + ' script=' + sw.add(8).readFloat() + ' ' + special('clock');
+  }
+  // `hintpanel 0xCTL`: HintPanel::ShowInterfaceHint 0x5c5010 (thiscall on
+  // the HintPanel, GameWindow +0x98; the sender control, whose `tag`
+  // 0x5c4ad0 parses) as hovering the control does [O, REA]; take CTL
+  // from a gtree dump (`a`) and dump PANEL_hint a few frames later.
+  if ((m = /^hintpanel\s+(0x[0-9a-f]+)$/i.exec(cmd))) {
+    const g = new NativeFunction(ptr(0x620cc0), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    new NativeFunction(ptr(0x5c5010), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(g.add(0x98).readPointer(), ptr(m[1]));
+    return 'hintpanel ' + m[1] + ' ' + stdString(ptr(m[1]).add(4));
+  }
+  // `hintrect 0xHW 0xCTL TEXT`: where the tool tip for TEXT over CTL goes.
+  // GUI::HintWindow::OnMouseEnter (0x7ecfd0, thiscall `this` = HW, the
+  // HintWindow sub-object whose +0x28 is the enabled flag; HW - 0x24 is
+  // its window base, both listed as HintWindow@GUI roots in a gtree dump)
+  // finds the HINT layout panel with 0x77a720(HW - 0x24) and calls 0x7ee6a0
+  // (thiscall on HW + 0x14, which receives the screen size; RET 0x10: out
+  // {x, y, w, h}, the text std::string, the HINT panel, the hovered
+  // control): 0x7ede10 wraps the text at a third of the screen width in
+  // HINT's hint_text font, 0x7bcb50 reads CTL's rect, 0x7edbe0 places the
+  // tip; OnMouseEnter then writes out to HINT's left/top/width/height
+  // [O, REA assembly 0x7ed374..0x7ed513]. Here `this` is a scratch buffer.
+  // `hinthover 0xHW 0xCTL`: OnMouseEnter itself (RET 4), as the hover
+  // does: CTL's own hint text, HINT shown and placed; dump HINT after it.
+  if ((m = /^hintrect\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+(.+)$/i.exec(cmd))) {
+    const hw = ptr(m[1]);
+    const hint = new NativeFunction(ptr(0x77a720), 'pointer', ['pointer'], 'thiscall', { exceptions: 'propagate' })(hw.sub(0x24));
+    if (hint.isNull()) return 'hintrect: no HINT panel under ' + hw;
+    const self = Memory.alloc(0x20), out = Memory.alloc(0x10), s = Memory.alloc(0x20);
+    strCtor(s, Memory.allocUtf8String(m[3]));
+    new NativeFunction(ptr(0x7ee6a0), 'pointer', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(self, out, s, hint, ptr(m[2]));
+    return 'hintrect ' + stdString(ptr(m[2]).add(4)) + ' hint=' + hint + ' screen=' + [0, 4, 8].map((o) => self.add(o).readS32()).join(',') + ' rect=' + [0, 4, 8, 12].map((o) => out.add(o).readS32()).join(',');
+  }
+  if ((m = /^hinthover\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)$/i.exec(cmd))) {
+    const hw = ptr(m[1]);
+    const on = hw.add(0x28).readU8();
+    new NativeFunction(ptr(0x7ecfd0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(hw, ptr(m[2]));
+    const hint = new NativeFunction(ptr(0x77a720), 'pointer', ['pointer'], 'thiscall', { exceptions: 'propagate' })(hw.sub(0x24));
+    return 'hinthover ' + stdString(ptr(m[2]).add(4)) + ' enabled=' + on + ' hint=' + hint;
+  }
   // `cardx`: the entity card's own state. EntityCard = *(GameWindow
   // 0x628860() + 0xa4): +0x2c the entity (soft link), +0x38 open (set by
   // 0x5dd790), +0x3c the page shown, +0x40..+0x47 the pages it has
   // [O, REA 0x5dd790 / 0x5d78b0].
+  // `cardopen`: press BUT_hero_info. Its action EntityCardPanel_Open (ctor
+  // 0x5ddae0, Execute 0x5dd930: thiscall, 4 args, the third the calling
+  // control) does nothing without a control, so through m2ExecuteGUIAction
+  // it is a no-op. With one it closes an open card (0x5d9540), else opens
+  // it (0x5dd790) on GameWindow (0x620cc0) +0xd4 when +0xd4 is set, +0xc8
+  // is not 0x40 and +0xc4 is 3, and the entity is a hero (0x572060), a
+  // building (0x572160) or a taxer (0x572080) [O, REA 0x5dd930]. Here the
+  // control is the action itself (only its non-null-ness is read).
+  if (cmd === 'cardopen') {
+    const a = Memory.alloc(0x100);
+    new NativeFunction(ptr(0x5ddae0), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(a);
+    const g = new NativeFunction(ptr(0x620cc0), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    const pre = 'gw c4=' + g.add(0xc4).readS32() + ' c8=' + g.add(0xc8).readS32() + ' d4=' + g.add(0xd4).readPointer();
+    new NativeFunction(ptr(0x5dd930), 'void', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(a, ptr(0), ptr(0), a, ptr(0));
+    return 'cardopen ' + pre;
+  }
   if (cmd === 'cardx') {
     const gw = new NativeFunction(ptr(0x628860), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
     const c = gw.add(0xa4).readPointer();
@@ -737,6 +816,66 @@ function special(cmd) {
       mousePos = old;
     } catch (y) { out += '; error ' + y; }
     return out;
+  }
+  // `kill NAME [BY]`: kill every living unit whose name holds NAME the way
+  // ApplyHit 0x4d2d80 does once health reaches 0 [O, REA decompile-all
+  // 0x4d2d80]: the health set to 0 (0x56d260, forced; it sends event
+  // 0x6ad122), the hit notify built by 0x47f7c0 (thiscall; attacker, the
+  // damage in percent of the maximum) and sent as notify 0x50, death, by
+  // 0x47f790 (thiscall; the victim), then, with an attacker BY (the first
+  // living unit whose name holds BY), event 0x6ad00b (0x4d34c0, thiscall on
+  // {attacker, victim}). `unithp NAME 0` only sets the health: the heroes
+  // fled to safety instead of dying [R, run 10].
+  if ((m = /^kill\s+(\S+)(?:\s+(\S+))?$/.exec(cmd))) {
+    const by = m[2] ? (living(m[2])[0] || null) : null;
+    if (m[2] && !by) return 'kill: no living ' + m[2];
+    const nCtor = new NativeFunction(ptr(0x47f7c0), 'void', ['pointer', 'pointer', 'float'], 'thiscall', { exceptions: 'propagate' });
+    const nDeath = new NativeFunction(ptr(0x47f790), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+    const killEv = new NativeFunction(ptr(0x4d34c0), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
+    const r = [];
+    for (const e of living(m[1])) {
+      const h = ext(e, HEALTH); if (h.isNull()) continue;
+      const hp = h.add(0x1c).readFloat(), max = h.add(0x24).readFloat();
+      try {
+        setHp(h, 0, 1);
+        const n = Memory.alloc(0x40); nCtor(n, by || ptr(0), max > 0 ? hp / max * 100 : 100); nDeath(n, e);
+        if (by) { const d = Memory.alloc(8); d.writePointer(by); d.add(4).writePointer(e); killEv(d); }
+        r.push(nameOf(e) + ' ' + e.add(0xa8).readU16());
+      } catch (x) { r.push(nameOf(e) + ' failed: ' + x); }
+    }
+    return 'kill' + (by ? ' by ' + nameOf(by) : '') + ': ' + r.join(', ');
+  }
+  // `graveyard NAME [i]`: open the graveyard window for the i-th entity
+  // whose name holds NAME (xEntity::Find, as `places`; a graveyard is not in
+  // the scene building list `bldhp` walks [R, run 11]), the
+  // way GraveyardResurrectAction (ctor 0x62a970, Execute 0x6229c0) does
+  // for the selected entity: 0x5c9c40 (thiscall on GameWindow 0x628860()
+  // +0xa8, the Graveyard panel; the building) fills greveyard_LIST and sets
+  // +0xc4 visible [O, REA assembly 0x6229c0, decompile-all 0x5c9c40].
+  // `flaglist NAME [i]`: open the flag list for the i-th entity whose name
+  // holds NAME (found the same way), the way
+  // EntityCardPanel_Open (0x5dd930) does for a selected flag (0x43d120 kind
+  // 1): 0x7289a0 (thiscall on GameWindow +0xac, FlagListPanel; the flag)
+  // toggles it, 0x728760 filling FLAG_LIST, +0x2c visible [O, REA
+  // decompile-all 0x5dd930, 0x7289a0, 0x728760].
+  if ((m = /^(graveyard|flaglist)\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
+    const gw = new NativeFunction(ptr(0x628860), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    const want = parseInt(m[3] || '0', 10); const found = [];
+    {
+      const find = new NativeFunction(ptr(0x87df30).readPointer(), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
+      const oid = Memory.alloc(4);
+      for (let i = 1; i < 0xffff; i++) { oid.writeU16(i); const e = find(oid); if (!e.isNull() && (nameOf(e) || '').indexOf(m[2]) >= 0) found.push(e); }
+    }
+    const e = found[want]; if (!e) return m[1] + ': ' + found.length + ' entities match ' + m[2];
+    const where = nameOf(e) + ' ' + e.add(0xa8).readU16() + ' at ' + [e.add(0x54).readFloat().toFixed(1), e.add(0x58).readFloat().toFixed(1)];
+    if (m[1] === 'graveyard') {
+      const panel = gw.add(0xa8).readPointer();
+      new NativeFunction(ptr(0x5c9c40), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(panel, e);
+      return 'graveyard ' + where + ' panel ' + panel + ' visible ' + panel.add(0xc4).readU8();
+    }
+    const panel = gw.add(0xac).readPointer();
+    new NativeFunction(ptr(0x7289a0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(panel, e);
+    return 'flaglist ' + where + ' panel ' + panel + ' visible ' + panel.add(0x2c).readU8();
   }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {

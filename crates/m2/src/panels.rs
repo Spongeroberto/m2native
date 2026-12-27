@@ -167,7 +167,7 @@ pub fn exp_percent(level: u32, exp: f32) -> i32 {
 
 impl Panels {
     pub fn new() -> Panels {
-        Panels { index_open: true, index_rows: true, cursor: (-1, -1), ..Default::default() }
+        Panels { index_open: true, index_rows: false, cursor: (-1, -1), ..Default::default() }
     }
 
     /// Add a row (0x5cc3c0): replace the same key, drop the oldest past
@@ -199,6 +199,13 @@ impl Panels {
                 }
                 let name = entity_name(gui, &x.def.name);
                 if x.kind == Kind::Unit {
+                    // A hero's row names it, then its type (the type name
+                    // carries the header colour): "Hero is dead:" then "Sir
+                    // Robin Knightly Warrior" [R run 11, record_guitree.js "graveyard"
+                    // on `event_text`; the builder in 0x5ccca0 is not
+                    // traced, I].
+                    let hero = x.fighter.rpg.as_ref().is_some_and(|r| r.hero);
+                    let name = if hero { format!("{} {name}", crate::bpanels::hero_name(gui, w, *id, &x.def.name)) } else { name };
                     entry(format!("death{id}"), block("#ui_Log_death", &name), image_of(gui, &x.def.name), None, Some((x.pos.x, x.pos.y)))
                 } else {
                     // EventLogDestroyEntity: the advisor's line by class.
@@ -340,15 +347,18 @@ impl Panels {
         if let Some(t) = image_of(gui, &e.def.name) {
             vars.push(("unit_image".into(), Value::Str(t)));
         }
-        // The task marker: in a building, else homeless (0x5d19b0).
-        let marker = if e.inside.is_some() {
-            Some("IMG_InBuilding")
-        } else if e.home.is_none() {
-            Some("img_state_homeless")
+        // The task marker (0x46c910 for the list, 0x5d19b0): the current
+        // task's icon, `IMG_InBuilding` over it inside a building, then
+        // `img_state_homeless` for a hero without a home [O] [R run 44568:
+        // IMG_SearchAdventureTask, then IMG_AttackEntityTask in a fight].
+        let marker = if e.home.is_none() {
+            Some("img_state_homeless".to_owned())
+        } else if e.inside.is_some() {
+            Some("IMG_InBuilding".to_owned())
         } else {
-            None
+            crate::hud::task_icon(e)
         };
-        vars.push(("unit_marker_task".into(), Value::Str(marker.unwrap_or("").into())));
+        vars.push(("unit_marker_task".into(), Value::Str(marker.unwrap_or_default())));
         ListItem { captions: Vec::new(), textures: Vec::new(), vars }
     }
 
@@ -379,8 +389,10 @@ impl Panels {
         let ids = Panels::hero_ids(w);
         // 0x5d07b0: a hero added while the list listens brings its rows
         // back (+0x32 = 1) [I: the port sees the new hero at the next
-        // rebuild rather than on the event].
-        if listening && self.heroes_at.is_some() && ids.iter().any(|i| !self.heroes.contains(i)) {
+        // rebuild rather than on the event]. +0x32 starts at 0 (0x5d0d70):
+        // with no hero of the player's the container is hidden [R run
+        // 44568: single_01's start], the first heroes show it.
+        if listening && ids.iter().any(|i| !self.heroes.contains(i)) {
             self.index_rows = true;
             if let Some(c) = win.root.find_mut("entity_index_container") {
                 c.props.set("visible", Value::Bool(true));
@@ -458,22 +470,33 @@ impl Panels {
     /// shown); the port shows the stats page [I]. Which building pages
     /// exist is the port's: units inside, goods sold, tenants [I: the
     /// game's flags +0x45..+0x47 are set by the page fills].
+    /// An open card (+0x38) keeps the page it shows when the new entity
+    /// has it: a hero's text, actions, stats or backpack (0..3), a
+    /// building's text or one of its own pages (0, 5..7) [O, REA
+    /// 0x5dd790]. A hero's card has pages 0..3, a taxer's only 4 [R run
+    /// 45180: +0x40..+0x47 11110000 and 00001000].
     pub fn open_card(&mut self, w: &World, id: Id) {
         let Some(e) = w.ents.get(&id) else { return };
+        let shown = self.card.map(|(_, t)| t);
         let tab = if e.kind == Kind::Unit && e.has_class("taxer") {
             Tab::Taxman
         } else if e.kind != Kind::Unit {
-            if w.ents.values().any(|u| u.inside == Some(id)) {
-                Tab::Visitors
-            } else if Panels::sells(w, id) {
-                Tab::Merchandise
-            } else if w.ents.values().any(|u| u.home == Some(id) && u.alive) {
-                Tab::Tenants
-            } else {
-                Tab::Text
+            let has = |t: Tab| match t {
+                Tab::Visitors => w.ents.values().any(|u| u.inside == Some(id)),
+                Tab::Merchandise => Panels::sells(w, id),
+                Tab::Tenants => w.ents.values().any(|u| u.home == Some(id) && u.alive),
+                Tab::Text => true,
+                _ => false,
+            };
+            match shown {
+                Some(t) if has(t) => t,
+                _ => [Tab::Visitors, Tab::Merchandise, Tab::Tenants].into_iter().find(|&t| has(t)).unwrap_or(Tab::Text),
             }
         } else {
-            Tab::Stats
+            match shown {
+                Some(t @ (Tab::Text | Tab::Actions | Tab::Stats | Tab::Backpack)) if e.has_class("hero") => t,
+                _ => Tab::Stats,
+            }
         };
         self.card = Some((id, tab));
     }
@@ -845,9 +868,10 @@ impl Panels {
         rows
     }
 
-    /// The tool tip under the cursor (HintWindow): the `HINT` window with
-    /// the hovered component's hint, beside it (0x7edbe0).
-    pub fn fill_hint(&mut self, win: &Window, gui: &Gui, vfs: &Vfs, size: (i32, i32)) {
+    /// The tool tip under the cursor (HintWindow::OnMouseEnter 0x7ecfd0):
+    /// the `HINT` window with the hovered component's hint, sized to the
+    /// text (0x7ede10) and beside it (0x7edbe0).
+    pub fn fill_hint(&mut self, win: &Window, gui: &mut Gui, vfs: &Vfs, size: (i32, i32)) {
         let Some((text, r)) = win.hint_at(self.cursor.0, self.cursor.1) else {
             self.hint = None;
             self.hint_text.clear();
@@ -863,6 +887,14 @@ impl Panels {
         }
         let Ok(mut h) = gui.window(vfs, "HINT") else { return };
         h.set_var("hint_text", Value::Str(text.clone()));
+        if let Some(label) = h.root.find("hint_text").cloned() {
+            gui.font(vfs, &label.props.str("font"));
+            let (w, ht) = m2_ui::hint::hint_size(gui, &label, &text, size.0);
+            if w > 0 && ht > 0 {
+                h.root.props.set("width", Value::Int(w));
+                h.root.props.set("height", Value::Int(ht));
+            }
+        }
         h.layout(size.0, size.1);
         let hs = (h.root.props.int("width").max(1), h.root.props.int("height").max(1));
         let (x, y) = m2_ui::hint::place_hint(r, hs, size);
@@ -881,6 +913,90 @@ mod tests {
 
     fn entry(key: &str, t: i64) -> LogEntry {
         LogEntry { key: key.into(), text: key.into(), image: None, target: None, at: None, time: t }
+    }
+
+    /// The tool tip's size and place for the real game's hovers and hint
+    /// computations (HintWindow 0x7ecfd0 → 0x7ee6a0) [R run 44072, 1280x725].
+    #[test]
+    fn install_hint_sizes_and_places_like_the_game() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let h = gui.window(&vfs, "HINT").unwrap();
+        let label = h.root.find("hint_text").unwrap().clone();
+        gui.font(&vfs, "minion_paragraph_c");
+        gui.font(&vfs, "minion_med_caption_c");
+        let size = |t: &str| m2_ui::hint::hint_size(&gui, &label, t, 1280);
+        let got: Vec<(i32, i32)> = [
+            "Change the game speed",
+            "Pause the game",
+            "Toggle hero index",
+            "Quest Log",
+            "<font face=\"minion_med_caption_c\" color=\"white\">Open a Window with Additional Information</font>",
+            "A much longer tool tip text that has to wrap over more than one line because it is wider than a third of the screen width",
+        ]
+        .iter()
+        .map(|t| size(t))
+        .collect();
+        assert_eq!(got, [(195, 23), (132, 23), (155, 23), (90, 23), (372, 23), (416, 61)]);
+        // Placed beside the control: the speed counter (its rect starts
+        // at 830) and the hero list's toggle, both left of it and below.
+        let place = |x, y, w, h, s| m2_ui::hint::place_hint(Rect { x, y, w, h }, s, (1280, 725));
+        assert_eq!(place(830, 6, 100, 30, (195, 23)), (635, 35));
+        assert_eq!(place(1016, 6, 32, 32, (155, 23)), (861, 37));
+    }
+
+    /// What each card page shows: its title (win_title_text11), its
+    /// information panel and the page buttons, for a hero and the castle
+    /// [R run 44072: the real card driven page by page with 0x5d96f0].
+    #[test]
+    fn install_card_page_panels_match_the_game() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        let k = w.player.unwrap();
+        let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap().id;
+        let at = w.ents[&castle].pos;
+        let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        fn shown(c: &m2_ui::Component, name: &str) -> Option<bool> {
+            if c.name == name {
+                return Some(c.visible());
+            }
+            c.children.iter().find_map(|k| shown(k, name)).map(|v| v && c.visible())
+        }
+        let mut p = Panels::new();
+        let mut seen = Vec::new();
+        for (id, tab) in [(hero, Tab::Stats), (hero, Tab::Backpack), (hero, Tab::Actions), (hero, Tab::Text), (castle, Tab::Visitors), (castle, Tab::Tenants), (castle, Tab::Text)] {
+            p.card = Some((id, tab));
+            p.fill_card(&mut win, &gui, &vfs, &w);
+            win.layout(1280, 725);
+            let card = win.root.children.iter().find(|c| c.name == "ENTITY_CARD").unwrap();
+            let title = gui.loc.resolve(&card.find("win_title_text11").unwrap().props.str("caption")).to_owned();
+            let info: Vec<String> = card.find("PANEL_information").unwrap().children.iter().filter(|c| c.name.starts_with("PANEL_") && c.visible()).map(|c| c.name.clone()).collect();
+            let buts: Vec<String> = ["BUT_bag", "BUT_stats", "BUT_text", "BUT_actions", "BUT_visitors", "BUT_tenants", "BUT_merchandise", "BUT_text7"]
+                .iter()
+                .filter(|n| shown(card, n) == Some(true))
+                .map(|n| n.to_string())
+                .collect();
+            seen.push(format!("{tab:?} {title} {info:?} {buts:?}"));
+        }
+        let hero_buts = r#"["BUT_bag", "BUT_stats", "BUT_text", "BUT_actions"]"#;
+        let castle_buts = r#"["BUT_visitors", "BUT_tenants", "BUT_text7"]"#;
+        assert_eq!(
+            seen,
+            [
+                format!("Stats Statistics [\"PANEL_stats\"] {hero_buts}"),
+                format!("Backpack Inventory [\"PANEL_backpack\"] {hero_buts}"),
+                format!("Actions Actions [\"PANEL_actions\"] {hero_buts}"),
+                format!("Text Description [\"PANEL_about_text\"] {hero_buts}"),
+                format!("Visitors <font face=\"minion_med_caption_c\" color=\"white\">Visitors</font> [\"PANEL_visitors\"] {castle_buts}"),
+                format!("Tenants <font face=\"minion_med_caption_c\" color=\"white\">Residents</font> [\"PANEL_tenants\"] {castle_buts}"),
+                format!("Text Description [\"PANEL_about_text\"] {castle_buts}"),
+            ]
+        );
     }
 
     #[test]
@@ -959,6 +1075,15 @@ mod tests {
         }
         p.log_event(&gui, &w, &Event::KingdomChanged { id: hero, kingdom: k });
         assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_herojoin")));
+        // A dead hero's row [R run 11]: its name, then its type in the
+        // header colour, after "Hero is dead:".
+        p.log_event(&gui, &w, &Event::Died(hero));
+        let want = format!(
+            "<font face=\"minion_med_caption_c\">Hero is dead:</font><block>{} <font face=\"minion_med_caption_c\" color = \"style_header_colour\">Warrior</font></block>",
+            crate::bpanels::hero_name(&gui, &w, hero, "hero_warrior")
+        );
+        assert_eq!(p.log.last().unwrap().text, want);
+        assert_eq!(p.log.last().unwrap().image.as_deref(), Some("IMG_hero_warrior"));
         p.log_event(&gui, &w, &Event::KingdomChanged { id: castle, kingdom: k });
         assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_buildingjoin")), "{:?}", p.log.last());
         p.log_event(&gui, &w, &Event::LordCame(hero));
@@ -1058,14 +1183,16 @@ mod tests {
             }
             // A click never opens a closed card (0x623b10 fills the
             // selection panel); an open card follows a hero or a taxer
-            // (0x5d78b0), on its default page, not a peasant.
+            // (0x5d78b0), not a peasant. A hero keeps the text page the
+            // card shows (0x5dd790: pages 0..3 stay), a taxer gets its own.
             p.card = None;
             p.click_card(&w, id);
             assert_eq!(p.card, None, "{raw} closed");
             p.card = Some((castle, Tab::Text));
             p.click_card(&w, id);
             let follows = raw != "peasant_male";
-            assert_eq!(p.card, Some(if follows { (id, tab) } else { (castle, Tab::Text) }), "{raw} click");
+            let kept = if hero { Tab::Text } else { tab };
+            assert_eq!(p.card, Some(if follows { (id, kept) } else { (castle, Tab::Text) }), "{raw} click");
             // Inside a building (Unit +0x20 = 1, 0x716a60) the flag is 0.
             w.ents.get_mut(&id).unwrap().inside = Some(castle);
             p.card = Some((castle, Tab::Text));
@@ -1077,9 +1204,16 @@ mod tests {
         // something neither unit nor building (a tree, a chest) leaves the
         // card as it was.
         let hero = w.ents.values().find(|e| e.has_class("hero") && e.kingdom == w.player).unwrap().id;
-        p.open_card(&w, hero);
+        p.card = Some((hero, Tab::Backpack));
+        let other_hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        p.click_card(&w, other_hero);
+        assert_eq!(p.card, Some((other_hero, Tab::Backpack)), "a hero keeps the backpack page");
         p.click_card(&w, castle);
         assert_eq!(p.card.map(|c| c.0), Some(castle));
+        assert_ne!(p.card.map(|c| c.1), Some(Tab::Backpack), "a building has no backpack page");
+        p.card = Some((castle, Tab::Text));
+        p.open_card(&w, castle);
+        assert_eq!(p.card, Some((castle, Tab::Text)), "a building keeps the text page");
         let other = w.ents.values().find(|e| e.kind == Kind::Building && !e.has_class("building")).map(|e| e.id);
         if let Some(o) = other {
             p.click_card(&w, o);

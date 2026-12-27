@@ -554,6 +554,13 @@ impl Component {
         }
         let mut left = self.props.int("left");
         let mut top = self.props.int("top");
+        // An aligned component's `left`/`top` are its alignment's again by
+        // the time its children update, so they hang from the unclamped
+        // place while its own rectangle stays inside the parent [R run
+        // 44568: ENTITY_INDEX slid out keeps r=[1055,35] with left=1280,
+        // its children at 1280 plus their own left] [I: ordering].
+        let aligned = (left, top);
+        let aligned_kids = self.saved[0].is_some();
         self.clamped = false;
         if !self.props.bool_or("can_be_outside", true) {
             let before = (left, top);
@@ -574,8 +581,9 @@ impl Component {
         self.client = Rect { x, y, w, h };
         let (lb, tb, rb, bb) = (self.props.int("left_border"), self.props.int("top_border"), self.props.int("right_border"), self.props.int("bottom_border"));
         self.frame = Rect { x: x - lb, y: y - tb, w: w + lb + rb, h: h + tb + bb };
+        let (kx, ky) = if aligned_kids { (origin.0 + aligned.0, origin.1 + aligned.1) } else { (x, y) };
         for c in &mut self.children {
-            c.layout((x, y), (w, h), true);
+            c.layout((kx, ky), (w, h), true);
         }
     }
 }

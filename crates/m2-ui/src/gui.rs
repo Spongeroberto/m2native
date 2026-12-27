@@ -1533,6 +1533,23 @@ impl Gui {
         }
     }
 
+    /// Width in pixels of `s` on one line, all of it in `font` (tags are
+    /// dropped and `<font>` faces ignored, as the hint window measures its
+    /// text in its label's font, 0x7e1ae0 [R run 44072]); fonts loaded so
+    /// far only.
+    pub fn text_width(&self, s: &str, font: &str, kerning: i32) -> f32 {
+        let Some(Some(f)) = self.fonts.get(&font.trim().to_ascii_uppercase()) else { return 0.0 };
+        text::parse_tagged(s, font, 0xffff_ffff, &self.skin)
+            .iter()
+            .filter_map(|p| if let text::Piece::Run(run) = p { Some(run.text.chars().map(|c| f.advance(c, kerning)).sum::<f32>()) } else { None })
+            .sum()
+    }
+
+    /// A loaded font's tallest glyph (Font+0x28, [`Font::max_height`]).
+    pub fn font_max_height(&self, font: &str) -> Option<f32> {
+        self.fonts.get(&font.trim().to_ascii_uppercase())?.as_ref().map(Font::max_height)
+    }
+
     /// [`Gui::caption_height`] with the fonts loaded so far only (a font
     /// not drawn yet counts as missing).
     pub fn text_height(&self, c: &Component) -> i32 {

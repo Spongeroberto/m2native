@@ -1714,7 +1714,8 @@ impl World {
             Command::Pause(true) => self.clock.begin_pause(1),
             Command::Pause(false) => self.clock.end_pause(1),
             Command::Speed(s) => {
-                let s = s.clamp(0.25, 4.0);
+                // The speed counter's range (`0.2x` .. `5x`).
+                let s = s.clamp(0.2, 5.0);
                 self.clock.stack.clear();
                 self.clock.speed = s;
             }

@@ -67,6 +67,10 @@ pub struct UnitLooks {
     pub upgrades: Vec<(u32, String, String)>,
     /// `Armour/Set` by grade: (`texture`, `fx`, `fx_bone`) (loader 0x64b130).
     pub armour: HashMap<i32, (String, String, String)>,
+    /// `Armour/Set` by grade: the model it hangs (`item`) and where
+    /// (`attachpoint`), e.g. hero_warrior_shield_01 on p_shield for grade
+    /// 0 [R run 45180: the warrior's ItemsAttachment slots].
+    pub armour_items: HashMap<i32, (String, String)>,
 }
 
 /// The static data the visuals read.
@@ -154,6 +158,12 @@ impl Looks {
                     for set in a.children_named("Set") {
                         let grade = set.value("grade").and_then(m2_txml::Value::as_f32).unwrap_or(0.0) as i32;
                         rec.armour.insert(grade, (s(set, "texture"), s(set, "fx"), s(set, "fx_bone")));
+                        let (item, point) = (s(set, "item"), s(set, "attachpoint"));
+                        if !item.is_empty() && !point.is_empty() {
+                            rec.armour_items.insert(grade, (item, point));
+                        } else {
+                            rec.armour_items.remove(&grade);
+                        }
                     }
                 }
             }
@@ -165,8 +175,10 @@ impl Looks {
     }
 
     /// The models hanging on a hero (model name, bone): its weapon on
-    /// `p_weapon`, and the `Upgrades` items its level has reached; a later
-    /// item on the same point replaces an earlier one [I].
+    /// `p_weapon`, its armour grade's `item` on that set's `attachpoint`,
+    /// and the `Upgrades` items its level has reached; a later item on the
+    /// same point replaces an earlier one [I]. A new warrior shows sword
+    /// and shield, a hunter its bow [R run 45180].
     pub fn attachments(&self, class: &str, level: u32, items: &[m2_game::items::Item]) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         if let Some(u) = self.units.get(&class.to_ascii_lowercase()) {
@@ -180,9 +192,18 @@ impl Looks {
             }
         }
         for i in items {
-            if let m2_game::items::Item::Weapon(w) = i {
-                out.retain(|o| !o.1.eq_ignore_ascii_case(WEAPON_BONE));
-                out.push((w.clone(), WEAPON_BONE.into()));
+            match i {
+                m2_game::items::Item::Weapon(w) => {
+                    out.retain(|o| !o.1.eq_ignore_ascii_case(WEAPON_BONE));
+                    out.push((w.clone(), WEAPON_BONE.into()));
+                }
+                m2_game::items::Item::Armour { class, grade } => {
+                    if let Some((item, point)) = self.units.get(&class.to_ascii_lowercase()).and_then(|u| u.armour_items.get(grade)) {
+                        out.retain(|o| !o.1.eq_ignore_ascii_case(point));
+                        out.push((item.clone(), point.clone()));
+                    }
+                }
+                _ => {}
             }
         }
         out
@@ -907,5 +928,32 @@ mod tests {
         assert_eq!(m[0], [0.0, 1.0, 0.0]);
         assert_eq!(m[2], [0.0, 0.0, 1.0]);
         assert_eq!(m[3], [1.0, 1.0, 0.0]);
+    }
+
+    /// The game's ItemsAttachment slots (0x8bf62c, 0x718f10) on a new
+    /// hero of single_01 [R run 45180, exec.js equipx]: a warrior has
+    /// hero_warrior_sword_01 on p_weapon and hero_warrior_shield_01 on
+    /// p_shield, a hunter hero_hunter_bow_01s on p_weapon, all attached.
+    #[test]
+    fn install_hero_equipment_matches_the_game() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = crate::world::World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let l = Looks::load(&vfs);
+        let k = w.player.unwrap();
+        let at = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap().pos;
+        for (raw, want) in [
+            ("hero_warrior", vec![("hero_warrior_sword_01", "p_weapon"), ("hero_warrior_shield_01", "p_shield")]),
+            ("hero_hunter", vec![("hero_hunter_bow_01s", "p_weapon")]),
+        ] {
+            let id = w.spawn_unit_at(raw, at, Some(k), None).unwrap();
+            let e = &w.ents[&id];
+            let mut got: Vec<(String, String)> = l.attachments(&e.def.name, e.fighter.level.level, &e.fighter.items).into_iter().map(|(a, b)| (a.to_ascii_lowercase(), b.to_ascii_lowercase())).collect();
+            got.sort();
+            let mut want: Vec<(String, String)> = want.into_iter().map(|(a, b)| (a.to_owned(), b.to_owned())).collect();
+            want.sort();
+            assert_eq!(got, want, "{raw}");
+        }
     }
 }
