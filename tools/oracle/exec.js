@@ -817,6 +817,71 @@ function special(cmd) {
     } catch (y) { out += '; error ' + y; }
     return out;
   }
+  // `kill NAME [BY]`: kill every living unit whose name holds NAME the way
+  // ApplyHit 0x4d2d80 does once health reaches 0 [O, REA decompile-all
+  // 0x4d2d80]: the health set to 0 (0x56d260, forced; it sends event
+  // 0x6ad122), the hit notify built by 0x47f7c0 (thiscall; attacker, the
+  // damage in percent of the maximum) and sent as notify 0x50, death, by
+  // 0x47f790 (thiscall; the victim), then, with an attacker BY (the first
+  // living unit whose name holds BY), event 0x6ad00b (0x4d34c0, thiscall on
+  // {attacker, victim}). `unithp NAME 0` only sets the health: the heroes
+  // fled to safety instead of dying [R, run 10].
+  if ((m = /^kill\s+(\S+)(?:\s+(\S+))?$/.exec(cmd))) {
+    const by = m[2] ? (living(m[2])[0] || null) : null;
+    if (m[2] && !by) return 'kill: no living ' + m[2];
+    const nCtor = new NativeFunction(ptr(0x47f7c0), 'void', ['pointer', 'pointer', 'float'], 'thiscall', { exceptions: 'propagate' });
+    const nDeath = new NativeFunction(ptr(0x47f790), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+    const killEv = new NativeFunction(ptr(0x4d34c0), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
+    const r = [];
+    for (const e of living(m[1])) {
+      const h = ext(e, HEALTH); if (h.isNull()) continue;
+      const hp = h.add(0x1c).readFloat(), max = h.add(0x24).readFloat();
+      try {
+        setHp(h, 0, 1);
+        const n = Memory.alloc(0x40); nCtor(n, by || ptr(0), max > 0 ? hp / max * 100 : 100); nDeath(n, e);
+        if (by) { const d = Memory.alloc(8); d.writePointer(by); d.add(4).writePointer(e); killEv(d); }
+        r.push(nameOf(e) + ' ' + e.add(0xa8).readU16());
+      } catch (x) { r.push(nameOf(e) + ' failed: ' + x); }
+    }
+    return 'kill' + (by ? ' by ' + nameOf(by) : '') + ': ' + r.join(', ');
+  }
+  // `graveyard NAME [i]`: open the graveyard window for the i-th living
+  // building whose name holds NAME (scene building list, as `bldhp`), the
+  // way GraveyardResurrectAction (ctor 0x62a970, Execute 0x6229c0) does
+  // for the selected entity: 0x5c9c40 (thiscall on GameWindow 0x628860()
+  // +0xa8, the Graveyard panel; the building) fills greveyard_LIST and sets
+  // +0xc4 visible [O, REA assembly 0x6229c0, decompile-all 0x5c9c40].
+  // `flaglist NAME [i]`: open the flag list for the i-th entity whose name
+  // holds NAME (xEntity::Find over the object ids, as `places`), the way
+  // EntityCardPanel_Open (0x5dd930) does for a selected flag (0x43d120 kind
+  // 1): 0x7289a0 (thiscall on GameWindow +0xac, FlagListPanel; the flag)
+  // toggles it, 0x728760 filling FLAG_LIST, +0x2c visible [O, REA
+  // decompile-all 0x5dd930, 0x7289a0, 0x728760].
+  if ((m = /^(graveyard|flaglist)\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
+    const gw = new NativeFunction(ptr(0x628860), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    const want = parseInt(m[3] || '0', 10); const found = [];
+    if (m[1] === 'graveyard') {
+      const bl = seGet(ptr(0xacad98));
+      for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0; p = p.add(4)) {
+        const e = p.readPointer(); if (e.isNull() || (nameOf(e) || '').indexOf(m[2]) < 0) continue;
+        const h = ext(e, HEALTH); if (h.isNull() || h.add(0x1c).readFloat() <= 0) continue; found.push(e);
+      }
+    } else {
+      const find = new NativeFunction(ptr(0x87df30).readPointer(), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
+      const oid = Memory.alloc(4);
+      for (let i = 1; i < 0xffff; i++) { oid.writeU16(i); const e = find(oid); if (!e.isNull() && (nameOf(e) || '').indexOf(m[2]) >= 0) found.push(e); }
+    }
+    const e = found[want]; if (!e) return m[1] + ': ' + found.length + ' entities match ' + m[2];
+    const where = nameOf(e) + ' ' + e.add(0xa8).readU16() + ' at ' + [e.add(0x54).readFloat().toFixed(1), e.add(0x58).readFloat().toFixed(1)];
+    if (m[1] === 'graveyard') {
+      const panel = gw.add(0xa8).readPointer();
+      new NativeFunction(ptr(0x5c9c40), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(panel, e);
+      return 'graveyard ' + where + ' panel ' + panel + ' visible ' + panel.add(0xc4).readU8();
+    }
+    const panel = gw.add(0xac).readPointer();
+    new NativeFunction(ptr(0x7289a0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(panel, e);
+    return 'flaglist ' + where + ' panel ' + panel + ' visible ' + panel.add(0x2c).readU8();
+  }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {
     const ctl = selCtl(); const c = castle();
