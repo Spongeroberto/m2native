@@ -38,7 +38,7 @@ function kids(o) {
 // std::string name; returns the id, registering unknown names). Each
 // property object's RTTI names its value type.
 const RAW = false;
-const NAMES = ['caption', 'text', 'visible', 'enabled', 'left', 'top', 'width', 'height', 'value', 'max_value', 'checked', 'active', 'hint', 'texture', 'font', 'font_color', 'align', 'name', 'state', 'selected', 'count', 'progress'];
+const NAMES = ['caption', 'text', 'visible', 'enabled', 'left', 'top', 'width', 'height', 'value', 'max_value', 'checked', 'active', 'hint', 'texture', 'font', 'font_color', 'align', 'name', 'state', 'selected', 'count', 'progress', 'down_texture', 'highlight_texture', 'disabled_texture'];
 const msvcp = Process.getModuleByName('MSVCP80.dll');
 const strCtor = new NativeFunction(msvcp.getExportByName('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
 const propId = new NativeFunction(ptr(0x77bff0), 'int', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
@@ -52,7 +52,7 @@ function loadIds() {
 // Property objects carry no RTTI [R run 17976]: ints at +4 (left, top,
 // width and height match the .gui files), bools as a byte at +8 (visible),
 // strings as a std::string at +0x10 (caption "#uiStdAccept" etc.).
-const STRS = new Set(['caption', 'text', 'hint', 'font', 'font_color', 'texture', 'state', 'name', 'align']);
+const STRS = new Set(['caption', 'text', 'hint', 'font', 'font_color', 'texture', 'state', 'name', 'align', 'down_texture', 'highlight_texture', 'disabled_texture']);
 const BOOLS = new Set(['visible', 'enabled', 'checked', 'active', 'selected']);
 function pval(po, nm) {
   try {
