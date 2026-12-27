@@ -87,6 +87,7 @@ function currentControl() {
   if (c.isNull()) return 'null';
   try { return c.readPointer().sub(4).readPointer().add(0xc).readPointer().add(8).readCString(); } catch (e) { return c.toString(); }
 }
+let stwExp = null, stwOn = false;
 const castle = new NativeFunction(ptr(0x63e810), 'pointer', [], 'mscdecl', { exceptions: 'propagate' });
 const setHp = new NativeFunction(ptr(0x56d260), 'void', ['pointer', 'float', 'uint8'], 'thiscall', { exceptions: 'propagate' });
 const addExp = new NativeFunction(ptr(0x56a460), 'void', ['pointer', 'float'], 'thiscall', { exceptions: 'propagate' });
@@ -604,6 +605,49 @@ function special(cmd) {
     const ctl = selCtl(); if (ctl.isNull()) return 'selbld: current control is ' + currentControl();
     select(ctl, best);
     return 'selected ' + nameOf(best) + ' ' + best.add(0xa8).readU16() + ' at ' + [best.add(0x54).readFloat().toFixed(1), best.add(0x58).readFloat().toFixed(1)] + '; ' + openCard(ctl);
+  }
+  // `clicksel castle|NAME [i]`: a left click on the entity, run through the
+  // scene control's own click branch of its mouse-up handler 0x576220
+  // (mode ctl+0x38 == 1) [O, REA assembly 0x5762ef..0x576481]:
+  // (ctl+0x120)->vfunc +8 (ECX ctl+0x120); 0x574cc0 (ECX ctl, out box) picks
+  // the box under the cursor from xSceneControl::ScreenToWorld, which is made
+  // to return the entity's position here instead of the cursor's ground point;
+  // 0x5764c0 (ECX 0xacb86c) stores the box; 0x575c80 (ECX ctl; out, 1,
+  // 0xacb86c) refreshes the hovered item at 0xacb8c0 (+4 type, +8 flag,
+  // +0x10 entity); ctl+0x134 = item present; OnSelect 0x5752c0 (ECX
+  // ctl+0x108; 0xacb8c0, present); then, if the card list ctl+0x138 is not
+  // empty (0x43b2f0 false), 0x576690 sends 0x6ad0e2. Also logs the
+  // extender 0x415590 returns, which 0x43d120 reads for own units (+0x20).
+  if ((m = /^clicksel\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
+    const e = m[1] === 'castle' ? castle() : living(m[1])[parseInt(m[2] || '0', 10)];
+    if (!e || e.isNull()) return 'clicksel ' + m[1] + ': none of ' + units.size + ' units seen';
+    const ctl = selCtl(); if (ctl.isNull()) return 'clicksel: current control is ' + currentControl();
+    if (!stwExp) { for (const mod of Process.enumerateModules()) { try { stwExp = mod.enumerateExports().find((x) => x.name.indexOf('ScreenToWorld@xSceneControl') >= 0 && x.type === 'function'); } catch (x) {} if (stwExp) break; } }
+    if (!stwExp) return 'clicksel: no xSceneControl::ScreenToWorld export';
+    const p = [e.add(0x54).readFloat(), e.add(0x58).readFloat(), e.add(0x5c).readFloat()];
+    const hook = Interceptor.attach(stwExp.address, { onLeave(r) { if (stwOn) { const v = ptr(r); v.writeFloat(p[0]); v.add(4).writeFloat(p[1]); v.add(8).writeFloat(p[2]); } } });
+    const tc = (a, args) => new NativeFunction(ptr(a), 'pointer', ['pointer'].concat(args.map(() => 'pointer')), 'thiscall', { exceptions: 'propagate' });
+    let out = 'clicksel ' + nameOf(e) + ' ' + e + ' at ' + p.map((v) => v.toFixed(1));
+    try {
+      const sub = ctl.add(0x120);
+      new NativeFunction(sub.readPointer().add(8).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(sub);
+      const box = Memory.alloc(0x18);
+      stwOn = true; try { tc(0x574cc0, [0])(ctl, box); } finally { stwOn = false; }
+      tc(0x5764c0, [0])(ptr(0xacb86c), box);
+      const tmp = Memory.alloc(0x18);
+      new NativeFunction(ptr(0x575c80), 'pointer', ['pointer', 'pointer', 'uint32', 'pointer'], 'thiscall', { exceptions: 'propagate' })(ctl, tmp, 1, ptr(0xacb86c));
+      const it = ptr(0xacb8c0); const he = it.add(0x10).readPointer();
+      const present = (!he.isNull() || it.add(0xc).readU32() !== 0) ? 1 : 0;
+      out += '; box ' + [0, 1, 3, 4].map((i) => box.add(4 * i).readFloat().toFixed(3)) + '; item type 0x' + it.add(4).readU32().toString(16) + ' flag ' + it.add(8).readU8() + ' entity ' + he + (he.equals(e) ? ' (it)' : ' (NOT it: ' + (he.isNull() ? '-' : nameOf(he)) + ')');
+      ctl.add(0x134).writeU8(present);
+      new NativeFunction(ptr(0x5752c0), 'void', ['pointer', 'pointer', 'uint32'], 'thiscall', { exceptions: 'propagate' })(ctl.add(0x108), it, present);
+      const x = new NativeFunction(ptr(0x415590), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(e);
+      let xn = null; if (!x.isNull()) { try { xn = x.readPointer().sub(4).readPointer().add(0xc).readPointer().add(8).readCString(); } catch (y) {} }
+      out += '; ext415590 ' + x + (x.isNull() ? '' : ' ' + xn + ' +0x20=' + x.add(0x20).readU8());
+      out += '; ' + openCard(ctl);
+    } catch (y) { out += '; error ' + y; }
+    hook.detach();
+    return out;
   }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {
