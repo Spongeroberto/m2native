@@ -1472,16 +1472,18 @@ impl App {
                 let Screen::Game(g, _) = &mut self.screen else { return };
                 match bind {
                     B::Pause => {
-                        let p = g.world.clock.paused();
-                        g.command(Command::Pause(!p));
+                        if let Some(c) = g.hud.toggle_pause() {
+                            g.command(c);
+                        }
                     }
-                    B::SpeedUp => {
-                        let s = (g.world.clock.speed * 2.0).min(4.0);
-                        g.command(Command::Speed(s));
-                    }
-                    B::SpeedDown => {
-                        let s = (g.world.clock.speed * 0.5).max(0.25);
-                        g.command(Command::Speed(s));
+                    // 0x626b30: + and − step the speed counter, which
+                    // tells the switcher (0x5cb920) [O].
+                    B::SpeedUp | B::SpeedDown => {
+                        if let Some(s) = g.hud.step_speed(if bind == B::SpeedUp { 1 } else { -1 }) {
+                            for c in g.hud.set_speed(s) {
+                                g.command(c);
+                            }
+                        }
                     }
                     // 0x626b30: F and B both run SelectMyCastleAction
                         // (0x6241d0); only F then sends the camera event
@@ -1771,8 +1773,16 @@ impl App {
                 for a in acts {
                     match a {
                         HudAction::TogglePause => {
-                            let p = g.world.clock.paused();
-                            g.command(Command::Pause(!p));
+                            if let Some(c) = g.hud.toggle_pause() {
+                                g.command(c);
+                            }
+                        }
+                        HudAction::Speed(s) => {
+                            if g.mp.is_none() {
+                                for c in g.hud.set_speed(s) {
+                                    g.command(c);
+                                }
+                            }
                         }
                         HudAction::Minimap => {
                             let (x, y) = (self.cursor.0 as i32, self.cursor.1 as i32);

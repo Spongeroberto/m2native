@@ -130,6 +130,12 @@ impl Window {
         }
     }
 
+    /// Step counter or slider `name` by `part` (−1 or +1) as its buttons
+    /// do; returns its name.
+    pub fn step_control(&mut self, name: &str, part: i32) -> Option<String> {
+        self.adjust_control(name, part, 0)
+    }
+
     /// Step control `name` by `part` (see [`Window::control_input`]).
     fn adjust_control(&mut self, name: &str, part: i32, x: i32) -> Option<String> {
         let name = name.to_owned();

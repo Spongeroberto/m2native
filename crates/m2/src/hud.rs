@@ -112,6 +112,10 @@ impl HintSrc {
 }
 
 pub struct Hud {
+    /// GameSpeedSwitcher (MainGameWindow +0xb0): the player's pause (+4)
+    /// and the pause of a zero speed (+5) [O 0x5cb440, 0x5cb920].
+    pub user_paused: bool,
+    pub speed_zero: bool,
     pub win: Window,
     /// The multiplayer chat panel.
     pub chat: crate::chat::Chat,
@@ -170,6 +174,9 @@ pub struct Hud {
 #[derive(Debug, Clone, PartialEq)]
 pub enum HudAction {
     TogglePause,
+    /// The speed counter stepped (GameSpeedSwitcher slot 1, 0x5cb920):
+    /// the new value's atof; below 1e-5 it pauses.
+    Speed(f32),
     /// A click on the minimap (the cursor position says where).
     Minimap,
     FocusSelection,
@@ -204,6 +211,9 @@ pub enum HudAction {
     Panel { action: String, component: String, row: Option<usize> },
     None,
 }
+
+/// The top bar's game-speed counter (`0.2x,0.5x,1x,2x,5x`, not cycled).
+pub const SPEED_COUNTER: &str = "COUNTER_game_speed";
 
 /// atof of a counter caption such as `25$` (0x5d9430 parses it with atof).
 fn atof_prefix(s: &str) -> f32 {
@@ -387,8 +397,13 @@ impl Hud {
         set_panel_visible(&mut win, "panel_sel_obj", false);
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
+        // The switcher's set-up (0x5cb540 via 0x63dcf0) puts the speed
+        // counter on 1x over the layout's 0.2x [O] [R run 44568].
+        if let Some(c) = win.root.find_mut(SPEED_COUNTER) {
+            c.props.set("value", Value::Str("1x".into()));
+        }
         win.layout(w, h);
-        Ok(Hud { win, chat: Default::default(), waiting: Default::default(), hovered: None, hovered_site: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: None, spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        Ok(Hud { user_paused: false, speed_zero: false, win, chat: Default::default(), waiting: Default::default(), hovered: None, hovered_site: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: None, spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -825,6 +840,8 @@ impl Hud {
         if let Some(name) = self.win.control_input(input) {
             if name.eq_ignore_ascii_case("COUNTER_taxer_cap") || name.eq_ignore_ascii_case("COUNTER_building_cap") {
                 ev.push(UiEvent::Message { action: Some("TaxCapCounter".into()), message: "MT_MOUSELCLICK".into(), component: name });
+            } else if name.eq_ignore_ascii_case(SPEED_COUNTER) {
+                ev.push(UiEvent::Message { action: Some("GameSpeedCounter".into()), message: "MT_MOUSELCLICK".into(), component: name });
             }
         }
         // Hero list, event log and card lists: rows by position.
@@ -866,6 +883,52 @@ impl Hud {
     /// The command a tax counter step sends: its value, parsed as 0x5d9430
     /// does (atof), for `COUNTER_taxer_cap` (duty) or `COUNTER_building_cap`
     /// (collect).
+    /// The speed counter's value as GameSpeedSwitcher reads it (atof of
+    /// `2x`) [O 0x5cb920].
+    pub fn speed_value(&self) -> Option<f32> {
+        let c = self.win.root.find(SPEED_COUNTER)?;
+        Some(atof_prefix(&c.props.str("value")))
+    }
+
+    /// The + and − keys: one step of the speed counter (0x626b30 runs the
+    /// counter's 0x7b3f50 / 0x7b4270), which stays at its ends; returns the
+    /// new value when it moved [O].
+    pub fn step_speed(&mut self, part: i32) -> Option<f32> {
+        let before = self.speed_value();
+        self.win.step_control(SPEED_COUNTER, part)?;
+        let v = self.speed_value();
+        if v == before { None } else { v }
+    }
+
+    /// ToggleGamePauseAction (0x5cb440): nothing while a zero speed
+    /// pauses, else the player's pause flips; the world command to send.
+    pub fn toggle_pause(&mut self) -> Option<Command> {
+        if self.speed_zero {
+            return None;
+        }
+        self.user_paused = !self.user_paused;
+        Some(Command::Pause(self.user_paused))
+    }
+
+    /// GameSpeedSwitcher slot 1 (0x5cb920) for speed `s`: below 1e-5 it
+    /// pauses; else the zero pause ends, the pause ends unless the player
+    /// paused, and the speed is set [O] [R run 44568: 2x doubles the game
+    /// clock, 0 stops it, 1x resumes; a pause toggle stops it and the next
+    /// resumes].
+    pub fn set_speed(&mut self, s: f32) -> Vec<Command> {
+        if s.abs() < 1e-5 {
+            self.speed_zero = true;
+            return vec![Command::Pause(true)];
+        }
+        self.speed_zero = false;
+        let mut v = Vec::new();
+        if !self.user_paused {
+            v.push(Command::Pause(false));
+        }
+        v.push(Command::Speed(s));
+        v
+    }
+
     fn tax_cap(&self, component: &str) -> Option<Command> {
         let c = self.win.root.find(component)?;
         let value = atof_prefix(&c.props.str("value"));
@@ -881,6 +944,9 @@ impl Hud {
         }
         if a == "TaxCapCounter" {
             return self.tax_cap(component).map_or(HudAction::None, HudAction::Command);
+        }
+        if a == "GameSpeedCounter" {
+            return self.speed_value().map_or(HudAction::None, HudAction::Speed);
         }
         if let Some(act) = a.strip_prefix("PanelRow:") {
             let (list, i) = component.split_once('#').unwrap_or((component.as_str(), ""));
@@ -1462,27 +1528,11 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     let task_vis = e.is_unit() && (hero || e.has_class("monster") || e.has_class("citizen"));
     v(win, "panel_marker_task_vis", Value::Bool(task_vis));
     set_visible(win, "panel_task_fr2", task_vis);
-    // The marker's image (0x5d3f30): the current task's icon (its vfunc
-    // +0x1c), then `img_state_homeless` over it for a hero whose purse has
-    // no home (+0x58 == 0) [O]. The tasks that name an icon return
-    // `IMG_<Type>Task` (0x50af60, 0x50d100, 0x50e8e0, 0x50f560, 0x510450,
-    // 0x529a70, 0x5131d0, 0x509a50, 0x516950, 0x519890, 0x51bff0, 0x51ddc0
-    // and the Theft and UndergoTreatment ones) [O]; the others none [I].
-    // SearchAdventure with a sub-task (+0x5b4) passes on the sub-task's
-    // icon; the port keeps its own [I].
-    const TASK_ICONS: [&str; 14] = [
-        "AttackEntityInZoneTask", "AttackEntityTask", "BuffEntityTask", "CastingTask", "CollectDutyTask", "CollectLootTask", "GoSafetyBuildingTask",
-        "HealEntityTask", "PayDutyTask", "PurchaseTask", "RepairBuildingTask", "SearchAdventureTask", "TheftTask", "UndergoTreatmentTask",
-    ];
+    // The marker's image (0x5d3f30): the current task's icon, then
+    // `img_state_homeless` over it for a hero whose purse has no home
+    // (+0x58 == 0) [O].
     if e.is_unit() {
-        let task_icon = e
-            .unit
-            .as_ref()
-            .and_then(|u| u.task.as_ref())
-            .and_then(|t| m2_game::tasks::framework::TaskKind::from_name(&format!("{:?}", t.kind)))
-            .map(|k| k.type_name())
-            .filter(|n| TASK_ICONS.contains(n))
-            .map(|n| format!("IMG_{n}"));
+        let task_icon = task_icon(e);
         let marker = if hero && e.home.is_none() {
             "img_state_homeless".to_owned()
         } else {
@@ -1496,6 +1546,26 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     let (lvl, pc) = if e.is_unit() { (f.level.level.max(1) as i64, crate::panels::exp_percent(f.level.level, f.level.exp)) } else { (e.upgrade.unwrap_or(0) + 1, 100) };
     v(win, "select_obj_lvl_text", Value::Str(format!("Level {lvl}")));
     v(win, "select_obj_lvl_pbar_value", Value::Int(pc));
+}
+
+/// A unit's current task's icon (the task's vfunc +0x1c). The tasks that
+/// name an icon return `IMG_<Type>Task` (0x50af60, 0x50d100, 0x50e8e0,
+/// 0x50f560, 0x510450, 0x529a70, 0x5131d0, 0x509a50, 0x516950, 0x519890,
+/// 0x51bff0, 0x51ddc0 and the Theft and UndergoTreatment ones) [O]; the
+/// others none [I]. SearchAdventure with a sub-task (+0x5b4) passes on the
+/// sub-task's icon; the port keeps its own [I].
+pub fn task_icon(e: &crate::world::Ent) -> Option<String> {
+    const TASK_ICONS: [&str; 14] = [
+        "AttackEntityInZoneTask", "AttackEntityTask", "BuffEntityTask", "CastingTask", "CollectDutyTask", "CollectLootTask", "GoSafetyBuildingTask",
+        "HealEntityTask", "PayDutyTask", "PurchaseTask", "RepairBuildingTask", "SearchAdventureTask", "TheftTask", "UndergoTreatmentTask",
+    ];
+    e.unit
+        .as_ref()
+        .and_then(|u| u.task.as_ref())
+        .and_then(|t| m2_game::tasks::framework::TaskKind::from_name(&format!("{:?}", t.kind)))
+        .map(|k| k.type_name())
+        .filter(|n| TASK_ICONS.contains(n))
+        .map(|n| format!("IMG_{n}"))
 }
 
 /// The action panel: the dynamic control group shown for the selection.
@@ -1883,11 +1953,42 @@ mod tests {
         hud.tick_index(1.0);
         assert!(hud.panels.index_slide.is_none());
         assert_eq!(hud.win.root.find("ENTITY_INDEX").unwrap().props.int("right"), -width);
+        // Out, its own rectangle stays but its children hang from the
+        // screen's right edge: the toggle button 39 px inside it, the list
+        // panel 45 [R run 44568 at 1280: 1241 and 1235].
+        assert_eq!(hud.win.root.find("ENTITY_INDEX").unwrap().client.x, x0);
+        assert_eq!(hud.win.root.find("but_entity_index_open").unwrap().client.x, 1024 - 39);
+        assert_eq!(hud.win.root.find("PANEL_entity_index").unwrap().client.x, 1024 - 45);
         hud.action(&show);
         hud.tick_index(1.0);
         assert_eq!(hud.win.root.find("ENTITY_INDEX").unwrap().props.int("right"), 0);
         assert!(!hud.win.root.find("entity_index_container").unwrap().visible());
         assert!(!hud.panels.index_rows);
+    }
+
+    /// The speed counter starts on 1x; + and − step it to its ends without
+    /// wrapping; 0 pauses until a speed again, and the pause toggle waits
+    /// for that (0x5cb540, 0x5cb920, 0x5cb440) [O] [R run 44568].
+    #[test]
+    fn install_speed_counter() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1024, 768).unwrap();
+        assert_eq!(hud.speed_value(), Some(1.0));
+        assert_eq!(hud.step_speed(1), Some(2.0));
+        assert_eq!(hud.step_speed(1), Some(5.0));
+        assert_eq!(hud.step_speed(1), None, "not cycled");
+        for _ in 0..4 {
+            hud.step_speed(-1);
+        }
+        assert_eq!(hud.speed_value(), Some(0.2));
+        assert_eq!(hud.step_speed(-1), None);
+        assert_eq!(hud.set_speed(0.0), [Command::Pause(true)]);
+        assert_eq!(hud.toggle_pause(), None, "skipped while a zero speed pauses");
+        assert_eq!(hud.set_speed(1.0), [Command::Pause(false), Command::Speed(1.0)]);
+        assert_eq!(hud.toggle_pause(), Some(Command::Pause(true)));
+        assert_eq!(hud.set_speed(2.0), [Command::Speed(2.0)], "the player's pause stays");
+        assert_eq!(hud.toggle_pause(), Some(Command::Pause(false)));
     }
 
     /// The hint panel stacks its sections by their text and sizes itself

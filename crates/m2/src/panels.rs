@@ -167,7 +167,7 @@ pub fn exp_percent(level: u32, exp: f32) -> i32 {
 
 impl Panels {
     pub fn new() -> Panels {
-        Panels { index_open: true, index_rows: true, cursor: (-1, -1), ..Default::default() }
+        Panels { index_open: true, index_rows: false, cursor: (-1, -1), ..Default::default() }
     }
 
     /// Add a row (0x5cc3c0): replace the same key, drop the oldest past
@@ -340,15 +340,18 @@ impl Panels {
         if let Some(t) = image_of(gui, &e.def.name) {
             vars.push(("unit_image".into(), Value::Str(t)));
         }
-        // The task marker: in a building, else homeless (0x5d19b0).
-        let marker = if e.inside.is_some() {
-            Some("IMG_InBuilding")
-        } else if e.home.is_none() {
-            Some("img_state_homeless")
+        // The task marker (0x46c910 for the list, 0x5d19b0): the current
+        // task's icon, `IMG_InBuilding` over it inside a building, then
+        // `img_state_homeless` for a hero without a home [O] [R run 44568:
+        // IMG_SearchAdventureTask, then IMG_AttackEntityTask in a fight].
+        let marker = if e.home.is_none() {
+            Some("img_state_homeless".to_owned())
+        } else if e.inside.is_some() {
+            Some("IMG_InBuilding".to_owned())
         } else {
-            None
+            crate::hud::task_icon(e)
         };
-        vars.push(("unit_marker_task".into(), Value::Str(marker.unwrap_or("").into())));
+        vars.push(("unit_marker_task".into(), Value::Str(marker.unwrap_or_default())));
         ListItem { captions: Vec::new(), textures: Vec::new(), vars }
     }
 
@@ -379,8 +382,10 @@ impl Panels {
         let ids = Panels::hero_ids(w);
         // 0x5d07b0: a hero added while the list listens brings its rows
         // back (+0x32 = 1) [I: the port sees the new hero at the next
-        // rebuild rather than on the event].
-        if listening && self.heroes_at.is_some() && ids.iter().any(|i| !self.heroes.contains(i)) {
+        // rebuild rather than on the event]. +0x32 starts at 0 (0x5d0d70):
+        // with no hero of the player's the container is hidden [R run
+        // 44568: single_01's start], the first heroes show it.
+        if listening && ids.iter().any(|i| !self.heroes.contains(i)) {
             self.index_rows = true;
             if let Some(c) = win.root.find_mut("entity_index_container") {
                 c.props.set("visible", Value::Bool(true));

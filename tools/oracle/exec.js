@@ -284,6 +284,53 @@ function special(cmd) {
   // `herox NAME`: each living unit whose name holds NAME with its position
   // and the extender 0x415590 returns (the one 0x43d120 reads +0x20 of for
   // own units: its byte 0 there makes the card list take the unit).
+  // `cardpage N`: what a page button does after its checks: 0x5d96f0
+  // (thiscall on the EntityCard, the page) sets +0x3c, the card_*_visible
+  // aliases (each only when the page exists, +0x40+N) and tab_title from
+  // the table 0x9be050 [O, REA].
+  if ((m = /^cardpage\s+(\d)$/.exec(cmd))) {
+    const c = new NativeFunction(ptr(0x628860), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })().add(0xa4).readPointer();
+    new NativeFunction(ptr(0x5d96f0), 'void', ['pointer', 'int'], 'thiscall', { exceptions: 'propagate' })(c, parseInt(m[1], 10));
+    return 'cardpage ' + m[1] + ' -> page ' + c.add(0x3c).readS32();
+  }
+  // `speed TEXT`: the speed counter's listener, GameSpeedSwitcher (at
+  // GameWindow +0xb0, vtable 0x8a9378) slot 1 = 0x5cb920 (thiscall, the
+  // counter's value as a std::string, "2x"): below 1e-5 it pauses (+5 =
+  // 1, BeginPause), else clears +5, ends its pause unless the user pause
+  // +4 is set and BeginSpeed(v) [O, REA]. `pausetoggle`: the pause
+  // button's ToggleGamePauseAction execute 0x5cb440 (thiscall, 4 args, none read; not
+  // in MP, not while +5): flips +4 [O, REA]. Both print +4/+5 and the game
+  // clock (eQuantControl +0x40) so two reads a few seconds apart give the
+  // rate.
+  if ((m = /^speed\s+(\S+)$/.exec(cmd)) || cmd === 'pausetoggle' || cmd === 'speedx') {
+    const g = new NativeFunction(ptr(0x620cc0), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    const sw = g.add(0xb0).readPointer();
+    if (m) { const s = Memory.alloc(0x20); strCtor(s, Memory.allocUtf8String(m[1])); new NativeFunction(ptr(0x5cb920), 'void', ['pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(sw, s, ptr(0)); } // RET 8: a 2nd arg, unread
+    else if (cmd === 'pausetoggle') new NativeFunction(ptr(0x5cb440), 'void', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(ptr(0), ptr(0), ptr(0), ptr(0), ptr(0)); // RET 0x10
+    return cmd + ' user=' + sw.add(4).readU8() + ' zero=' + sw.add(5).readU8() + ' script=' + sw.add(8).readFloat() + ' ' + special('clock');
+  }
+  // `hintpanel 0xCTL`: HintPanel::ShowInterfaceHint 0x5c5010 (thiscall on
+  // the HintPanel, GameWindow +0x98; the sender control, whose `tag`
+  // 0x5c4ad0 parses) as hovering the control does [O, REA]; take CTL
+  // from a gtree dump (`a`) and dump PANEL_hint a few frames later.
+  if ((m = /^hintpanel\s+(0x[0-9a-f]+)$/i.exec(cmd))) {
+    const g = new NativeFunction(ptr(0x620cc0), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    new NativeFunction(ptr(0x5c5010), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(g.add(0x98).readPointer(), ptr(m[1]));
+    return 'hintpanel ' + m[1] + ' ' + stdString(ptr(m[1]).add(4));
+  }
+  // `hintrect 0xHINT 0xCTL TEXT`: where the tool tip for TEXT over CTL
+  // goes: 0x7ee6a0 (thiscall, RET 0x10: out, text, the HINT layout
+  // control, the hovered control; `this` gets the screen size from the
+  // render device, 0x7ede10 wraps TEXT at a third of the screen width in
+  // HINT's hint_text font, 0x7bcb50 reads CTL's rect and 0x7edbe0 places
+  // the tip beside it) [O, REA]; `this` is a scratch buffer, HINT and CTL
+  // addresses from a gtree dump (HintWindow@GUI, the control).
+  if ((m = /^hintrect\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+(.+)$/i.exec(cmd))) {
+    const self = Memory.alloc(0x10), out = Memory.alloc(0x10), s = Memory.alloc(0x20);
+    strCtor(s, Memory.allocUtf8String(m[3]));
+    new NativeFunction(ptr(0x7ee6a0), 'pointer', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(self, out, s, ptr(m[1]), ptr(m[2]));
+    return 'hintrect ' + stdString(ptr(m[2]).add(4)) + ' screen=' + [0, 4, 8].map((o) => self.add(o).readS32()).join(',') + ' at=' + [0, 4].map((o) => out.add(o).readS32()).join(',');
+  }
   // `cardx`: the entity card's own state. EntityCard = *(GameWindow
   // 0x628860() + 0xa4): +0x2c the entity (soft link), +0x38 open (set by
   // 0x5dd790), +0x3c the page shown, +0x40..+0x47 the pages it has
