@@ -3976,17 +3976,3 @@ fn install_homeless_hero_retires_in_the_castle() {
 
 
 
-#[test]
-fn tmp_q1seq() {
-    let Some(vfs) = m2_game::install::vfs() else { return };
-    let vfs = Arc::new(vfs);
-    let dir = "map/campaign_01/13_giant_ogre";
-    let water = crate::mprun::water(&vfs, dir).unwrap();
-    let mut w = World::load(vfs, dir, water, 401_382_555).unwrap();
-    m2_sim::num::draw_sites::enable(true);
-    let _ = m2_sim::num::draw_sites::take_seq();
-    let mut c = w.rng.counter + 2;
-    w.quant(TICK_MS);
-    for (s, n) in m2_sim::num::draw_sites::take_seq() { eprintln!("Q {} {} {}", c + 1, s, n); c += n as u32; }
-    eprintln!("Q end {}", w.rng.counter + 2);
-}
