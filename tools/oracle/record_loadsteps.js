@@ -38,10 +38,19 @@
 //   'place' / 'protect' lines: see the hooks below.
 //   {ev:"nq", t}   every quant's end up to game time MV_UNTIL ms, drawn or
 //      not, so the port can replay the game's frames.
-//   {ev:"mv", t, o, dt, before, after, moving, speed, mode}  each FootMover
+//   {ev:"mv", t, o, dt, before, after, fwd, moving, speed, mode}  each FootMover
 //      tick (0x4ebb90, thiscall, ecx the mover; owner +0x14, its position
-//      +0x54..+0x5c; speed +0x74, mode +0x78, moving +0x90 after the tick)
+//      +0x54..+0x5c, its facing +0x30/+0x34 after the tick; speed +0x74,
+//      mode +0x78, moving +0x90 after the tick)
 //      up to game time MV_UNTIL ms (record_movement.js's hook).
+//   {ev:"av", t, o, new, off0, off1, nb:[[mover, owner, moving]]}  each
+//      avoidance call (0x41f760, cdecl: entity, profile, old*, new*,
+//      offset*): the path offset before and after, and every neighbour
+//      whose mover it asked IsMoving (0x4ed620, vt+0x74) in the call.
+//   {ev:"fp", t, o, seg, ct, rc, rr, sb}  each FollowPath (0x4baa50,
+//      thiscall, ecx the PathHandle, first argument the entity) as it
+//      returns: controller segment +0x44 and t +0x48, repathCount +0x88,
+//      repathRequest +0x81, start blocked +0x1354.
 //   'timers' on every 'b' line: the random-phase starts of scene.dll's
 //      periodic timers since the last line, by the caller of the check
 //      0x10013410 (thiscall: the timer, float period [O, REA decompile]; a
@@ -285,8 +294,49 @@ Interceptor.attach(ptr(0x4ebb90), {
   },
   onLeave() {
     if (!this.rec) return;
-    try { this.rec.after = v3(this.o.add(0x54)); this.rec.moving = this.m.add(0x90).readU8(); } catch (e) {}
+    try { this.rec.after = v3(this.o.add(0x54)); this.rec.moving = this.m.add(0x90).readU8(); this.rec.fwd = [this.o.add(0x30).readFloat(), this.o.add(0x34).readFloat()]; } catch (e) {}
     out.write(JSON.stringify(this.rec) + '\n');
+  },
+});
+let inAvoid = null;
+Interceptor.attach(ptr(0x41f760), {
+  onEnter(args) {
+    this.rec = null;
+    const tn = now();
+    if (tn < 0 || tn > MV_UNTIL) return;
+    try {
+      this.off = args[4];
+      this.rec = { ev: 'av', t: tn, o: args[0].toString(), new: [args[3].readFloat(), args[3].add(4).readFloat()], off0: [this.off.readFloat(), this.off.add(4).readFloat()], nb: [] };
+      inAvoid = this.rec;
+    } catch (e) { this.rec = null; }
+  },
+  onLeave() {
+    inAvoid = null;
+    if (!this.rec) return;
+    try { this.rec.off1 = [this.off.readFloat(), this.off.add(4).readFloat()]; } catch (e) {}
+    out.write(JSON.stringify(this.rec) + '\n');
+  },
+});
+Interceptor.attach(ptr(0x4ed620), {
+  onEnter() { this.m = inAvoid ? this.context.ecx : null; },
+  onLeave(ret) {
+    if (!this.m || !inAvoid) return;
+    try { inAvoid.nb.push([this.m.toString(), this.m.add(0x14).readPointer().toString(), ret.toInt32() & 0xff]); } catch (e) {}
+  },
+});
+Interceptor.attach(ptr(0x4baa50), {
+  onEnter(args) {
+    this.h = null;
+    const tn = now();
+    if (tn < 0 || tn > MV_UNTIL) return;
+    this.h = this.context.ecx; this.tn = tn; this.e = args[0];
+  },
+  onLeave() {
+    if (!this.h) return;
+    try {
+      const h = this.h;
+      out.write(JSON.stringify({ ev: 'fp', t: this.tn, o: this.e.toString(), seg: h.add(0x44).readU32(), ct: h.add(0x48).readFloat(), rc: h.add(0x88).readU32(), rr: h.add(0x81).readU8(), sb: h.add(0x1354).readU8() }) + '\n');
+    } catch (e) {}
   },
 });
 out.write(JSON.stringify({ ev: 'sites', n: readers.length, bad, by }) + '\n');
