@@ -426,21 +426,42 @@ impl Panels {
         self.log_shown = shown;
     }
 
-    /// Open the card of `id` on its default tab (0x5dd790): stats for a
-    /// unit, for a building the visitors or tenants when it has any, else
-    /// the description [I: the game asks the building's extenders].
+    /// Open the card of `id` on its default tab (0x5dd790 [O, REA]): a
+    /// taxer (0x572080) the taxman page; a `building` (0x572160) the first
+    /// page it has of visitors, merchandise, tenants, else the description
+    /// when it has one; a hero (0x572060) the stats. Any other unit gets
+    /// no page from the game (0x5d96f0 is not called, the last page stays
+    /// shown); the port shows the stats page [I]. Which building pages
+    /// exist is the port's: units inside, goods sold, tenants [I: the
+    /// game's flags +0x45..+0x47 are set by the page fills].
     pub fn open_card(&mut self, w: &World, id: Id) {
         let Some(e) = w.ents.get(&id) else { return };
-        let tab = if e.kind == Kind::Unit {
-            Tab::Stats
-        } else if w.ents.values().any(|u| u.inside == Some(id)) {
-            Tab::Visitors
-        } else if w.ents.values().any(|u| u.home == Some(id) && u.alive) {
-            Tab::Tenants
+        let tab = if e.kind == Kind::Unit && e.has_class("taxer") {
+            Tab::Taxman
+        } else if e.kind != Kind::Unit {
+            if w.ents.values().any(|u| u.inside == Some(id)) {
+                Tab::Visitors
+            } else if Panels::sells(w, id) {
+                Tab::Merchandise
+            } else if w.ents.values().any(|u| u.home == Some(id) && u.alive) {
+                Tab::Tenants
+            } else {
+                Tab::Text
+            }
         } else {
-            Tab::Text
+            Tab::Stats
         };
         self.card = Some((id, tab));
+    }
+
+    /// The card's description `#<raw>_text` (0x5da300 [O, REA]): empty when
+    /// the key is missing (peasants, guards) or for a taxer (0x572080); the
+    /// game clears it then, where the port showed the key itself.
+    pub fn card_desc(gui: &Gui, e: &crate::world::Ent) -> String {
+        if e.has_class("taxer") {
+            return String::new();
+        }
+        gui.loc.get(&format!("#{}_text", e.def.name)).map(str::to_owned).unwrap_or_default()
     }
 
     /// Fill `ENTITY_CARD` (0x5da300); hide it when closed or its entity is
@@ -510,11 +531,16 @@ impl Panels {
                 c.props.set("texture", Value::Str(t.clone()));
             }
         }
-        set(card, "card_desc", Value::Str(gui.loc.resolve(&format!("#{raw}_text")).to_owned()));
+        set(card, "card_desc", Value::Str(Panels::card_desc(gui, e)));
         set(card, "card_lord_status_vis", Value::Bool(false));
         set(card, "card_leader_status_vis", Value::Bool(false));
-        // The hero's and the building's tab buttons.
-        for (n, on) in [("PANEL_inventory8", !building), ("PANEL_bottles", !building), ("PANEL_building", building)] {
+        // The hero's and the building's tab buttons (0x5da300 [O, REA]):
+        // PANEL_inventory8 and PANEL_bottles for a `hero` (0x572060),
+        // PANEL_building for a `building` (0x572160); a peasant, guard or
+        // taxer gets neither, where the port showed the hero's for every
+        // unit.
+        let hero = !building && e.has_class("hero");
+        for (n, on) in [("PANEL_inventory8", hero), ("PANEL_bottles", hero), ("PANEL_building", building && e.has_class("building"))] {
             if let Some(c) = card.find_mut(n) {
                 c.props.set("visible", Value::Bool(on));
             }
@@ -721,6 +747,14 @@ impl Panels {
         e.fighter.perks.list.iter().filter_map(|p| Panels::first_texture(gui, &[format!("IMG_PERK_{}", p.name)]).map(|t| Panels::icon_row(t, String::new(), format!("perk{{{}}}", p.name)))).collect()
     }
 
+    /// Whether building `id`'s shop sells anything (its merchandise page).
+    pub fn sells(w: &World, id: Id) -> bool {
+        use m2_game::economy::trading::CommodityType as T;
+        let Some(e) = w.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return false };
+        let Some(shop) = w.shops.by_entity(&e.def.name) else { return false };
+        [T::Potions, T::Weapon, T::Armour, T::Elixir, T::Artefact, T::Enchant].into_iter().any(|t| !shop.list(t).is_empty())
+    }
+
     /// The merchandise page (`merchandise_LIST`, 0x645a40 → 0x46dab0):
     /// the goods the building's shop sells (potions, weapons, armour,
     /// elixirs, artefacts, enchants), the icon, `name{..} about{..}` and the
@@ -897,6 +931,37 @@ mod tests {
         }
         for t in ["IMG_TTX_STR", "ICON_QUEST_STATUS_ACTIVE", "ICON_COUNTER_GOLD"] {
             assert!(has_texture(&gui, t), "{t}");
+        }
+    }
+
+    /// The card's tab buttons, description and default page by kind
+    /// (0x5da300, 0x5dd790 [O, REA]): a hero gets the inventory and bottle
+    /// tabs and the stats page; a peasant neither tab and no description
+    /// (`#peasant_male_text` does not exist); a taxer the taxman page.
+    #[test]
+    fn install_card_pages_by_kind() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1024, 768);
+        let k = w.player.unwrap();
+        let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap().id;
+        let at = w.ents[&castle].pos;
+        let mut p = Panels::new();
+        for (raw, tab, hero, desc) in [("hero_warrior", Tab::Stats, true, true), ("peasant_male", Tab::Stats, false, false), ("taxer", Tab::Taxman, false, false)] {
+            let id = w.spawn_unit_at(raw, at, Some(k), None).unwrap();
+            p.open_card(&w, id);
+            assert_eq!(p.card, Some((id, tab)), "{raw}");
+            p.fill_card(&mut win, &gui, &vfs, &w);
+            let card = win.root.children.iter().find(|c| c.name == "ENTITY_CARD").unwrap();
+            for n in ["PANEL_inventory8", "PANEL_bottles"] {
+                assert_eq!(card.find(n).unwrap().visible(), hero, "{raw} {n}");
+            }
+            assert!(!card.find("PANEL_building").unwrap().visible(), "{raw}");
+            assert_eq!(!Panels::card_desc(&gui, &w.ents[&id]).is_empty(), desc, "{raw}");
         }
     }
 }
