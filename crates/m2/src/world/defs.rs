@@ -466,7 +466,31 @@ pub struct LoadDraws {
     /// skip_frame_max}` at `@spawn` (std/rand.es -> scene `rand`
     /// 0x1008d990, site 0x1008d99c) [O].
     pub script_rand: bool,
+    /// A `zones` extender (xEntity::eZones) among the def's extenders.
+    pub zones: bool,
+    /// The entity is quanted: some extender asks for the quant event
+    /// (`eEntity::UpdateQuantUsage` scene 0x10003db0 looks for an active
+    /// event-9 subscriber, FUN_10059670 [O]). eZones subscribes passively
+    /// (`Notify(9, 2)` in its OnNotify 0x10098cd0 [O]), so a `zones`
+    /// alone does not quant an entity. Which extenders subscribe actively
+    /// is read from the def's extender names: every one but those of
+    /// [`PASSIVE_EXTENDERS`] [R flatplay13-45840: of 13_giant_ogre's 479
+    /// def types with zones the 440 with another extender are the
+    /// zone-quanted ones, the 39 without are not; I: elsewhere].
+    pub quanted: bool,
 }
+
+/// Extenders that do not quant their entity (trees, props, decor)
+/// [R flatplay13-45840, see `LoadDraws::quanted`].
+/// An extender that draws at its entity's quant (`Defs::quant_slots`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuantSlot {
+    Zones,
+    Anims,
+    Behaviour,
+}
+
+pub const PASSIVE_EXTENDERS: [&str; 9] = ["entityclasses", "flags", "script", "simulator.pillar", "skeleton", "tree_extender", "volumes", "xform", "zones"];
 
 impl LoadDraws {
     pub fn parse(doc: &m2_sdl::Document) -> LoadDraws {
@@ -500,6 +524,10 @@ impl LoadDraws {
         for n in doc.nodes() {
             walk(n, &mut d, &animated);
         }
+        let active = |name: &str| !PASSIVE_EXTENDERS.iter().any(|p| name.eq_ignore_ascii_case(p));
+        let ext = |f: &dyn Fn(&str) -> bool| doc.nodes().any(|n| if n.name.eq_ignore_ascii_case("entity") { n.children().any(|c| f(&c.name)) } else { f(&n.name) });
+        d.zones = ext(&|n| n.eq_ignore_ascii_case("zones"));
+        d.quanted = ext(&active);
         d
     }
 }
@@ -572,6 +600,42 @@ impl Defs {
             .unwrap_or_default();
         self.load_draws.insert(key, d);
         d
+    }
+
+    /// The bones of a building's `"structure" {place BONE PIECE}` in the
+    /// def's order (the placer's order of its linked pieces).
+    pub fn structure_bones(&self, vfs: &Vfs, name: &str) -> Vec<String> {
+        let Some(doc) = self.path(name).and_then(|p| vfs.read(p).ok()).and_then(|b| m2_sdl::parse(&b).ok()) else { return Vec::new() };
+        let Some(root) = doc.nodes().find(|n| n.name.eq_ignore_ascii_case("entity")) else { return Vec::new() };
+        root.children()
+            .filter(|c| c.name.eq_ignore_ascii_case("structure"))
+            .flat_map(|st| st.children().filter(|c| c.name.eq_ignore_ascii_case("place")))
+            .filter_map(|c| c.value(0).and_then(Value::as_str).map(str::to_owned))
+            .collect()
+    }
+
+    /// The quanted extenders that draw at an entity's quant, in the def's
+    /// order (first of each): the order they run in at each quant [R run L].
+    pub fn quant_slots(&self, vfs: &Vfs, name: &str) -> Vec<QuantSlot> {
+        let Some(doc) = self.path(name).and_then(|p| vfs.read(p).ok()).and_then(|b| m2_sdl::parse(&b).ok()) else { return Vec::new() };
+        let Some(root) = doc.nodes().find(|n| n.name.eq_ignore_ascii_case("entity")) else { return Vec::new() };
+        let mut out = Vec::new();
+        for c in root.children() {
+            let n = c.name.to_ascii_lowercase();
+            let slot = if n == "zones" {
+                QuantSlot::Zones
+            } else if n == "fsm.animationsfsm" {
+                QuantSlot::Anims
+            } else if n.starts_with("behaviour.") {
+                QuantSlot::Behaviour
+            } else {
+                continue;
+            };
+            if !out.contains(&slot) {
+                out.push(slot);
+            }
+        }
+        out
     }
 
     /// A def already loaded.

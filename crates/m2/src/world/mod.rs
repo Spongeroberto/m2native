@@ -149,6 +149,13 @@ pub struct Unit {
     pub flight: Option<fight::Flight>,
     /// The idle animation state while the unit stands (`World::idle_anims`).
     pub idle: Option<IdleAnim>,
+    /// AnimationsFSM has not quanted yet: a unit standing at its first
+    /// quant starts `idle_default` at once, without the pose blend (run L:
+    /// the map 13 heroes and ogre pick a clip, 0x4c87b8, at their first
+    /// quant, the castle's new units at theirs) [R]. Saves before
+    /// STATE_VERSION 39 have none.
+    #[serde(default)]
+    pub fsm_new: bool,
 }
 
 /// AnimationsFSM in its idle states, for a def with a looped `{random}`
@@ -225,6 +232,13 @@ pub struct Ent {
     pub ruined: Option<i64>,
     /// A guard tower's StationaryAttack / Waiting state (`ability`).
     pub tower: ability::Tower,
+    /// A guard tower's Game::AI::Behaviour (GuardTowerBehaviour), quanted
+    /// like a unit's: run L's magic towers make its first-update, elixir,
+    /// cadence and everyday draws at every quant [R]. Made at its first
+    /// quant (`World::tower_think`); saves before STATE_VERSION 39 have
+    /// none and start a new one.
+    #[serde(default)]
+    pub beh: Option<Behaviour>,
     /// Building +0xc0, the health percent the last health update stored
     /// (`building::HpTracker`); NaN until the first building quant.
     pub hp_last: f32,
@@ -627,9 +641,9 @@ pub struct World {
     pub rng_std: Lcg,
     /// Task internals (destinations); see `ai`.
     pub task_rng: Lcg,
-    /// Load-quant draws still due after the first quant's script run (the
-    /// creatures' idle times); 0 after it and in a restored world.
-    pub load_tail: u32,
+    /// The first quant's entity draws still due after its script run;
+    /// empty after it and in a restored world.
+    pub load_tail: LoadTail,
     /// The map's tagged entities in the order of their first `tags` line,
     /// the order of scene.dll's tagged-entity list (`eTaggedEntities`: an
     /// entity is appended when it gets its first tag, 0x10064570, and
@@ -1122,6 +1136,7 @@ impl World {
             obstacles: Vec::new(),
             ruined: None,
             tower: Default::default(),
+            beh: None,
             hp_last: f32::NAN,
             mood: 80.0,
             mood_factor: 1.0,
@@ -1156,7 +1171,6 @@ impl World {
         // STATE_VERSION 38 (nav::legacy_grass_on) draws them with each
         // entity as the port did then.
         let old_order = nav::legacy_grass_on();
-        let mut creatures = 0u32;
         let mut fx_starts = 0u32;
         for (first, poly, ld) in &spawn_order {
             let views = ld.sprite_views;
@@ -1174,11 +1188,11 @@ impl World {
             for _ in 0..n {
                 rng.next_raw();
             }
-            creatures += ld.creatures_anim as u32;
         }
         for _ in 0..fx_starts {
             rng.next_raw();
         }
+        let entities = LoadTail::entities(&all, &spawn_order, &defs, &vfs);
         let poly_draws = rng.counter;
         let grass = build::GrassGrid::load(&vfs, &dir);
         let mut terrain = nav::field(&heightmap);
@@ -1277,7 +1291,8 @@ impl World {
         // one scene periodic-timer start (0x1001330a; which timer is [I]),
         // then the triggers (mission_started's spawns and orders), and only
         // then the creatures' idle draws among the other timer starts; the
-        // creatures' draws are `load_tail`, made after the first quant's
+        // creatures' draws are in `load_tail` (with the trigger and zone
+        // timer starts, see `LoadTail`), made after the first quant's
         // script run.
         let first_quant = 3 + kingdoms.list.len() as u32 + 1;
         for _ in 0..first_quant {
@@ -1362,7 +1377,7 @@ impl World {
             grass,
             rng_std: Lcg::new(seed.rotate_left(13) ^ 0x9e37_79b9),
             task_rng: Lcg::new(seed.rotate_left(7) ^ 0x7f4a_7c15),
-            load_tail: creatures,
+            load_tail: LoadTail { triggers: trigger_node.as_ref().map_or(0, |n| n.children().filter(|c| c.name != "##").count() as u32), entities, units_from: (max_id as Id).saturating_add(1) },
             tag_rank: tag_order.iter().enumerate().map(|(i, id)| (*id as Id, i as u32)).collect(),
             ents,
             // Behaviour ports carry 16-bit object ids, as the game's do.
@@ -1635,6 +1650,7 @@ impl World {
             obstacles: Vec::new(),
             ruined: None,
             tower: Default::default(),
+            beh: None,
             hp_last: f32::NAN,
             mood: 80.0,
             mood_factor: 1.0,
@@ -1789,6 +1805,7 @@ impl World {
         self.quants += 1;
         let now = self.now();
         let delta = self.clock.delta;
+        let new_from = self.next_id;
         // Blocks queued by buildings raised or destroyed are rebuilt before
         // this quant's path queries (the game does it at the next query,
         // 0x100faa90, drawing from the synced randomizer).
@@ -1798,14 +1815,14 @@ impl World {
         }
         self.script_quant(now);
         script::run(self, now);
-        for _ in 0..std::mem::take(&mut self.load_tail) {
-            self.rng.next_raw();
-        }
+        let (tail, early) = self.load_tail_draws(now, delta);
         if self.script.auto_close {
             while self.mission.close_message() {}
             self.script.boxes.clear();
         }
-        quest::quant(self, now);
+        if !tail {
+            quest::quant(self, now);
+        }
         self.spawners(delta);
         self.crowds(now);
         self.production(delta);
@@ -1813,7 +1830,7 @@ impl World {
         self.combat_quant(now, delta);
         self.summons(now);
         self.heroes_quant(now);
-        self.units(now, delta);
+        self.units(now, delta, new_from, &early);
         self.unattended_swings(now);
         self.towers();
         self.building_pieces();
@@ -1933,109 +1950,24 @@ impl World {
         self.locals = locals;
     }
 
-    fn units(&mut self, now: i64, delta: f32) {
-        let ids: Vec<Id> = self.ents.iter().filter(|(_, e)| e.unit.is_some() && e.alive).map(|(i, _)| *i).collect();
-        let set = self.behaviour_set;
-        let speed = self.clock.speed;
+    fn units(&mut self, now: i64, delta: f32, new_from: Id, early: &[Id]) {
+        let mut ids: Vec<Id> = self.ents.iter().filter(|(_, e)| e.unit.is_some() && e.alive).map(|(i, _)| *i).collect();
         let hits = std::mem::take(&mut self.hits);
-        for &id in &ids {
-            // A homeless unit's castle stay is over (0x513fa0): it goes.
-            if ai::retire_due(self, id) {
-                ai::retire(self, id);
-                continue;
-            }
-            let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) else { continue };
-            // Thrown: the Knockback extender holds the behaviour (0x70a9c0
-            // -> 0x4b4dc0) until the flight ends [I: nothing is decided in
-            // the air].
-            if u.disabled || u.flight.is_some() {
-                continue;
-            }
-            let mut b = u.behaviour.take();
-            let mut mot = u.motivator.take();
-            let mods = u.modifiers.take();
-            if let Some(m) = mot.as_mut() {
-                m.check();
-            }
-            if let Some(b) = b.as_mut() {
-                // What the unit's sensor and the safety field would report.
-                let sense = self.sensor_due(id, now);
-                // The sensor's enemy list scored by the unit's target manager
-                // (AttackEntity Evaluate 0x50ceb0, allure order 5.1), not the
-                // nearest enemy.
-                let enemy = if sense { ability::attack_target(self, id, false) } else { None };
-                // SafetyReflex reads the field (0x4ee060), on its update event.
-                let safe = self.is_safe(id);
-                let field_event = self.safety_updated;
-                let fights = matches!(
-                    self.ents[&id].unit.as_ref().and_then(|u| u.class),
-                    Some(TaskClass::Hero | TaskClass::HeroMonster | TaskClass::SecurityGuardMonster)
-                );
-                // Guards look only through PatrolTask's zone (ai.rs, Patrol) [O][R].
-                let busy = self.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some() || t.kind == m2_game::behaviour::ids::TaskKind::AttackEntity);
-                // A sleeper does not look around: it wakes only when hit
-                // (HeroMonster React 0x4e56b0 from notify 0x47). single_03's
-                // ogres sleep next to the castle among guards and wake only
-                // on their hits (record_ogre.js, town-single_03-39156) [R].
-                let sleeping = self.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::Sleep);
-                // Event 0x6ad121 (mana lowered) for the mana reflex.
-                let mana_ev = self.ents.get_mut(&id).is_some_and(|e| std::mem::take(&mut e.fighter.mana_dropped));
-                let mut rng = self.rng;
-                {
-                    let mut env = ai::UnitEnv { w: self, id };
-                    let mut cx = Ctx { now, speed, rng: &mut rng, set: &set, motivator: mot.as_mut(), modifiers: mods.as_ref(), env: &mut env };
-                    let gate = |b: &Behaviour, cx: &Ctx<ai::UnitEnv>| ReflexGate {
-                        game_mode: true,
-                        in_safety_mode: b.is_safety_mode,
-                        alive: cx.env.alive(),
-                        in_building: cx.env.in_building(),
-                        no_party: b.party_id() == -1,
-                    };
-                    for &(t, a, dmg) in &hits {
-                        if t == id {
-                            let pct = dmg / cx.env.health().1.max(1.0) * 100.0;
-                            b.on_hit(Some(ai::eid(a)), pct, &mut cx);
-                            // Event 0x6ad122 for the owner: HealthReflex.
-                            let (c, m) = cx.env.health();
-                            let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe };
-                            if mods.as_ref().is_some_and(|mm| mm.on_health_event(true, &q, gate(b, &cx))) {
-                                b.enter_safety(&mut cx);
-                            }
-                        }
-                    }
-                    let mut entered = false;
-                    if field_event {
-                        // Event 0x6ad096 (the safety field was updated): SafetyReflex.
-                        let (c, m) = cx.env.health();
-                        let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe };
-                        if mods.as_ref().is_some_and(|mm| mm.on_safety_event(&q, gate(b, &cx))) {
-                            b.enter_safety(&mut cx);
-                            entered = true;
-                        }
-                    }
-                    if sense && !entered {
-                        if let (true, false, Some(e), false) = (fights, busy || sleeping, enemy, b.current_strategy == m2_game::behaviour::ids::Strategy::Golem) {
-                            // An enemy in sight starts a fight [I]. In the game
-                            // notify 0x4a has one sender, Death's hit handler
-                            // 0x43a420 (it tells an OrderFlag's protectors),
-                            // not the sensor [O]; so a unit on an order (golem)
-                            // fights only through its task (zone checks, hit
-                            // reactions): single_01's ogre walks past the
-                            // player's mill (record_ogre.js) [R].
-                            b.on_react(Some(ai::eid(e)), &mut cx);
-                        }
-                    }
-                    if mana_ev {
-                        b.on_mana_event(&mut cx);
-                    }
-                    b.on_quant(&mut cx);
-                }
-                self.rng = rng;
-            }
-            if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
-                u.behaviour = b;
-                u.motivator = mot;
-                u.modifiers = mods;
+        // Units made during this quant first quant in the next (run L: the
+        // castle's taxer, guard and peasant, spawned in the first quant,
+        // take their first behaviour update in the second) [R]; those the
+        // first quant ran at their place in the quant list are done.
+        ids.retain(|id| *id < new_from);
+        let think: Vec<Id> = ids.iter().copied().filter(|id| !early.contains(id)).collect();
+        // Guard towers' behaviours quant with them, in id (load) order [I].
+        let towers: Vec<Id> = self.ents.iter().filter(|(i, e)| **i < new_from && e.alive && tower_behaviour(&e.def).is_some() && !early.contains(i)).map(|(i, _)| *i).collect();
+        let mut all: Vec<Id> = think.iter().chain(&towers).copied().collect();
+        all.sort_unstable();
+        for id in all {
+            if self.ents.get(&id).is_some_and(|e| e.unit.is_some()) {
+                self.unit_think(id, now, &hits);
+            } else {
+                self.tower_think(id, now);
             }
         }
         // Movement, after every behaviour has thought.
@@ -2072,8 +2004,132 @@ impl World {
             }
         }
         // AnimationsFSM's idle loop, after the legs moved.
-        for &id in &ids {
+        for &id in &think {
             self.idle_anims(id, delta);
+        }
+    }
+
+    /// A guard tower's Behaviour quant (OnNotify 9). Its tasks are the
+    /// `towers` stand-in's, so the task port sees none [I].
+    pub(crate) fn tower_think(&mut self, id: Id, now: i64) {
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        let Some(mut b) = e.beh.take().or_else(|| tower_behaviour(&e.def).map(Behaviour::new)) else { return };
+        let set = self.behaviour_set;
+        let speed = self.clock.speed;
+        let mut rng = self.rng;
+        {
+            let mut env = ai::UnitEnv { w: self, id };
+            let mut cx = Ctx { now, speed, rng: &mut rng, set: &set, motivator: None, modifiers: None, env: &mut env };
+            b.on_quant(&mut cx);
+        }
+        self.rng = rng;
+        if let Some(e) = self.ents.get_mut(&id) {
+            e.beh = Some(b);
+        }
+    }
+
+    /// One unit's behaviour, motivator and reflexes for this quant (the
+    /// Behaviour extender's place in the unit's quant).
+    fn unit_think(&mut self, id: Id, now: i64, hits: &[(Id, Id, f32)]) {
+        let set = self.behaviour_set;
+        let speed = self.clock.speed;
+        // A homeless unit's castle stay is over (0x513fa0): it goes.
+        if ai::retire_due(self, id) {
+            ai::retire(self, id);
+            return;
+        }
+        let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) else { return };
+        // Thrown: the Knockback extender holds the behaviour (0x70a9c0
+        // -> 0x4b4dc0) until the flight ends [I: nothing is decided in
+        // the air].
+        if u.disabled || u.flight.is_some() {
+            return;
+        }
+        let mut b = u.behaviour.take();
+        let mut mot = u.motivator.take();
+        let mods = u.modifiers.take();
+        if let Some(m) = mot.as_mut() {
+            m.check();
+        }
+        if let Some(b) = b.as_mut() {
+            // What the unit's sensor and the safety field would report.
+            let sense = self.sensor_due(id, now);
+            // The sensor's enemy list scored by the unit's target manager
+            // (AttackEntity Evaluate 0x50ceb0, allure order 5.1), not the
+            // nearest enemy.
+            let enemy = if sense { ability::attack_target(self, id, false) } else { None };
+            // SafetyReflex reads the field (0x4ee060), on its update event.
+            let safe = self.is_safe(id);
+            let field_event = self.safety_updated;
+            let fights = matches!(
+                self.ents[&id].unit.as_ref().and_then(|u| u.class),
+                Some(TaskClass::Hero | TaskClass::HeroMonster | TaskClass::SecurityGuardMonster)
+            );
+            // Guards look only through PatrolTask's zone (ai.rs, Patrol) [O][R].
+            let busy = self.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some() || t.kind == m2_game::behaviour::ids::TaskKind::AttackEntity);
+            // A sleeper does not look around: it wakes only when hit
+            // (HeroMonster React 0x4e56b0 from notify 0x47). single_03's
+            // ogres sleep next to the castle among guards and wake only
+            // on their hits (record_ogre.js, town-single_03-39156) [R].
+            let sleeping = self.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::Sleep);
+            // Event 0x6ad121 (mana lowered) for the mana reflex.
+            let mana_ev = self.ents.get_mut(&id).is_some_and(|e| std::mem::take(&mut e.fighter.mana_dropped));
+            let mut rng = self.rng;
+            {
+                let mut env = ai::UnitEnv { w: self, id };
+                let mut cx = Ctx { now, speed, rng: &mut rng, set: &set, motivator: mot.as_mut(), modifiers: mods.as_ref(), env: &mut env };
+                let gate = |b: &Behaviour, cx: &Ctx<ai::UnitEnv>| ReflexGate {
+                    game_mode: true,
+                    in_safety_mode: b.is_safety_mode,
+                    alive: cx.env.alive(),
+                    in_building: cx.env.in_building(),
+                    no_party: b.party_id() == -1,
+                };
+                for &(t, a, dmg) in hits {
+                    if t == id {
+                        let pct = dmg / cx.env.health().1.max(1.0) * 100.0;
+                        b.on_hit(Some(ai::eid(a)), pct, &mut cx);
+                        // Event 0x6ad122 for the owner: HealthReflex.
+                        let (c, m) = cx.env.health();
+                        let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe };
+                        if mods.as_ref().is_some_and(|mm| mm.on_health_event(true, &q, gate(b, &cx))) {
+                            b.enter_safety(&mut cx);
+                        }
+                    }
+                }
+                let mut entered = false;
+                if field_event {
+                    // Event 0x6ad096 (the safety field was updated): SafetyReflex.
+                    let (c, m) = cx.env.health();
+                    let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe };
+                    if mods.as_ref().is_some_and(|mm| mm.on_safety_event(&q, gate(b, &cx))) {
+                        b.enter_safety(&mut cx);
+                        entered = true;
+                    }
+                }
+                if sense && !entered {
+                    if let (true, false, Some(e), false) = (fights, busy || sleeping, enemy, b.current_strategy == m2_game::behaviour::ids::Strategy::Golem) {
+                        // An enemy in sight starts a fight [I]. In the game
+                        // notify 0x4a has one sender, Death's hit handler
+                        // 0x43a420 (it tells an OrderFlag's protectors),
+                        // not the sensor [O]; so a unit on an order (golem)
+                        // fights only through its task (zone checks, hit
+                        // reactions): single_01's ogre walks past the
+                        // player's mill (record_ogre.js) [R].
+                        b.on_react(Some(ai::eid(e)), &mut cx);
+                    }
+                }
+                if mana_ev {
+                    b.on_mana_event(&mut cx);
+                }
+                b.on_quant(&mut cx);
+            }
+            self.rng = rng;
+        }
+        if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+            u.behaviour = b;
+            u.motivator = mot;
+            u.modifiers = mods;
         }
     }
 
@@ -2094,15 +2150,19 @@ impl World {
         let Some(u) = e.unit.as_ref() else { return };
         let repairing = u.task.as_ref().is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::RepairBuilding);
         let standing = e.alive && e.inside.is_none() && u.flight.is_none() && !u.motion.moving && e.fighter.swing.is_none() && !repairing;
+        let fresh = u.fsm_new;
+        let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
+        u.fsm_new = false;
         if !standing {
-            if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
-                u.idle = None;
-            }
+            u.idle = None;
             return;
         }
         let mut st = u.idle.clone().unwrap_or(IdleAnim { pose: Some(-1.0), clip: None, frame: 0.0 });
         let step = |c: &m2_game::combat::IdleClip, frame: f32| m2_sim::num::st(frame as f64 + c.fps as f64 * delta as f64 * c.speed as f64);
         let mut start = false;
+        if fresh {
+            st.pose = Some(anims.pose);
+        }
         match st.pose {
             // The blend's START (the time starts at 0 and its first quant
             // comes with the next tick).
@@ -2468,6 +2528,7 @@ fn new_unit(d: &DefData, _home: Option<Id>) -> Unit {
         died: None,
         anim_ms: 0,
         idle: None,
+        fsm_new: true,
         anim_moving: false,
         emotions: d.emotions.then(emotion::Emotions::default),
         flight: None,
@@ -2494,5 +2555,127 @@ impl m2_net::lockstep::Simulation for World {
     }
     fn state_hash(&self) -> u64 {
         self.hash()
+    }
+}
+
+/// The first quant's draws of the map's quanted entities, made after its
+/// script run [R flatplay13-45840, loadsteps13k-31476: 13_giant_ogre's
+/// first quant]: one `eTrigger::Quant` timer start (scene 0x100d4da5,
+/// 0.25 s) per mission trigger but those the editor commented out
+/// (`{## name}`: 13 of 13_giant_ogre's 14) [I: a `{disabled}` one], one Periodic start (0x48f6da) [I: whose],
+/// then the quant list in order, each entity's extenders in turn: a
+/// `creatures_anim` draws its idle time (0x52e0b0 state 4 -> 0x52de70) and
+/// a `zones` its 0.15 s `eZones::Quant` timer (scene 0x10097d88, through
+/// 0x1001330a). The quant list is the order the entities became quanted
+/// (`eEntity::UpdateQuantUsage` 0x10003db0 sends 0x32e8 [O]): the map's
+/// entities as they load, each building's linked pieces right after it in
+/// its `structure`'s place order, then the units the triggers spawned
+/// (1,047 zone starts in the recording's order, all matched).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoadTail {
+    /// Mission triggers.
+    pub triggers: u32,
+    /// Per quanted map entity in quant order (its id, then bit 0 an
+    /// idle-time draw, bit 1 a zone timer start, bit 2 a guard tower's
+    /// behaviour after them).
+    pub entities: Vec<(Id, u8)>,
+    /// Entities from this id on were spawned after the load.
+    pub units_from: Id,
+}
+
+/// A guard tower's behaviour def (the only building Behaviour the port
+/// quants, `World::tower_think`).
+pub fn tower_behaviour(d: &DefData) -> Option<&m2_game::behaviour::data::BehaviourDef> {
+    d.behaviour.as_ref()?.behaviour.as_ref().filter(|b| b.class == m2_game::behaviour::data::BehaviourClass::GuardTower)
+}
+
+impl LoadTail {
+    pub const ANIM: u8 = 1;
+    pub const ZONES: u8 = 2;
+    pub const TOWER: u8 = 4;
+
+    fn flags(ld: &defs::LoadDraws) -> u8 {
+        (ld.creatures_anim as u8 * Self::ANIM) | ((ld.zones && ld.quanted) as u8 * Self::ZONES)
+    }
+
+    fn entry(e: &m2_world::Entity, so: &(bool, Option<std::rc::Rc<DefData>>, defs::LoadDraws), defs: &Defs) -> (Id, u8) {
+        let tower = defs.peek(&e.def).is_some_and(|d| tower_behaviour(&d).is_some());
+        (e.id.unwrap_or(0) as Id, Self::flags(&so.2) | tower as u8 * Self::TOWER)
+    }
+
+    /// The quant list of the map's entities (see the type).
+    fn entities(all: &m2_world::Instances, spawn_order: &[(bool, Option<std::rc::Rc<DefData>>, defs::LoadDraws)], defs: &Defs, vfs: &Vfs) -> Vec<(Id, u8)> {
+        let index: HashMap<i64, usize> = all.entities.iter().enumerate().filter_map(|(i, e)| Some((e.id?, i))).collect();
+        let mut pieces: HashMap<i64, Vec<(&str, usize)>> = HashMap::new();
+        for l in &all.links {
+            if let Some(&i) = index.get(&l.child) {
+                pieces.entry(l.parent).or_default().push((l.bone.as_str(), i));
+            }
+        }
+        let mut out = Vec::new();
+        for (i, e) in all.entities.iter().enumerate() {
+            if e.id.is_some_and(|id| all.links.iter().any(|l| l.child == id)) {
+                continue;
+            }
+            out.push(Self::entry(e, &spawn_order[i], defs));
+            if let Some(ps) = e.id.and_then(|id| pieces.get(&id)) {
+                let bones = defs.structure_bones(vfs, &e.def);
+                let mut ps = ps.clone();
+                ps.sort_by_key(|(b, _)| bones.iter().position(|x| x.eq_ignore_ascii_case(b)).unwrap_or(usize::MAX));
+                out.extend(ps.iter().map(|&(_, j)| Self::entry(&all.entities[j], &spawn_order[j], defs)));
+            }
+        }
+        out.retain(|&(_, f)| f != 0);
+        out
+    }
+}
+
+impl World {
+    /// The first quant's draws left after the triggers (see [`LoadTail`]);
+    /// the units the triggers spawned quant whole at their place in the
+    /// list, their extenders in their def's order (zones, AnimationsFSM,
+    /// Behaviour: hero_elf's zones, clip pick 0x4c87b8, behaviour; boss_ogre's
+    /// pick, zones, behaviour) [R run L]. The one Periodic first poll
+    /// between the trigger starts and the list (0x48f6da) is taken to be
+    /// the safety field's (`quest::quant`, the port's only other Periodic
+    /// at a first quant) [I]. Returns whether it ran, and the units done.
+    fn load_tail_draws(&mut self, now: i64, delta: f32) -> (bool, Vec<Id>) {
+        let t = std::mem::take(&mut self.load_tail);
+        if t.triggers == 0 && t.entities.is_empty() {
+            return (false, Vec::new());
+        }
+        for _ in 0..t.triggers {
+            self.rng.next_raw();
+        }
+        quest::quant(self, now);
+        let mut done = Vec::new();
+        for (id, f) in t.entities {
+            for _ in 0..(f & !LoadTail::TOWER).count_ones() {
+                self.rng.next_raw();
+            }
+            // tower_magic: its zones, then its behaviour, then its pieces [R].
+            if f & LoadTail::TOWER != 0 {
+                self.tower_think(id, now);
+                done.push(id);
+            }
+        }
+        let vfs = self.vfs.clone();
+        let hits = self.hits.clone();
+        let spawned: Vec<(Id, String)> = self.ents.range(t.units_from..).filter(|(_, e)| e.unit.is_some()).map(|(i, e)| (*i, e.def.name.clone())).collect();
+        for (id, name) in spawned {
+            let zones = LoadTail::flags(&self.defs.load_draws(&vfs, &name)) & LoadTail::ZONES != 0;
+            for slot in self.defs.quant_slots(&vfs, &name) {
+                match slot {
+                    defs::QuantSlot::Zones if zones => {
+                        self.rng.next_raw();
+                    }
+                    defs::QuantSlot::Zones => {}
+                    defs::QuantSlot::Anims => self.idle_anims(id, delta),
+                    defs::QuantSlot::Behaviour => self.unit_think(id, now, &hits),
+                }
+            }
+            done.push(id);
+        }
+        (true, done)
     }
 }

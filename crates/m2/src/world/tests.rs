@@ -574,7 +574,8 @@ fn install_heroes_take_an_attack_flag() {
     // (0x4c4780): with one more hero on it the bounty is worth less.
     w.flags[0].heroes.push(9999);
     let (shared, _) = quest::best_of(&w, hero, m2_game::behaviour::ids::TaskKind::AttackQuest).expect("still scores");
-    w.flags[0].heroes.clear();
+    // (The hero may have joined already: its first quant is forced.)
+    w.flags[0].heroes.retain(|&h| h != 9999);
     assert!(shared < allure, "{shared} {allure}");
     let mut joined = false;
     let mut hit = false;
@@ -2441,12 +2442,10 @@ fn install_idle_loop_draws() {
     // Hold it still: no behaviour, nothing to walk to.
     w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap().behaviour = None;
     let c0 = w.rng.counter;
+    // A new unit's FSM starts idle_default at its first quant, no blend
+    // (run L's heroes and ogre pick at their first quant) [R].
     w.idle_anims(id, 0.05);
-    assert_eq!(w.rng.counter, c0, "the blend starts first");
-    for _ in 0..5 {
-        w.idle_anims(id, 0.05);
-    }
-    assert_eq!(w.rng.counter, c0 + 1, "idle_default started after the 0.25 s blend");
+    assert_eq!(w.rng.counter, c0 + 1, "a new unit picks at once");
     let st = w.ents[&id].unit.as_ref().unwrap().idle.clone().unwrap();
     let clip = &idle.clips[st.clip.unwrap() as usize];
     let ticks = ((clip.last as f64) / (clip.fps as f64 * 0.05 * clip.speed as f64)).floor() as u32 + 1;
@@ -2454,6 +2453,14 @@ fn install_idle_loop_draws() {
         w.idle_anims(id, 0.05);
     }
     assert_eq!(w.rng.counter, c0 + 2, "picked again at the clip's end");
+    // Back to standing after something else: the blend first.
+    w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap().idle = None;
+    w.idle_anims(id, 0.05);
+    assert_eq!(w.rng.counter, c0 + 2, "the blend starts first");
+    for _ in 0..5 {
+        w.idle_anims(id, 0.05);
+    }
+    assert_eq!(w.rng.counter, c0 + 3, "idle_default started after the 0.25 s blend");
 }
 
 /// The map entities' late-starting FXAttachments draw their delay at load
@@ -3162,7 +3169,9 @@ fn install_protect_order_circles_and_saves() {
     let ai::Body::Scripted(orders::Run::Protect { pe, .. }) = &task.body else { panic!("{:?}", task.body) };
     let off = pe.offset.expect("an offset beside a unit");
     let d = (off.0 * off.0 + off.1 * off.1).sqrt();
-    assert!((5.0..9.5).contains(&d), "{d}");
+    // k + radius x 0.5 for k = 0 comes back from the f32 offset as
+    // 4.9999995.
+    assert!((5.0 - 1e-5..9.5).contains(&d), "{d}");
     let before = state(&w).unwrap().0;
     let bytes = w.state().unwrap();
     let r = World::restore(vfs, 0.0, &bytes).unwrap();
@@ -3667,7 +3676,7 @@ fn install_v37_save_restores_with_the_old_grass() {
     let mut new = new;
     edit(&mut new);
     let v38 = new.state().unwrap();
-    assert_eq!(super::save::state_head_version(&v38).unwrap().2, 38);
+    assert_eq!(super::save::state_head_version(&v38).unwrap().2, super::save::STATE_VERSION);
     let r = World::restore(vfs, 0.0, &v38).unwrap();
     assert!(!r.nav.legacy_grass);
 }
@@ -3972,6 +3981,50 @@ fn install_homeless_hero_retires_in_the_castle() {
     let stay = w.now() - last;
     assert_eq!(stays, 1, "one stay");
     assert!((450_000..=450_000 + 2 * TICK_MS as i64).contains(&stay), "the stay lasted {stay} ms");
+}
+
+/// Row 105, the first quant's entity draws [R flatplay13-45840,
+/// `record_loadsteps.js` with the zone owners' names]: 13 trigger timer
+/// starts and a Periodic start after the triggers' actions, then the quant
+/// list's idle times and zone timers (`LoadTail`). Every recorded zone
+/// timer start up to the first tower's behaviour (whose draws the port
+/// makes in its own place) falls on the port's draw, and the list holds
+/// the recording's 1,047 zone starts.
+#[test]
+fn install_first_quant_zone_timers_follow_the_game_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/flatplay13-45840/m2oracle-45840-loadsteps.jsonl") else { return };
+    let b = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["ev"] == "b" && v["at"] == "quant").unwrap();
+    let zq: Vec<u64> = b["zq"].as_array().unwrap().iter().map(|z| z[0].as_u64().unwrap()).collect();
+    let num = |v: &serde_json::Value| v.as_str().map_or_else(|| v.as_u64().unwrap(), |s| s.parse().unwrap());
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 401_382_555).unwrap();
+    let t = w.load_tail.clone();
+    assert_eq!(t.triggers, 13);
+    // The tail starts after the triggers' actions, at the game's draw
+    // 162,688 (the draws before it match, `install_load_quant_*`).
+    let mut c = 162_687u64 + t.triggers as u64 + 1;
+    let mut at = Vec::new();
+    // Each magic tower's behaviour makes 5 draws after its zones: first
+    // update, elixir Periodic, cadence, everyday ask period and Periodic.
+    for (_, f) in &t.entities {
+        c += (f & super::LoadTail::ANIM) as u64;
+        if f & super::LoadTail::ZONES != 0 {
+            at.push(c);
+            c += 1;
+        }
+        c += 5 * (f & super::LoadTail::TOWER != 0) as u64;
+    }
+    // 3 heroes and the ogre, spawned by the triggers.
+    assert_eq!(at.len() + 4, zq.len());
+    assert_eq!(&at[..], &zq[..at.len()]);
+    // The whole first quant: the towers' and the triggers' units'
+    // behaviours, clip picks and zones in their places; the generator
+    // leaves it where the game's does.
+    w.quant(TICK_MS);
+    assert_eq!((w.rng.counter as u64 + 2, w.rng.state as u64), (num(&b["c"]), num(&b["s"])));
 }
 
 

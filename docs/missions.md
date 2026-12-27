@@ -688,7 +688,7 @@ counter 2 before the level]:
 | render 0x10012953 / 0x10013502 | per decal or sprite view instance: `eSprite::MakeInstanceLocal`, then `ApplyAnimation(0x40)` (`eSpriteView::MakeInstanceLocal` scene 0x10034070); an `fx` sprite once more as it starts [I] | 205 / 215 | 205 / 215 (road and beach decals, `bg_*`, water waves; `defs::LoadDraws`) |
 | scene 0x1008d99c | script `rand` (0x1008d990) at `@spawn` of `start_2_rnd_anim_frame` | 2 | 2 (banner04 ×2) |
 | exe 0x71c086 | FXAttachment start delay | 94 | 94 |
-| exe 0x52de71 | creatures_anim (frog, rabbit) state 4 at its first quant: idle time `min + (max-min)·((s>>8)%10)/10` | 8 | 8 (later walks and idles not made) |
+| exe 0x52de71 | creatures_anim (frog, rabbit) state 4 at its first quant: idle time `min + (max-min)·((s>>8)%10)/10` | 8 | 8 (later walks and idles not made; on 13 17, in the first quant's quant list, `World::load_tail`) |
 | exe 0x48f6da | Periodic random start at the first quant (t=62), in order: the InfrequentQuantManager's game-time section 0x48f190, each kingdom's fogmap 0x4d2170 (2), SafetyField 0x501160, EntityOpacityHelper 0x6776c0, Quests 0x6675b0 [R av2-33868] | 6 | 6 (5 at the load, SafetyField with the safety field at the first quant) |
 | scene 0x1001330a | periodic timers' random first tick (0x10013410): skeleton view volumes, the sprite view fade 0x10049cc0 (camera), zones, triggers, bodies | 636 | 0 (not reproducible headless) |
 | exe 0x65d954 / 0x65d96f / 0x65d98a / 0x65da74 | tree fall | 1 each | in `World::fell` |
