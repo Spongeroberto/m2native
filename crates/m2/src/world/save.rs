@@ -60,7 +60,12 @@ use super::{fight, fog, Ent, Id, World};
 /// ([`super::SensorSection`]); a save below 41 rebuilds them from the
 /// sensors it has, started unless all its members are new (`Ent::quanted`
 /// clear).
-pub const STATE_VERSION: u32 = 41;
+/// 42: then the units' poses ([`super::pose::PoseState`]: the eZones
+/// timer, the boundary box, the bones and the legs animation) and the
+/// creatures' states ([`super::creatures::Creature`]); a save below 42 has
+/// none: its units keep their bind boxes until their zone timers, started
+/// then, first fire, and its creatures idle for good [I].
+pub const STATE_VERSION: u32 = 42;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -300,13 +305,15 @@ impl World {
             return Ok(bytes);
         }
         // The networks' changes follow (STATE_VERSION 35), then the door
-        // fades (36), then the sensor sections (41).
+        // fades (36), then the sensor sections (41), then the poses (42).
         let bytes = postcard::to_extend(&self.nav.delta(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         if !fades {
             return Ok(bytes);
         }
         let bytes = postcard::to_extend(&self.fades, bytes).map_err(|e| anyhow!("save state: {e}"))?;
-        postcard::to_extend(&self.sensors, bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.sensors, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        let bytes = postcard::to_extend(&self.poses, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        postcard::to_extend(&self.creatures, bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -333,7 +340,18 @@ impl World {
         let (nav_delta, rest): (Option<super::navsave::NavIn>, &[u8]) = if s.version >= 35 { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state networks: {e}"))? } else { (None, rest) };
         let (fades, rest): (BTreeMap<Id, super::ai::Fade>, &[u8]) = if s.version >= 36 { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state fades: {e}"))? } else { (BTreeMap::new(), rest) };
         self.fades = fades;
-        let sensors: Option<Vec<super::SensorSection>> = if s.version >= 41 { Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state sensors: {e}"))?) } else { None };
+        let (sensors, rest): (Option<Vec<super::SensorSection>>, &[u8]) = if s.version >= 41 {
+            let (v, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state sensors: {e}"))?;
+            (Some(v), rest)
+        } else {
+            (None, rest)
+        };
+        let (poses, creatures): (Option<BTreeMap<Id, super::pose::PoseState>>, Option<BTreeMap<Id, super::creatures::Creature>>) = if s.version >= 42 {
+            let (p, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state poses: {e}"))?;
+            (Some(p), Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state creatures: {e}"))?))
+        } else {
+            (None, None)
+        };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
@@ -455,6 +473,22 @@ impl World {
                 for x in &mut self.sensors {
                     x.started = !x.subs.iter().all(|id| self.ents.get(id).is_some_and(|e| !e.quanted));
                 }
+            }
+        }
+        // A save below 42: its creatures idle for good (none quants) [I].
+        self.creatures = creatures.unwrap_or_default();
+        match poses {
+            Some(v) => self.poses = v,
+            None => {
+                // The units past their first quant get zone timers due now,
+                // without a draw, and their bind boxes until then [I].
+                let now = self.now();
+                self.poses = self
+                    .ents
+                    .values()
+                    .filter(|e| e.alive && e.quanted && e.def.pose.is_some() && e.def.has_zones)
+                    .map(|e| (e.id, super::pose::PoseState { zone: m2_sim::timers::Periodic { deadline: now.max(1) }, ..Default::default() }))
+                    .collect();
             }
         }
         Ok(())

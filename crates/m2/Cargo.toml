@@ -20,6 +20,7 @@ m2-vfs.workspace = true
 m2-sdl.workspace = true
 m2-def.workspace = true
 m2-world.workspace = true
+m2-anim.workspace = true
 m2-terrain.workspace = true
 m2-mesh.workspace = true
 m2-render.workspace = true

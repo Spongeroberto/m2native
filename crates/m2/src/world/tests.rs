@@ -4089,7 +4089,8 @@ fn install_first_quant_follows_the_game_13_again() {
     let game: Vec<String> = qs[1]["seq"].as_array().unwrap().iter().map(|r| format!("{} {}", r[0].as_str().unwrap(), r[1])).collect();
     // The game's sites and the port's lines for them.
     let site = |g: &str| match g.split(' ').next().unwrap() {
-        "scene:0x1001330a" => "mod.rs",
+        // The eZones timer's start (`pose::PoseState::zone`).
+        "scene:0x1001330a" => "timers.rs",
         "Majesty2:0x4c87b8" => "combat.rs",
         "Majesty2:0x4b6ab2" | "Majesty2:0x4b68c5" | "Majesty2:0x4b63fe" => "num.rs",
         "Majesty2:0x48f6da" => "timers.rs",
@@ -4300,9 +4301,10 @@ fn static_areas_are_the_game_boxes_13() {
 /// m2sensor opens a second infrequent quant section, whose first tick
 /// opens the 5114 quant with its random start (0x48f6da) [O, R
 /// probe13-27064]; the taxer's idle pick comes in its own entity quant,
-/// before the peasants' first quants [R]. [Open: at 6736 ms a repath's
-/// escape candidates cost 13 draws of 0x100ef90f in the port, 6 in the
-/// game.]
+/// before the peasants' first quants [R]. To the recording's last quant
+/// (7.44 s) since the units' areas are their posed boxes: at 6736 ms a
+/// repath's escape candidates cost the game's 6 draws of 0x100ef90f, not
+/// the bind boxes' 13 [R].
 #[test]
 fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -4318,7 +4320,7 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
     let mut w = World::load(vfs, dir, water, 3_007_191_958).unwrap();
     let (mut last, mut checked) = (0u32, 0);
     for &t in &all[from..] {
-        if t > 6700 {
+        if t > 7500 {
             break;
         }
         w.quant(if last == 0 { t } else { t - last });
@@ -4418,12 +4420,11 @@ fn install_dragon_walk_starts_one_update_after_the_attack() {
 
 
 /// Run probe13-24868 on 13_giant_ogre (seed 3,193,498,688 at counter 2)
-/// draws as the game's quant for quant to 6.19 s [R]: the second sensor
-/// section's start at 5130 ms and, at 5710 ms, hero elf 0x445d4540's
-/// behaviour update forced by the end of its ProtectEntity walk at 5640
-/// ms. [Open: at 6250 ms a creatures_anim changes state (0x52e0b0: the
-/// clip pick 0x52dfcb and the turn 0x52e017), which the port does not
-/// model past the first idle time.]
+/// draws as the game's quant for quant to its last quant, 6.25 s [R]: the
+/// second sensor section's start at 5130 ms; at 5710 ms, hero elf
+/// 0x445d4540's behaviour update forced by the end of its ProtectEntity
+/// walk at 5640 ms; at 6250 ms a creature's hop ([`super::creatures`]: the
+/// turn 0x52e017 and the clip pick 0x52dfcb).
 #[test]
 fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -4438,7 +4439,7 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
     let mut w = World::load(vfs, dir, water, 3_193_498_688).unwrap();
     let (mut last, mut checked) = (0u32, 0);
     for &t in &all[from..] {
-        if t > 6200 {
+        if t > 6250 {
             break;
         }
         w.quant(if last == 0 { t } else { t - last });
@@ -4449,4 +4450,62 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
         }
     }
     assert!(checked > 70, "{checked} quants checked");
+}
+
+/// Run anim13-13568 on 13_giant_ogre (seed 3,704,265,761 at counter 2)
+/// draws as the game's quant for quant to 5.77 s (the chicken's hop at
+/// 5490 ms, [`super::creatures`]), and the units' boundary
+/// boxes ('bn', each eZones::ConstructBoundary) are the port's posed boxes
+/// ([`super::pose`]): of the boxes the game made after the first quant,
+/// all but the boss ogre's (whose fight and other states the port does not
+/// pose) and a few at walk restarts and idle starts are within 1 cm [R].
+/// [Open: at 5834 ms the port's peasant 0x42d01940 meets a blocked path
+/// point one quant early (its step at 5765 ms) and repaths: the curve's
+/// point stands in for the polyline point the game tests (0x41f040) [I].]
+#[test]
+fn units_box_their_poses_as_the_game_13_anim13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/anim13-13568/m2oracle-13568-loadsteps.jsonl") else { return };
+    let evs: Vec<serde_json::Value> = text.lines().filter(|l| l.starts_with("{\"ev\":\"nq\"") || l.starts_with("{\"ev\":\"b\"") || l.starts_with("{\"ev\":\"bn\"")).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let all: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
+    let from = (1..all.len()).rev().find(|&k| all[k] < all[k - 1]).unwrap_or(0);
+    let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
+    let mut bn: BTreeMap<u32, Vec<&serde_json::Value>> = BTreeMap::new();
+    for v in evs.iter().filter(|v| v["ev"] == "bn") {
+        bn.entry(v["t"].as_u64().unwrap() as u32).or_default().push(v);
+    }
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 3_704_265_761).unwrap();
+    let (mut last, mut checked, mut boxes, mut near) = (0u32, 0, 0, 0);
+    for &t in &all[from..] {
+        if t > 5765 {
+            break;
+        }
+        w.quant(if last == 0 { t } else { t - last });
+        last = t;
+        if let Some(c) = counter.get(&t) {
+            assert_eq!(w.rng.counter as u64 + 2, *c, "counter after quant {t}");
+            checked += 1;
+        }
+        for v in bn.get(&t).into_iter().flatten().filter(|v| v["n"] != "boss_ogre") {
+            let m: Vec<f32> = v["m"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+            let gb: Vec<f32> = v["box"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+            // The unit of that name nearest the recorded matrix.
+            let Some(e) = w.ents.values().filter(|e| e.alive && e.def.name == v["n"].as_str().unwrap()).min_by(|a, b| {
+                let d = |e: &Ent| (e.pos.x - m[9]).powi(2) + (e.pos.y - m[10]).powi(2);
+                d(a).total_cmp(&d(b))
+            }) else { continue };
+            // A unit's first box, made as it is created, is its bind box.
+            let Some(b) = w.poses.get(&e.id).and_then(|p| p.local) else { continue };
+            boxes += 1;
+            if (0..6).all(|k| (b[k] - gb[k]).abs() < 0.01) {
+                near += 1;
+            }
+        }
+    }
+    eprintln!("{near} of {boxes} boxes within 1 cm, {checked} quants checked");
+    assert!(checked > 60, "{checked} quants checked");
+    assert!(boxes > 200 && near * 100 >= boxes * 97, "{near} of {boxes} boxes within 1 cm");
 }
