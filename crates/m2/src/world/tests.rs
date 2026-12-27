@@ -4568,7 +4568,7 @@ fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
     assert_eq!(doors.len(), 4);
     let near = V2::new(116.22, 58.52);
     let at_door = |p: V2, d: V2| (p.x - d.x).abs() < 0.01 && (p.y - d.y).abs() < 0.01;
-    let mut pocket = |w: &mut World, start: V2| -> (Option<i64>, Option<i64>, i64, V2) {
+    let pocket = |w: &mut World, start: V2| -> (Option<i64>, Option<i64>, i64, V2) {
         let t0 = w.now();
         super::script::pocket(w, &[king], "sewers", "sewers");
         let (mut moved, mut arrived) = (None, None);
@@ -4734,4 +4734,67 @@ fn install_tutorial_terms_fire_on_the_next_poll_as_run_45() {
     }
     let won = won.expect("the heal quest won");
     assert!(won <= 300, "heal quest won {won} ms after the cast");
+}
+
+/// The tutorial's `Check level` and `Invention exist` terms against run 45
+/// [R r45-2460, 11_tutorial, record_quests.js; the command times are the
+/// exec windows]: a hunter recruited at 583.7..586.2 s won "hire_warriors"
+/// (`check level` hero_hunter 1) at 595.385 s (9.2..11.7 s after); the
+/// market's health potion invented at 1097.7..1100.1 s won "poition_buy" at
+/// 1109.297 s (9.2..11.6 s); the cleric guild's magic_heal invented at
+/// 1752.8..1755.3 s won "research_spell" at 1769.391 s (14.1..16.6 s). The
+/// quests before each one are set won; the buildings are placed finished.
+#[test]
+fn install_tutorial_hire_and_research_times_as_run_45() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/11_tutorial", 0.0, 1).unwrap();
+    w.script.auto_close = true;
+    for _ in 0..(2_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    use m2_game::mission::QuestState as Q;
+    let quest = |w: &World, name: &str| w.mission.script.quests.iter().position(|q| q.name == name).unwrap_or_else(|| panic!("quest {name}"));
+    // The game's quest chain (run 45).
+    let order = ["tower", "guild_hunter", "hire_warriors", "upgrade", "flag", "market", "poition_buy", "research_spell", "cast_spell"];
+    let win = |w: &mut World, upto: &str| {
+        for n in order.iter().take_while(|n| **n != upto) {
+            let i = quest(w, n);
+            w.mission.quests[i].state = Q::Victory;
+        }
+    };
+    let wait = |w: &mut World, q: &str, t0: i64| {
+        for _ in 0..(60_000 / TICK_MS) {
+            w.quant(TICK_MS);
+            if w.mission.quests[quest(w, q)].state == Q::Victory {
+                return w.now() - t0;
+            }
+        }
+        panic!("{q} not won");
+    };
+    let castle = w.ents.values().find(|e| e.alive && e.def.name == "castle" && e.kingdom == w.player).map(|e| e.pos).expect("castle");
+    let place = |w: &mut World, raw: &str, dx: f32, dy: f32| {
+        let b = w.spawn_building_at(raw, V2::new(castle.x + dx, castle.y + dy), V2::new(1.0, 0.0), w.player).unwrap_or_else(|| panic!("{raw}"));
+        for _ in 0..(2_000 / TICK_MS) {
+            w.quant(TICK_MS);
+        }
+        b
+    };
+    win(&mut w, "hire_warriors");
+    let g = place(&mut w, "guild_hunter", -20.0, -20.0);
+    let t0 = w.now();
+    w.command(&Command::Recruit { guild: g });
+    let hire = wait(&mut w, "hire_warriors", t0);
+    assert!((9_200..=11_700).contains(&hire), "hire_warriors won {hire} ms after the recruit");
+    win(&mut w, "poition_buy");
+    let m = place(&mut w, "market", 20.0, 20.0);
+    let t0 = w.now();
+    w.command(&Command::Invent { building: m, invention: "health potion".into() });
+    let potion = wait(&mut w, "poition_buy", t0);
+    assert!((9_200..=11_600).contains(&potion), "poition_buy won {potion} ms after the invent");
+    win(&mut w, "research_spell");
+    let c = place(&mut w, "guild_cleric", 20.0, -20.0);
+    let t0 = w.now();
+    w.command(&Command::Invent { building: c, invention: "magic_heal".into() });
+    let spell = wait(&mut w, "research_spell", t0);
+    assert!((14_100..=16_600).contains(&spell), "research_spell won {spell} ms after the invent");
 }
