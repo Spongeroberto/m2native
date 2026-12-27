@@ -459,13 +459,14 @@ impl Panels {
     /// (0x415590) whose +0x20 is 0, of any kingdom (the item type is 2
     /// either way); a `building` (0x572160) always; anything else (type
     /// 0x100) never reaches the card (0x625060). Chests (0x10) and flags
-    /// (1) also set it; the port's card shows neither [I]. What writes the
-    /// extender's +0x20 is not found: the port takes it as 0 (the three
-    /// heroes read in run 44088 had 0 [R]).
+    /// (1) also set it; the port's card shows neither [I]. Unit +0x20 is
+    /// the inside-a-building byte: 0 from the constructor 0x716590, set
+    /// by EnterBuilding 0x716a60 ("try to enter building twice" when
+    /// already 1) [O, REA]; the port's `inside`.
     pub fn click_opens_card(w: &World, id: Id) -> bool {
         let Some(e) = w.ents.get(&id).filter(|e| e.alive) else { return false };
         match e.kind {
-            Kind::Unit => e.def.unit_ext,
+            Kind::Unit => e.def.unit_ext && e.inside.is_none(),
             Kind::Building => e.has_class("building"),
         }
     }
@@ -679,9 +680,12 @@ impl Panels {
         // PersonalMoney (the purse's +0x40) and TaxMoney (+0x3c, the duty a
         // taxer carries) [O: ev_4d35ba66]: the personal card and the tax
         // card.
-        let (own, tax) = (e.gold as i64, e.tax_gold as i64);
-        win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{own}"), "PersonalMoney")], None, None);
-        win.fill_list(gui, vfs, "taxgold_LIST", &[row("ICON_COUNTER_GOLD", format!("{tax}"), "TaxMoney")], None, None);
+        // Both sit under +0x42 too (0x5da300 up to 0x5dc615), the rows when
+        // the unit has a Unit extender; the taxer's page is PANEL_taxing
+        // (COUNTER_taxer_cap / COUNTER_building_cap, hud.rs) [O, REA; skin].
+        let (own, tax) = if rpg.is_some() && e.def.unit_ext { (vec![row("ICON_COUNTER_GOLD", format!("{}", e.gold as i64), "PersonalMoney")], vec![row("ICON_COUNTER_GOLD", format!("{}", e.tax_gold as i64), "TaxMoney")]) } else { (Vec::new(), Vec::new()) };
+        win.fill_list(gui, vfs, "owngold_LIST", &own, None, None);
+        win.fill_list(gui, vfs, "taxgold_LIST", &tax, None, None);
     }
 
     /// A TMP_LIST_ICON48 / ICON32 row: `obj_icon`, `obj_text`, `tag`.
@@ -949,13 +953,16 @@ mod tests {
         p.fill_card(&mut win, &gui, &vfs, &w);
         let list = win.root.find("backpack_LIST").unwrap();
         assert_eq!(list.children.len(), pack.len());
-        // The stats page: a taxer's gold is its TaxMoney row (0x5da300).
+        // The stats page's gold rows are a hero's (+0x42, 0x5da300); a
+        // taxer gets none there (its page is PANEL_taxing).
         {
+            let rows = |win: &Window, list: &str| win.root.find(list).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
+            Panels::fill_stats(&mut win, &gui, &vfs, &w, hero);
+            assert_eq!((rows(&win, "owngold_LIST"), rows(&win, "taxgold_LIST")), (1, 1));
             let tx = w.spawn_unit_at("taxer", at, Some(k), None).unwrap();
             w.ents.get_mut(&tx).unwrap().tax_gold = 140.0;
             Panels::fill_stats(&mut win, &gui, &vfs, &w, tx);
-            let rows = |list: &str| win.root.find(list).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
-            assert_eq!((rows("owngold_LIST"), rows("taxgold_LIST")), (1, 1));
+            assert_eq!((rows(&win, "owngold_LIST"), rows(&win, "taxgold_LIST")), (0, 0));
             assert!(w.ents[&tx].has_class("taxer"));
         }
         for t in ["IMG_TTX_STR", "ICON_QUEST_STATUS_ACTIVE", "ICON_COUNTER_GOLD"] {
@@ -1002,6 +1009,12 @@ mod tests {
             p.card = None;
             p.click_card(&w, id);
             assert_eq!(p.card, Some((id, tab)), "{raw} click");
+            // Inside a building (Unit +0x20 = 1, 0x716a60) the flag is 0.
+            w.ents.get_mut(&id).unwrap().inside = Some(castle);
+            p.card = None;
+            p.click_card(&w, id);
+            assert_eq!(p.card, None, "{raw} inside");
+            w.ents.get_mut(&id).unwrap().inside = None;
         }
         // The castle (a `building`) opens; something neither unit nor
         // building (a tree, a chest) leaves the card as it was.

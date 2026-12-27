@@ -54,7 +54,7 @@ pub struct DefData {
     pub hero: bool,
     /// Has a `"Name"` extender (NameExtender: personal names, `names`).
     pub name_ext: bool,
-    /// Has a `"Unit"` extender (Game::Unit, index 0x415170; the item
+    /// Has a `"Unit"` extender (Game::Unit 0x716590, index 0x415170; the item
     /// 0x43d120 reads it for a click's card flag).
     pub unit_ext: bool,
     /// The `defaults` effects of its `FXAttachment` extender. Each takes one
