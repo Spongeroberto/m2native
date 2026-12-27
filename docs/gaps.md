@@ -144,7 +144,7 @@ marked [R] below).
 
 | Feature | Status | Evidence | Effort |
 |---|---|---|---|
-| Main, single-mission and campaign menus; save and load; aftermath | done-unverified | menu.rs, dialogs.rs | – |
+| Main, single-mission and campaign menus; save and load; aftermath | done-unverified | menu.rs, dialogs.rs; [R] run 33668 (record_guitree.js, menus opened by their GUI actions): the captions of MENU_MAIN, MENU_SINGLE and MENU_CAMPAIGN are the layouts' own, and MENU_SINGLE/MENU_CAMPAIGN keep the layout's `ver. 1.0.0.0` and `15/06/2009.`; MENU_MAIN alone sets `version_text` to the build string "1.5.356 en (paradox) 2010-04-21" (0x6172b0 → 0x727c60), now done (menu.rs), and keeps `data_text` hidden as its layout does; not compared: save, load and aftermath (OpenLoadWindowAction did nothing from the main menu in the run) | – |
 | In-game menu (`menu_ingame`) | done-verified | [R] frame, buttons, captions at equal pixel positions (visual-compare.md) | – |
 | Build, upgrade, hire and flag panels | done-verified | [R] action panel (castle build buttons, costs), top bar; prices and hires oracle_economy, oracle_hire | – |
 | Magic panel (kingdom spells) | done-unverified | hud.rs (GUIMagicPanel exe@0x5c45b0 not used as such); backdrop `spellpanel` width 0x5be220(n) and hidden with no spell (fill 0x5beeb0) [O] | – |
