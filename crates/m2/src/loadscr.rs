@@ -341,4 +341,29 @@ mod tests {
         let start = b.find("button_text").map(|c| c.props.str("caption").to_owned()).unwrap_or_else(|| b.props.str("text").to_owned());
         assert_eq!(gui.loc.resolve(&start), "Start");
     }
+
+    /// 24_dark_mage started from the campaign map [R run lords13-6436,
+    /// record_guitree.js "load"]: title "Shadow of the Past", the briefing
+    /// in `label`, a tip, Start shown once loaded.
+    #[test]
+    fn install_loading_screen_briefing_matches_dark_mage() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let what = What::Mission { title: "#24_dark_mage_name".into(), description: "#24_dark_mage_briefing".into(), campaign: true };
+        let mut s = LoadScreen::new(&gui, &vfs, &what, (1280, 725), 1).unwrap();
+        s.loaded();
+        s.win.layout(1280, 725);
+        let cap = |n: &str| s.win.root.find(n).unwrap_or_else(|| panic!("{n}")).props.str("caption").to_owned();
+        assert_eq!(cap("win_title_text"), "Shadow of the Past");
+        let label = s.win.root.find("mission_description").unwrap().children.iter().find(|c| c.name == "label").map(|c| c.props.str("caption").to_owned()).unwrap_or_else(|| cap("mission_description"));
+        // The game's caption is 1472 bytes with its tags.
+        assert_eq!(label.len(), 1472);
+        assert!(label.contains("One Evening on the Edge of the Desert"), "{label}");
+        assert!(label.ends_with("surrounded by minotaurs...</font></block>") || label.contains("surrounded by minotaurs..."), "{label}");
+        // Not compared: the text panel's frame (the game's PANEL_texts frame
+        // (650, 127, 570, 411) against the layout's 520 x 485; sized at
+        // run time [U]).
+        assert!(s.win.root.find("but_start").unwrap().visible());
+        assert!(!s.win.root.find("progress").unwrap().visible());
+    }
 }

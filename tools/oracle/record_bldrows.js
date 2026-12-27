@@ -105,7 +105,7 @@ for (const [va, fn] of [[0x5cf930, '5cf930'], [0x5cfb10, '5cfb10']]) {
   attach(va, { onEnter() { if (!inLog) return; const sp = this.context.esp; const args = words(sp, 4); const strs = args.map((x) => { try { return stdString(ptr(x)); } catch (e) { return null; } }); log({ ev: 'row', t: now(), fn, ecx: hex(this.context.ecx), args, strs }); } });
 }
 
-attach(0x5cf9e0, { onEnter() { if (!inLog) return; const sp = this.context.esp; let e = null; try { e = sp.add(0x24).readPointer(); } catch (x) {} log({ ev: 'row', t: now(), fn: '5cf9e0', ecx: hex(this.context.ecx), text: stdString(sp.add(8)), ent: e ? hex(e) : null, name: e ? nameOf(e) : null }); } });
+attach(0x5cf9e0, { onEnter() { if (!inLog) return; const sp = this.context.esp; let e = null; try { e = sp.add(0x24).readPointer(); } catch (x) {} log({ ev: 'row', t: now(), fn: '5cf9e0', ecx: hex(this.context.ecx), text: stdString(sp.add(8)), a1: (() => { try { return stdString(sp.add(4).readPointer()); } catch (x) { return null; } })(), words: words(sp, 12), ent: e ? hex(e) : null, name: e ? nameOf(e) : null }); } });
 
 // row 107
 attach(0x7172c0, {

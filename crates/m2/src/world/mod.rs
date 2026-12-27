@@ -607,11 +607,15 @@ pub enum Event {
     /// The script's "change fraction" moved an entity to `kingdom`
     /// (0x6988b0 raises 0x6ad0c3 per entity).
     KingdomChanged { id: Id, kingdom: usize },
-    /// A lord came out of the Hall of Lords. The game's 0x6ad13f (the
-    /// lord row's event) is raised by 0x61a3f0, which makes a lord's
-    /// preview unit (transfer window, hero-list click 0x5d01b0); the summon
-    /// 0x4d9ed0 raises 0x32e4 instead [O]. The port raises this on the
-    /// summon [I].
+    /// A lord's unit was made from the roster: the game's 0x6ad13f (the
+    /// lord row's event), raised only by 0x61a3f0, which the lords
+    /// transfer window's lists (0x61aa50 from Open 0x61c7a0, 0x61b110 on
+    /// `selected_lord`) and an event-log row's click on a lord no longer
+    /// on the map (EventLogPanel_ItemSelect 0x5d01b0) call [O, REA
+    /// decompile-all]. The Hall of Lords summon (SummonSelectedLord
+    /// 0x5c0690 → 0x5c0400 → 0x4da040) does not [O], and raised no row
+    /// [R run lords13-6436], so the port raises it nowhere yet.
+    #[allow(dead_code)]
     LordCame(Id),
     /// LootPickup::Open (0x725f70) opened a chest: sound event 0xd
     /// (chest_opening) through 0x679e30.

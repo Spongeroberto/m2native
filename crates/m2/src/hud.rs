@@ -403,7 +403,9 @@ impl Hud {
             c.props.set("value", Value::Str("1x".into()));
         }
         win.layout(w, h);
-        Ok(Hud { user_paused: false, speed_zero: false, win, chat: Default::default(), waiting: Default::default(), hovered: None, hovered_site: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: None, spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        let mut hud = Hud { user_paused: false, speed_zero: false, win, chat: Default::default(), waiting: Default::default(), hovered: None, hovered_site: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: None, spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() };
+        hud.panels.menus = std::sync::Arc::new(hud.menus.clone());
+        Ok(hud)
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -1931,6 +1933,48 @@ mod tests {
             let list = hud.draw(&mut gui, &vfs, &w, None);
             assert!(list.cmds.iter().any(|c| matches!(c, DrawCmd::Image { key, .. } if key == AFTERMATH_MOVIE)));
         }
+    }
+
+    /// The real victory screen at 1280x725 [R run lords13-6436, 24_dark_mage
+    /// won by `win`, record_guitree.js "after"]: "Victory!", the seven row
+    /// names in `param_LIST`, one column ("Majesty") with the numbers,
+    /// Proceed and Replay.
+    #[test]
+    fn install_aftermath_matches_run_lords13() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1280, 725).unwrap();
+        let s = crate::stats::KingdomStats { days: 10, money: 49072.0, own_heroes: 0, enemy_heroes: 0, monsters: 13, own_buildings: 2, enemy_buildings: 0 };
+        hud.finish(&gui, &vfs, true, &[("Majesty".into(), 0xffffffff, s)], false).unwrap();
+        let win = hud.aftermath.as_mut().unwrap();
+        win.layout(1280, 725);
+        let c = |n: &str| win.root.find(n).unwrap_or_else(|| panic!("{n}"));
+        let rect = |c: &m2_ui::Component| (c.client.x, c.client.y, c.client.w, c.client.h);
+        let text = |c: &m2_ui::Component| gui.loc.resolve(&c.props.str("caption")).to_string();
+        assert_eq!(text(c("win_title_text")), "Victory!");
+        assert!(c("win_title_fr").props.str("texture").eq_ignore_ascii_case("aftermath_win"));
+        assert_eq!(rect(c("param_LIST")), (152, 243, 300, 205));
+        let rows: Vec<(String, (i32, i32, i32, i32))> = c("param_LIST")
+            .children
+            .iter()
+            .filter(|x| x.visible() && x.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok()))
+            .map(|r| (text(r.find("list_text").unwrap()), rect(r)))
+            .collect();
+        let want = ["Days Passed:", "Accumulated Gold:", "Your Heroes Killed:", "Enemy Heroes Killed:", "Monsters Killed:", "Your Buildings Destroyed:", "Enemy Buildings Destroyed:"];
+        assert_eq!(rows.len(), 7);
+        for (i, (t, r)) in rows.iter().enumerate() {
+            assert_eq!(t, &format!("<font face=\"minion_med_caption_c\">{}</font>", want[i]));
+            assert_eq!(*r, (152, 243 + 30 * i as i32, 300, 25));
+        }
+        assert!(c("TMP_LIST_STATISTIC1").visible() && !c("TMP_LIST_STATISTIC2").visible());
+        assert_eq!(text(c("statistic_text1")), "Majesty");
+        let vals: Vec<String> = (1..=7).map(|j| text(c(&format!("statistic_caption_pos{j}")))).collect();
+        assert_eq!(vals, ["10", "49072", "0", "0", "13", "2", "0"]);
+        assert_eq!(rect(c("statistic_caption_pos1")), (467, 242, 150, 25));
+        // The dump's frame is `left - left_border` (borders 5): the game's
+        // (784, 507) is a left / top of (789, 512).
+        assert_eq!(rect(c("but_proceed")), (789, 512, 150, 25));
+        assert!(c("but_replay").visible());
     }
 
     /// but_entity_index_open slides the hero list's `right` out by its

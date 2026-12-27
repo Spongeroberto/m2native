@@ -3,7 +3,7 @@
 //! MENU_INGAME, CAMPAIGN_SELECT and CAMPAIGN_MAP, with SYSTEM_MSG for the
 //! overwrite and delete confirmations (docs/saves.md §4, §6).
 
-use m2_game::campaign::{Campaign, LevelState, Progress};
+use m2_game::campaign::{Campaign, Progress};
 use m2_ui::{DrawCmd, DrawList, Gui, Input, ListItem, Rect, UiEvent, Value, Window};
 use m2_vfs::Vfs;
 
@@ -328,47 +328,66 @@ impl Dialog {
         }
     }
 
-    /// The campaign map's level buttons (`battle_N` panels, filled by
-    /// 0x6037a0) at the levels' `p2_location` share of the map picture,
-    /// with `s_buttonActive` (open) or `s_buttonPassed` (complete) plus the
-    /// state suffix `_n`/`_f`/`_h`/`_p`/`_d`; hidden and closed levels stay
-    /// off. The install registers no such textures, so the map falls back
-    /// to `but_cmap_temp`.
+    /// The campaign map's level buttons. GameStateCampaignMissionSelect
+    /// 0x4580e0 hands the map four lists (`Campaign::map_lists`) and the
+    /// map's fill 0x604cc0 gives them `battle_1`, `battle_2`, ... in turn:
+    /// complete levels (state 0), open ones (3), the rest (1), hidden ones
+    /// (2); the slots left up to 30 are hidden [O, REA decompile-all].
+    /// Per slot, 0x6037a0 [O, REA assembly]: a level not shown on the map
+    /// (+0x57d) only hides its slot; otherwise the panel is visible at the
+    /// window's left/top plus the truncated `p2_location` share of its
+    /// width/height (0x606b80 on the map window; ftol 0x7f3840), active
+    /// (and each button's `*_active`) in states 0 and 3, `but_ended` in
+    /// state 0, `but_opened` in 3 and 1, `but_hidden` in 2, tag and button
+    /// tags the level's name; the ended button's textures are
+    /// `s_buttonPassed` + `_f` (state 0) or `_n`, `_h`, `_n` and `_d`, the
+    /// opened button's the same from `s_buttonActive` [R lords13 cmap2/
+    /// cmap3 for the textures, visibility, activity and places; the
+    /// pressed `_n` is by elimination of the four suffixes]. The names are
+    /// `texture_units.xml` units on the `but_cmap*` atlases (cmp_icons.dds).
     fn place_battles(&mut self, gui: &Gui, ci: usize) {
+        let _ = gui;
         let (Some(c), Some(p)) = (self.campaigns.get(ci).cloned(), self.progress.clone()) else { return };
-        // p2_location is a share of the world map picture (`win_bg`); the
-        // buttons sit in `panel_mission_buttons`.
         let full = Rect { x: 0, y: 0, w: self.size.0, h: self.size.1 };
-        let map = self.win.rect_of("win_bg").unwrap_or(full);
-        let parent = self.win.rect_of("panel_mission_buttons").unwrap_or(full);
-        let available = c.available(&p);
+        let win = if self.win.root.client.w > 0 { self.win.root.client } else { full };
+        let [ended, open, rest, hidden] = c.map_lists(&p);
         self.battles.clear();
-        let mut slot = 1;
-        for (i, l) in c.levels.iter().enumerate() {
-            if !l.show_on_map || p.hidden[i] || l.movie_only {
-                continue;
+        let mut slot = 0;
+        for (list, state) in [(ended, 0), (open, 3), (rest, 1), (hidden, 2)] {
+            for i in list {
+                slot += 1;
+                let name = format!("battle_{slot}");
+                let l = &c.levels[i];
+                let Some(b) = self.win.root.find_mut(&name) else { continue };
+                if !l.show_on_map {
+                    b.props.set("visible", Value::Bool(false));
+                    continue;
+                }
+                let active = state == 0 || state == 3;
+                b.props.set("visible", Value::Bool(true));
+                b.props.set("active", Value::Bool(active));
+                for v in ["ended_active", "opened_active", "hidden_active"] {
+                    b.set_var(v, Value::Bool(active));
+                }
+                b.set_var("but_ended", Value::Bool(state == 0));
+                b.set_var("but_opened", Value::Bool(state == 3 || state == 1));
+                b.set_var("but_hidden", Value::Bool(state == 2));
+                for v in ["hidden_name", "opened_name", "ended_name"] {
+                    b.set_var(v, Value::Str(l.name.clone()));
+                }
+                let n = if state == 0 { "_f" } else { "_n" };
+                for (kind, base) in [("ended", &l.button_passed), ("opened", &l.button_active)] {
+                    for (suf, sfx) in [("n", n), ("h", "_h"), ("p", "_n"), ("d", "_d")] {
+                        b.set_var(&format!("{kind}_icon_{suf}"), Value::Str(format!("{base}{sfx}")));
+                    }
+                }
+                b.props.set("left", Value::Int(win.x + (l.location.0 * win.w as f32) as i32));
+                b.props.set("top", Value::Int(win.y + (l.location.1 * win.h as f32) as i32));
+                b.props.set("tag", Value::Str(l.name.clone()));
+                self.battles.push((name, i, state == 3));
             }
-            let done = p.state[i] == LevelState::Complete;
-            let open = available.contains(&i);
-            if !done && !open {
-                continue;
-            }
-            let name = format!("battle_{slot}");
-            slot += 1;
-            let x = map.x + (l.location.0 * map.w as f32).round() as i32 - parent.x;
-            let y = map.y + (l.location.1 * map.h as f32).round() as i32 - parent.y;
-            set(&mut self.win, &name, "left", Value::Int(x));
-            set(&mut self.win, &name, "top", Value::Int(y));
-            let base = if done { &l.button_passed } else { &l.button_active };
-            let want = format!("{base}_n").to_ascii_uppercase();
-            let known = gui.skin.units.contains_key(&want) || gui.skin.textures.contains_key(&want) || gui.skin.sets.contains_key(&want);
-            let tex = if known { want } else { "BUT_CMAP_TEMP".to_owned() };
-            set(&mut self.win, &name, "texture", Value::Str(tex));
-            set(&mut self.win, &name, "visible", Value::Bool(true));
-            set(&mut self.win, &name, "color", Value::Str(if open { "WHITE".into() } else { "GREY".into() }));
-            self.battles.push((name, i, open));
         }
-        for k in slot..=30 {
+        for k in slot + 1..=30 {
             set(&mut self.win, &format!("battle_{k}"), "visible", Value::Bool(false));
         }
         caption(&mut self.win, "win_title_text", &c.loc_name);

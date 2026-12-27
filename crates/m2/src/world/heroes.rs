@@ -1270,7 +1270,8 @@ impl World {
         self.apply_lord(id, &rec);
         self.heroes.lord_ids.insert(id, rec.mission.clone());
         self.kingdoms.list[k].add(Treasure::Money, -price).ok()?;
-        self.events.push(Event::LordCame(id));
+        // No log row: the summon 0x5c0400 places the lord through 0x4da040,
+        // not 0x61a3f0, so 0x6ad13f is not raised [O; R run lords13-6436].
         Some(id)
     }
 

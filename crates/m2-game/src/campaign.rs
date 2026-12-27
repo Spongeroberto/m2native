@@ -259,6 +259,53 @@ impl Campaign {
         self.levels[i].next.iter().filter_map(|n| self.level(n)).collect()
     }
 
+    /// The campaign map's four level lists, in the order the map's slots
+    /// take them (GameStateCampaignMissionSelect 0x4580e0 → the map's fill
+    /// 0x604cc0, `battle_1..30` in turn) [O, REA decompile-all]:
+    /// * complete levels (0x75f4a0 → 0x75cb20): from each root, a complete
+    ///   level and then, depth first, its `NextLevelSet`'s complete levels;
+    /// * open levels (0x75f560 → 0x75ca20): the same walk through complete
+    ///   levels, keeping the open ones it reaches (state 0, whatever their
+    ///   medal condition);
+    /// * the rest: every level in file order (0x75f730) less the complete,
+    ///   hidden and open ones;
+    /// * hidden levels (+0x582, 0x75e6b0) in file order.
+    /// Roots in file order [I: the root list +0xa7dc is not read].
+    pub fn map_lists(&self, p: &Progress) -> [Vec<usize>; 4] {
+        fn ended(c: &Campaign, p: &Progress, i: usize, out: &mut Vec<usize>) {
+            if p.state[i] != LevelState::Complete || out.contains(&i) {
+                return;
+            }
+            out.push(i);
+            for j in c.next_of(i) {
+                ended(c, p, j, out);
+            }
+        }
+        fn open(c: &Campaign, p: &Progress, i: usize, out: &mut Vec<usize>, done: &mut Vec<usize>) {
+            match p.state[i] {
+                LevelState::Open if !out.contains(&i) => out.push(i),
+                LevelState::Complete if !done.contains(&i) => {
+                    done.push(i);
+                    for j in c.next_of(i) {
+                        open(c, p, j, out, done);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let roots: Vec<usize> = (0..self.levels.len()).filter(|&i| self.levels[i].root).collect();
+        let (mut e, mut o) = (Vec::new(), Vec::new());
+        for &r in &roots {
+            ended(self, p, r, &mut e);
+        }
+        for &r in &roots {
+            open(self, p, r, &mut o, &mut Vec::new());
+        }
+        let hidden: Vec<usize> = (0..self.levels.len()).filter(|&i| p.hidden.get(i).copied().unwrap_or(false)).collect();
+        let rest = (0..self.levels.len()).filter(|i| !e.contains(i) && !hidden.contains(i) && !o.contains(i)).collect();
+        [e, o, rest, hidden]
+    }
+
     /// The levels a player can play now (HasAvailableLevels 0x759fb0 from
     /// every root), in level order.
     pub fn available(&self, p: &Progress) -> Vec<usize> {
@@ -449,6 +496,32 @@ mod tests {
                 assert_eq!((p.result[i], p.hidden[i]), (result, hidden), "{path}: {name}");
             }
         }
+    }
+
+    /// The campaign map's slots in the lords13 run [R lords13 cmap2 and
+    /// cmap3, `maplist` and the battle_N dumps]: after intro, 12, 21 and 22
+    /// were won, then after 24_dark_mage was won too.
+    #[test]
+    fn install_map_lists_match_run_lords13() {
+        let Some(vfs) = crate::install::vfs() else { return };
+        let c = Campaign::all(&vfs).into_iter().find(|c| c.name == "Campaign_01").unwrap();
+        let names = |v: &Vec<usize>| v.iter().map(|&i| c.levels[i].name.clone()).collect::<Vec<_>>();
+        let mut p = c.start();
+        for w in ["intro", "12_tradepost", "21_gasterbaters", "22_attack"] {
+            c.complete(&mut p, c.level(w).unwrap(), 3, &|_| true);
+        }
+        let hidden = ["14_ratking", "31_rival_gods", "32_robin_must_die", "33_lich", "34_skeleton_king", "41_vampire_persuit", "42_cross_fire", "43_imp", "44_demon_king"];
+        let [e, o, r, h] = c.map_lists(&p);
+        assert_eq!(names(&e), ["intro", "12_tradepost", "21_gasterbaters", "22_attack"]);
+        assert_eq!(names(&o), ["13_giant_ogre", "24_dark_mage", "11_tutorial"]);
+        assert_eq!(names(&r), ["23_nervous_dragon"]);
+        assert_eq!(names(&h), hidden);
+        c.complete(&mut p, c.level("24_dark_mage").unwrap(), 3, &|_| true);
+        let [e, o, r, h] = c.map_lists(&p);
+        assert_eq!(names(&e), ["intro", "12_tradepost", "21_gasterbaters", "22_attack", "24_dark_mage"]);
+        assert_eq!(names(&o), ["13_giant_ogre", "23_nervous_dragon", "11_tutorial"]);
+        assert!(r.is_empty(), "{:?}", names(&r));
+        assert_eq!(names(&h), hidden);
     }
 
     #[test]
