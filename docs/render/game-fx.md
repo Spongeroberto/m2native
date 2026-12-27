@@ -95,7 +95,10 @@ grep missed the leading dot) [O data grep]: the goblin spearmen
 `skeleton_splash`, the ghost `""` (no splash); the rest keep the defaults.
 The port reads the def's name and place (`DefData::splash`) and plays it on
 that bone for each hit with damage above 0 on a unit; an empty name plays
-nothing [I: when the game plays it was not traced].
+nothing. The game plays it from the hit apply 0x4d2d80: damage above 0 on a
+target with the unit extender (0x415590), spawned on the bone through
+0x744b80 [O]; runs r20-25528 and r21-17752 saw 66 `blood_splash` and 32
+`skeleton_splash` spawns, all from there and none on buildings [R].
 
 ## Level up
 

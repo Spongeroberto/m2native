@@ -4450,3 +4450,21 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
     }
     assert!(checked > 70, "{checked} quants checked");
 }
+
+/// 13_giant_ogre's elf trigger gives the three spawned elves (tag elf_hero)
+/// `Experience` 500: SC_Eperience → LevelExt::AddXP 0x56a460 [O]. [R
+/// r21-17752: each elf at 64 ms from level 1 to 4 with 52 experience left
+/// (Level +0x1c/+0x20 = 4, +0x24 = 52.0).]
+#[test]
+fn install_elves_take_experience_500_as_run_21() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/13_giant_ogre", 0.0, 1).unwrap();
+    for _ in 0..4 {
+        w.quant(TICK_MS);
+    }
+    let elves: Vec<_> = w.ents.values().filter(|e| e.tags.iter().any(|t| t == "elf_hero")).map(|e| (e.fighter.level.level, e.fighter.level.exp)).collect();
+    assert_eq!(elves.len(), 3);
+    for (lvl, exp) in elves {
+        assert_eq!((lvl, exp), (4, 52.0), "level and experience left");
+    }
+}
