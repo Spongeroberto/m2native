@@ -845,14 +845,15 @@ function special(cmd) {
     }
     return 'kill' + (by ? ' by ' + nameOf(by) : '') + ': ' + r.join(', ');
   }
-  // `graveyard NAME [i]`: open the graveyard window for the i-th living
-  // building whose name holds NAME (scene building list, as `bldhp`), the
+  // `graveyard NAME [i]`: open the graveyard window for the i-th entity
+  // whose name holds NAME (xEntity::Find, as `places`; a graveyard is not in
+  // the scene building list `bldhp` walks [R, run 11]), the
   // way GraveyardResurrectAction (ctor 0x62a970, Execute 0x6229c0) does
   // for the selected entity: 0x5c9c40 (thiscall on GameWindow 0x628860()
   // +0xa8, the Graveyard panel; the building) fills greveyard_LIST and sets
   // +0xc4 visible [O, REA assembly 0x6229c0, decompile-all 0x5c9c40].
   // `flaglist NAME [i]`: open the flag list for the i-th entity whose name
-  // holds NAME (xEntity::Find over the object ids, as `places`), the way
+  // holds NAME (found the same way), the way
   // EntityCardPanel_Open (0x5dd930) does for a selected flag (0x43d120 kind
   // 1): 0x7289a0 (thiscall on GameWindow +0xac, FlagListPanel; the flag)
   // toggles it, 0x728760 filling FLAG_LIST, +0x2c visible [O, REA
@@ -860,13 +861,7 @@ function special(cmd) {
   if ((m = /^(graveyard|flaglist)\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
     const gw = new NativeFunction(ptr(0x628860), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
     const want = parseInt(m[3] || '0', 10); const found = [];
-    if (m[1] === 'graveyard') {
-      const bl = seGet(ptr(0xacad98));
-      for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0; p = p.add(4)) {
-        const e = p.readPointer(); if (e.isNull() || (nameOf(e) || '').indexOf(m[2]) < 0) continue;
-        const h = ext(e, HEALTH); if (h.isNull() || h.add(0x1c).readFloat() <= 0) continue; found.push(e);
-      }
-    } else {
+    {
       const find = new NativeFunction(ptr(0x87df30).readPointer(), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
       const oid = Memory.alloc(4);
       for (let i = 1; i < 0xffff; i++) { oid.writeU16(i); const e = find(oid); if (!e.isNull() && (nameOf(e) || '').indexOf(m[2]) >= 0) found.push(e); }
