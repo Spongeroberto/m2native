@@ -249,14 +249,16 @@ fn install_heroes_destroy_rogue_houses() {
     w.quant(TICK_MS);
     let houses: Vec<Id> = w.ents.values().filter(|e| e.tags.iter().any(|t| t == "rouge_house")).map(|e| e.id).collect();
     assert_eq!(houses.len(), 6);
-    // A house can be given a spawner during the fight (on seed 3 with the
-    // creatures' draws, at quant 650 with the house at 22 of 450: a
-    // hero_blademaster defender), and the heroes flee it (GoSafetyBuildingFear),
-    // leaving that house at 22 of 450 for good; this test is about the
-    // heroes and the houses, so the houses' spawners stay off.
-    for h in &houses {
-        w.ents.get_mut(h).unwrap().spawner_on = false;
-    }
+    // single_01's "3houses" trigger (Building exist: bad_rough's
+    // guild_hunter count == 3) gives the far_rouge_house a hero_blademaster
+    // ("Set spawn prog" blade_master, "First wave"); a house the heroes
+    // have not felled by then gets a defender they fear
+    // (GoSafetyBuildingFear) and leave (seed 3 with the creatures' draws:
+    // the far house at 22 of 450 at quant 650). The test is of the heroes
+    // against the houses, so that escalation is turned off; the other
+    // triggers run.
+    let t3 = w.mission.script.trigger("3houses").expect("single_01's 3houses trigger");
+    w.mission.triggers[t3].disabled = true;
     let h0 = houses[0];
     assert!(w.ents[&h0].fighter.can_attack, "a full house is attackable");
     assert_eq!(w.ents[&h0].max_hp, 450.0, "guild_hunter maxHealth");
@@ -3389,6 +3391,35 @@ fn trigger_trace() {
         w.quant(TICK_MS);
     }
     eprintln!("TRIGGER_END {}", w.now());
+}
+
+/// A save below STATE_VERSION 42 holds no creature states: the map's
+/// creatures start afresh from the map (state 4, their place) and draw
+/// their idle time at the next quant, as on a fresh map's first quant.
+#[test]
+fn install_creatures_start_afresh_from_an_old_save() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let mut w = World::load(vfs.clone(), "map/campaign_01/13_giant_ogre", 0.0, 1).unwrap();
+    for _ in 0..40 {
+        w.quant(TICK_MS);
+    }
+    assert!(!w.map_creatures.is_empty() && w.creatures.len() == w.map_creatures.len(), "the map's creatures quant");
+    let v35 = w.state_v35().unwrap();
+    assert_eq!(super::save::state_head_version(&v35).unwrap().2, 35);
+    let mut r = World::restore(vfs.clone(), 0.0, &v35).unwrap();
+    assert_eq!(r.creatures.len(), r.map_creatures.len());
+    for (id, c) in &r.creatures {
+        assert_eq!((c.state, c.m), (4, r.map_creatures[id].1), "creature {id} as the map places it");
+    }
+    let before = r.rng.counter;
+    r.quant(TICK_MS);
+    assert!(r.creatures.values().all(|c| c.state == 0 && c.timer > 0.0), "every creature drew its idle time");
+    assert!(r.rng.counter >= before + r.creatures.len() as u32, "one draw each at least");
+    // This program's save keeps them as they were.
+    let now = w.state().unwrap();
+    let r42 = World::restore(vfs, 0.0, &now).unwrap();
+    assert!(r42.creatures == w.creatures);
 }
 
 /// The units fading at a building's door (ai::Fade) are saved

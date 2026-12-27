@@ -808,6 +808,10 @@ pub struct World {
     /// The map's entities' own areas in the scene storage, units left out
     /// (`areas::static_areas`; map data, not saved).
     pub static_areas: Vec<areas::StaticArea>,
+    /// The map's creatures (`creatures_anim`) as the map places them: def
+    /// and matrix by map id (map data, not saved; a save below version 42
+    /// starts them afresh from it).
+    pub map_creatures: BTreeMap<Id, (String, [f32; 12])>,
     /// The trees' map heights (0x41b6d0 measures in 3-D; not saved).
     pub tree_z: HashMap<i64, f32>,
     /// Map scenery (not kept as entities) of the raws the zone randomizer
@@ -1449,7 +1453,7 @@ impl World {
             task_rng: Lcg::new(seed.rotate_left(7) ^ 0x7f4a_7c15),
             load_tail: LoadTail {
                 triggers: trigger_node.as_ref().map_or(0, |n| n.children().filter(|c| c.name != "##").count() as u32),
-                creatures: map_creatures,
+                creatures: map_creatures.clone(),
                 entities,
                 units_from: (max_id as Id).saturating_add(1),
             },
@@ -1517,6 +1521,7 @@ impl World {
             permits,
             trees,
             static_areas,
+            map_creatures: map_creatures.clone(),
             tree_z,
             drag_props,
             tree_kind,

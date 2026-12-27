@@ -64,7 +64,8 @@ use super::{fight, fog, Ent, Id, World};
 /// timer, the boundary box, the bones and the legs animation) and the
 /// creatures' states ([`super::creatures::Creature`]); a save below 42 has
 /// none: its units keep their bind boxes until their zone timers, started
-/// then, first fire, and its creatures idle for good [I].
+/// then, first fire, and its creatures start afresh from the map in state
+/// 4 [I].
 pub const STATE_VERSION: u32 = 42;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
@@ -482,8 +483,10 @@ impl World {
                 }
             }
         }
-        // A save below 42: its creatures idle for good (none quants) [I].
-        self.creatures = creatures.unwrap_or_default();
+        // A save below 42 holds no creatures: they start afresh from the map,
+        // in state 4 as on its first quant (their idle time drawn at the
+        // next quant) [I].
+        self.creatures = creatures.unwrap_or_else(|| self.map_creatures.iter().map(|(id, (d, m))| (*id, super::creatures::Creature::new(d, *m))).collect());
         match poses {
             Some(v) => self.poses = v,
             None => {
