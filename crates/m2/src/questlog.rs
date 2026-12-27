@@ -333,10 +333,9 @@ mod tests {
         let dens = w.ents.values().filter(|e| crate::world::script::has_tag(e, "ogre_cave")).count();
         assert_eq!(cap("counter_remain_s"), dens.to_string());
         assert_eq!(dens, 3, "run 10 showed 3 dens left");
-        // The game's rectangles at 1280x725 [R run 10]. The game also
-        // shrinks a ControlsList's height to its rows (LIST_mainquest 55,
-        // LIST_quest 115; the layout says 175): not done by the port, see
-        // docs/gaps.md (quest log row).
+        // The game's rectangles at 1280x725 [R run 10]; a ControlsList
+        // shrinks to its rows (0x7a27a0: LIST_mainquest 55, LIST_quest 115
+        // where the layout says 175).
         let r = |n: &str| {
             let c = win.root.find(n).unwrap().client;
             (c.x, c.y, c.w, c.h)
@@ -351,8 +350,8 @@ mod tests {
         ] {
             assert_eq!(r(n), want, "{n}");
         }
-        let m = r("LIST_mainquest");
-        assert_eq!((m.0, m.1), (260, 157));
+        assert_eq!(r("LIST_mainquest"), (260, 157, 330, 55));
+        assert_eq!(r("LIST_quest").3, 115);
         // ButtonWithText: the game's text child is the client area.
         let close = win.root.find("but_close").unwrap().client;
         assert_eq!((close.x, close.y, close.w, close.h), (565, 577, 150, 25), "but_close");

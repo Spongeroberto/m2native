@@ -858,6 +858,8 @@ mod tests {
         assert_eq!(gui.loc.resolve(&cap(win.root.find("win_title_text").unwrap())), "Graveyard");
         assert_eq!(gui.loc.resolve(&cap(win.root.find("user_action_LABEL").unwrap())), "Resurrect Hero");
         assert_eq!(rect(&win, "BUT_holy_res"), (475, 453, 48, 48));
+        // The list shrinks to its rows (0x7a27a0) [R run 11].
+        assert_eq!(rect(&win, "greveyard_LIST"), (186, 143, 340, 235));
         let gr = rows(&win, "greveyard_LIST");
         assert_eq!(gr.len(), 4);
         for (i, r) in gr.iter().enumerate() {
@@ -886,6 +888,7 @@ mod tests {
         assert_eq!(rect(&win, "FLAG_LIST"), (135, 96, 385, 420));
         assert_eq!(cap(win.root.find("win_title_text_flag").unwrap()), "Explore Flag");
         assert!(win.root.find("PANEl_flag_type_ico").unwrap().props.str("texture").eq_ignore_ascii_case("m2_but_flag_explore_h"));
+        assert_eq!(rect(&win, "FLAG_LIST_heroes"), (140, 131, 340, 55));
         let fr = rows(&win, "FLAG_LIST_heroes");
         assert_eq!(fr.len(), 1);
         let r = &fr[0];

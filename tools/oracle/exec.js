@@ -944,7 +944,7 @@ function special(cmd) {
 // Console output (xConsole::eWriter::Add) while a command runs.
 let running = false, out = '';
 Interceptor.attach(Process.getModuleByName('base.dll').getExportByName('?Add@eWriter@xConsole@@IAEXPBD@Z'), { onEnter(a) { if (running) { try { out += a[0].readCString(); } catch (e) {} } } });
-let mainTid = -1, frames = 0, i = 0;
+let mainTid = -1, frames = 0;
 // A first line `tail` keeps the script reading the commands file: lines
 // appended later run in turn, so a long run needs no reload (unloading
 // while the main thread is inside the GetMessageA replacement is not
@@ -953,6 +953,16 @@ let mainTid = -1, frames = 0, i = 0;
 const CMDFILE = DIR + '/m2oracle-' + Process.id + '-commands.txt';
 const TAIL = COMMANDS[0] === 'tail';
 if (TAIL) COMMANDS.shift();
+// In tail mode the lines run so far are counted in
+// <tmp>/m2oracle-<pid>-exec.pos, so loading the script again (to pick up a
+// new command) goes on after them instead of running the file again. The
+// file is append-only in tail mode; the count is the lines after `tail`.
+const POSFILE = DIR + '/m2oracle-' + Process.id + '-exec.pos';
+let i = 0;
+if (TAIL) {
+  try { i = Math.min(COMMANDS.length, parseInt(File.readAllText(POSFILE).trim(), 10) || 0); } catch (e) {}
+}
+const savePos = () => { if (TAIL) { try { File.writeAllText(POSFILE, String(i)); } catch (e) {} } };
 let tailRead = 0, waitTop = null;
 function tailPoll() {
   try {
@@ -976,7 +986,7 @@ Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
     log.push('waittop ' + waitTop.text + (hit ? ': ' + t.cls + ' ' + t.name : ': timed out')); waitTop = null; frames = 0;
   }
   if (i >= COMMANDS.length || ++frames < 5) return gmOrig(msg, hwnd, lo, hi);
-  const cmd = COMMANDS[i++]; frames = 0;
+  const cmd = COMMANDS[i++]; frames = 0; savePos();
   const wt = /^waittop\s+(\S+)(?:\s+(\d+))?$/.exec(cmd);
   if (wt) { waitTop = { text: wt[1], left: parseInt(wt[2] || '2000', 10) }; return gmOrig(msg, hwnd, lo, hi); }
   // `wait N` holds the next command back N more frames.
@@ -1004,4 +1014,5 @@ Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
   return gmOrig(msg, hwnd, lo, hi);
 }, 'int', ['pointer', 'pointer', 'uint', 'uint'], 'stdcall'));
 const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-exec.log', 'a');
+if (i) log.push('loaded again: going on after line ' + i);
 setInterval(() => { if (log.length) { f.write(log.splice(0).join('\n') + '\n'); f.flush(); } }, 1000);

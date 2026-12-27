@@ -160,6 +160,33 @@ fn place_rows(list: &mut Component) {
     }
 }
 
+/// Size a list holding items to the items it shows (0x7a27a0, run after
+/// each deal): `width` = (item width + `item_border`) × min(columns,
+/// `size_columns`) − `item_border`, `height` = (item height +
+/// `item_border`) × min(items in the first column, `size_rows`) −
+/// `item_border`. The placement returns before this when `size_rows` or
+/// `size_columns` is below 1, and an empty list keeps its size outside
+/// the editor [O REA decompile 0x7a27a0; property ids from 0x79dbe0].
+/// `autosize` writes the size it fits into `size_rows` (`size_columns`
+/// when HORIZONTAL; 0x7ad190) [O]. Run 11 [R]: greveyard_LIST of 4 rows
+/// 235 high, FLAG_LIST_heroes of 1 row 55, LIST_quest of 2 rows 115.
+fn shrink_to_rows(list: &mut Component, geo: &ListGeometry, n: usize) {
+    let auto = list.props.bool("autosize");
+    let sc_ok = list.props.int("size_columns") >= 1 || (auto && geo.col_major);
+    let sr_ok = list.props.int("size_rows") >= 1 || (auto && !geo.col_major);
+    if n == 0 || !sc_ok || !sr_ok {
+        return;
+    }
+    // 0x7ac320's deal: round `size_columns` columns, or columns of
+    // `size_rows` when HORIZONTAL.
+    let (cols, first_rows) = if geo.col_major { (n.div_ceil(geo.rows), n.min(geo.rows)) } else { (n.min(geo.cols), n.div_ceil(geo.cols)) };
+    let border = list.props.int("item_border");
+    let w = geo.px * cols.min(geo.cols) as i32 - border;
+    let h = geo.py * first_rows.min(geo.rows) as i32 - border;
+    list.props.set("width", Value::Int(w));
+    list.props.set("height", Value::Int(h));
+}
+
 /// Whether selecting item `s` scrolls the list to it: `autoscroll` lists of
 /// one row or one column (0x7a9710 leaves others) whose newly selected row
 /// is out of view (0x7aa210 calls 0x7a9710 for a program's selection when
@@ -259,9 +286,8 @@ impl Window {
     /// `i_size_rows` of them shown, whatever the list's layout rectangle
     /// holds: the game sizes the list to its shown items (0x7a27a0 sets
     /// `width` to min(columns, `size_columns`) × (item + border) − border
-    /// and `height` likewise) [O], so nothing is cut off. [I] the port keeps
-    /// the layout rectangle and does not clip the rows to it; a count of 0
-    /// or less takes what the rectangle holds. With `autosize` (0x7ad190) the list
+    /// and `height` likewise, see [`Window::fill_list`]) [O], so nothing is
+    /// cut off; a count of 0 or less takes what the rectangle holds [I]. With `autosize` (0x7ad190) the list
     /// takes its parent's height, or width when `HORIZONTAL`, and as many
     /// rows (columns) as (parent + border) / (item + border) − 1, at least
     /// one [O; I the component at +0x58 is the parent].
@@ -387,6 +413,7 @@ impl Window {
                 (None, _) => list.children.push(c),
             }
         }
+        shrink_to_rows(list, &geo, n);
         place_rows(list);
         true
     }
@@ -498,6 +525,38 @@ mod tests {
         assert!(!w.list_step("L", true), "the last row is in view");
         assert!(w.list_step("L", false));
         assert_eq!(w.list_scroll("L"), 0);
+    }
+
+    /// 0x7a27a0 sizes a list to the items it shows, item size plus
+    /// `item_border` apart, less one border; an empty list, or one
+    /// without `size_rows`, keeps its size [O]. Run 11 [R]: 4 rows of 55
+    /// with a border of 5 make 235.
+    #[test]
+    fn lists_shrink_to_their_rows() {
+        let mut l = Component::new("ControlsList");
+        l.props.set("item_border", Value::Int(5));
+        l.props.set("size_columns", Value::Int(1));
+        l.props.set("size_rows", Value::Int(6));
+        l.props.set("width", Value::Int(330));
+        l.props.set("height", Value::Int(355));
+        let g = ListGeometry { px: 335, py: 60, cols: 1, rows: 6, ..G };
+        shrink_to_rows(&mut l, &g, 0);
+        assert_eq!((l.props.int("width"), l.props.int("height")), (330, 355), "empty keeps its size");
+        for (n, h) in [(1, 55), (4, 235), (6, 355), (9, 355)] {
+            shrink_to_rows(&mut l, &g, n);
+            assert_eq!((l.props.int("width"), l.props.int("height")), (330, h), "{n} rows");
+        }
+        // Rows of three columns; HORIZONTAL columns of two rows.
+        let g3 = ListGeometry { px: 10, py: 20, cols: 3, rows: 2, ..G };
+        l.props.set("size_columns", Value::Int(3));
+        shrink_to_rows(&mut l, &g3, 2);
+        assert_eq!((l.props.int("width"), l.props.int("height")), (15, 15));
+        shrink_to_rows(&mut l, &ListGeometry { col_major: true, ..g3 }, 3);
+        assert_eq!((l.props.int("width"), l.props.int("height")), (15, 35));
+        l.props.set("size_rows", Value::Int(0));
+        l.props.set("height", Value::Int(99));
+        shrink_to_rows(&mut l, &g3, 2);
+        assert_eq!(l.props.int("height"), 99, "no size_rows: the placement returns first");
     }
 
     /// A HORIZONTAL list fills columns of `size_rows` and scrolls by
