@@ -4523,3 +4523,380 @@ fn units_box_their_poses_as_the_game_13_anim13() {
     assert!(checked > 60, "{checked} quants checked");
     assert!(boxes > 200 && near * 100 >= boxes * 97, "{near} of {boxes} boxes within 1 cm");
 }
+
+/// 13_giant_ogre's elf trigger gives the three spawned elves (tag elf_hero)
+/// `Experience` 500: SC_Eperience → LevelExt::AddXP 0x56a460 [O]. [R
+/// r21-17752: each elf at 64 ms from level 1 to 4 with 52 experience left
+/// (Level +0x1c/+0x20 = 4, +0x24 = 52.0).]
+#[test]
+fn install_elves_take_experience_500_as_run_21() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/13_giant_ogre", 0.0, 1).unwrap();
+    for _ in 0..4 {
+        w.quant(TICK_MS);
+    }
+    let elves: Vec<_> = w.ents.values().filter(|e| e.tags.iter().any(|t| t == "elf_hero")).map(|e| (e.fighter.level.level, e.fighter.level.exp)).collect();
+    assert_eq!(elves.len(), 3);
+    for (lvl, exp) in elves {
+        assert_eq!((lvl, exp), (4, 52.0), "level and experience left");
+    }
+}
+
+// r25-24984 (11_tutorial): `gui.lock_item` locks the ten buttons from
+// mission_started at 56 ms (SC 0x6dc330) [R].
+#[test]
+fn install_tutorial_locks_buttons_at_start_as_run_25() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/11_tutorial", 0.0, 1).unwrap();
+    for _ in 0..4 {
+        w.quant(TICK_MS);
+    }
+    let l = &w.script.gui_locked;
+    assert_eq!(l.len(), 10, "{l:?}");
+    assert!(l.contains("~BUT_BUILD_GUILD_HOUSE") && l.contains("but_create_flag"), "{l:?}");
+}
+
+// r44-14804 (44_demon_king): `player.regal_artefact` regal_crown comes at
+// 1109 ms, after mission_started's delay 1, with the camera trajectory and
+// the advisor not holding the script (SC 0x6dd0c0) [R].
+#[test]
+fn install_demon_king_gets_regal_crown_as_run_44() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/44_demon_king", 0.0, 1).unwrap();
+    let has = |w: &World| w.player.and_then(|k| w.script.regal.get(&k)).is_some_and(|l| l.iter().any(|a| a == "regal_crown"));
+    while !has(&w) && w.now() < 5_000 {
+        w.quant(TICK_MS);
+    }
+    assert!((1_000..=1_300).contains(&w.now()), "regal_crown at {} ms", w.now());
+}
+
+// r28b-15024 (33_lich): with the mirrors (tags N_lich_portal) gone, each
+// double_N_dies spawns lose_fx at its double (scene.dll eAtom_eEntitySpawn
+// 0x100ebb60 -> 0x100eb600, position = script entity +0x54) and deletes the
+// double after delay 1 (game: 6 lose_fx, doubles gone 1.24 s later) [R].
+#[test]
+fn install_lich_doubles_spawn_lose_fx_as_run_28b() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/33_lich", 0.0, 1).unwrap();
+    while w.ents.values().filter(|e| e.alive && e.def.name == "boss_lich_double").count() < 5 && w.now() < 30_000 {
+        w.quant(TICK_MS);
+    }
+    let doubles: Vec<(Id, V2)> = w.ents.values().filter(|e| e.alive && e.def.name == "boss_lich_double").map(|e| (e.id, e.pos)).collect();
+    assert!(doubles.len() >= 5, "{} doubles", doubles.len());
+    let mirrors: Vec<Id> = w.ents.values().filter(|e| e.alive && e.def.name == "unique_lich_mirror").map(|e| e.id).collect();
+    assert!(!mirrors.is_empty());
+    for m in mirrors {
+        w.kill(m, None);
+    }
+    w.events.clear();
+    let t0 = w.now();
+    let mut fx = Vec::new();
+    let mut gone = None;
+    while w.now() < t0 + 5_000 {
+        w.quant(TICK_MS);
+        let now = w.now();
+        for ev in w.events.drain(..) {
+            if let Event::Script(mstate::ScriptFx::SpawnFx { name, at }) = ev {
+                if name == "lose_fx" {
+                    fx.push((now, at));
+                }
+            }
+        }
+        if gone.is_none() && doubles.iter().all(|(id, _)| !w.ents.get(id).is_some_and(|e| e.alive)) {
+            gone = Some(w.now());
+        }
+    }
+    assert_eq!(fx.len(), doubles.len(), "one lose_fx per double");
+    for (_, at) in &doubles {
+        assert!(fx.iter().any(|(_, p)| (p.x - at.x).abs() < 3.0 && (p.y - at.y).abs() < 3.0), "lose_fx at the double {at:?}: {fx:?}");
+    }
+    let (t_fx, _) = fx[0];
+    let gone = gone.expect("the doubles are deleted");
+    assert!((800..=1_600).contains(&(gone - t_fx)), "deleted {} ms after the fx", gone - t_fx);
+}
+
+/// The 14_ratking king on the map at 55 s (spawned at 50 s), on its Pocket
+/// 1 spot of run 27.
+fn ratking_at(spot: V2) -> Option<(World, Id)> {
+    let vfs = m2_game::install::vfs()?;
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/14_ratking", 0.0, 1).unwrap();
+    for _ in 0..(55_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    let king = w.ents.values().find(|e| e.alive && e.def.name == "boss_ratman_king").map(|e| e.id).expect("the king");
+    w.ents.get_mut(&king).unwrap().pos = spot;
+    Some((w, king))
+}
+
+/// SC_Pocket as GoHomeTask (0x6c25f0 -> Order "GoHomeTask", GoHomeMovement
+/// OnEnter 0x428ba0 [O]), against run 27 [R r27-16956]: Pocket at
+/// 57.164 s with the king at (106.73, 60.65); it stood until 57.85..58.10,
+/// walked to the nearest sewers door (116.22, 58.52) by about 61.1 s and was
+/// at another lair's door from 62.06..62.36 s (4.9..5.2 s on). Pocket 2 from
+/// that door (104.196 s): out by 105.86 s, not before 105.56 (1.36..1.66 s).
+#[test]
+fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
+    let Some((mut w, king)) = ratking_at(V2::new(106.73, 60.65)) else { return };
+    let doors: Vec<V2> = w.ents.values().filter(|e| e.alive && super::script::has_tag(e, "sewers")).filter_map(|e| e.door).collect();
+    assert_eq!(doors.len(), 4);
+    let near = V2::new(116.22, 58.52);
+    let at_door = |p: V2, d: V2| (p.x - d.x).abs() < 0.01 && (p.y - d.y).abs() < 0.01;
+    let pocket = |w: &mut World, start: V2| -> (Option<i64>, Option<i64>, i64, V2) {
+        let t0 = w.now();
+        super::script::pocket(w, &[king], "sewers", "sewers");
+        let (mut moved, mut arrived) = (None, None);
+        for _ in 0..(10_000 / TICK_MS) {
+            w.quant(TICK_MS);
+            let p = w.ents[&king].pos;
+            let dt = w.now() - t0;
+            if moved.is_none() && (p.x - start.x).hypot(p.y - start.y) > 0.05 {
+                moved = Some(dt);
+            }
+            if arrived.is_none() && at_door(p, near) {
+                arrived = Some(dt);
+            }
+            if (p.x - near.x).hypot(p.y - near.y) > 5.0 && (p.x - start.x).hypot(p.y - start.y) > 5.0 {
+                assert!(doors.iter().any(|d| at_door(p, *d)), "out at {p:?}, not a sewers door");
+                assert!(w.ents[&king].inside.is_some(), "put out while still going in");
+                return (moved, arrived, dt, p);
+            }
+        }
+        panic!("the king never came out");
+    };
+    let (moved, arrived, out, at) = pocket(&mut w, V2::new(106.73, 60.65));
+    let moved = moved.expect("the walk");
+    assert!((500..=1_000).contains(&moved), "walked {moved} ms on");
+    let arrived = arrived.expect("the nearest door");
+    assert!((3_500..=4_300).contains(&arrived), "at the door {arrived} ms on");
+    assert!((4_600..=5_500).contains(&out), "out {out} ms on");
+    // Out of the building after the fade back (UseBuildingTask's door fade).
+    for _ in 0..(3_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    assert!(w.ents[&king].inside.is_none(), "still inside");
+    // Pocket 2 from that door: the out draw may name the same lair (0x6c20d0
+    // does not leave the In lair out), so retry from the same spot.
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        assert!(tries < 10, "no Pocket left the lair");
+        // Where run 27's king stood at Pocket 2: 0.13 m off the door.
+        let door = if tries == 1 { at } else { w.ents[&king].pos };
+        let here = V2::new(door.x - 0.04, door.y - 0.12);
+        w.ents.get_mut(&king).unwrap().pos = here;
+        let t0 = w.now();
+        super::script::pocket(&mut w, &[king], "sewers", "sewers");
+        let mut out = None;
+        for _ in 0..(4_000 / TICK_MS) {
+            w.quant(TICK_MS);
+            let p = w.ents[&king].pos;
+            if out.is_none() && (p.x - here.x).hypot(p.y - here.y) > 5.0 {
+                out = Some(w.now() - t0);
+            }
+        }
+        if let Some(out) = out {
+            assert!((1_200..=2_000).contains(&out), "Pocket 2 out {out} ms on");
+            break;
+        }
+    }
+}
+
+/// A save in the middle of a Pocket (walking, then inside the lair)
+/// restores and runs on as the world that ran straight on.
+#[test]
+fn install_pocket_save_and_restore_mid_way() {
+    let Some((mut w, king)) = ratking_at(V2::new(106.73, 60.65)) else { return };
+    let vfs = Arc::new(m2_game::install::vfs().unwrap());
+    super::script::pocket(&mut w, &[king], "sewers", "sewers");
+    let pos = |x: &World| x.ents.values().map(|e| (e.id, e.pos.x.to_bits(), e.pos.y.to_bits(), e.inside)).collect::<Vec<_>>();
+    let mut saved = 0;
+    for _ in 0..(8_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        let walking = w.now() % 2_000 == 0 && saved == 0;
+        let inside = saved == 1 && w.ents[&king].inside.is_some();
+        if walking || inside {
+            saved += 1;
+            let mut r = World::restore(vfs.clone(), 0.0, &w.state().unwrap()).unwrap();
+            for _ in 0..(6_000 / TICK_MS) {
+                w.quant(TICK_MS);
+                r.quant(TICK_MS);
+            }
+            assert_eq!(w.rng, r.rng);
+            assert!(pos(&w) == pos(&r), "the restored world went astray (save {saved})");
+            if saved == 2 {
+                return;
+            }
+            // Back to a fresh Pocket for the inside save.
+            super::script::pocket(&mut w, &[king], "sewers", "sewers");
+        }
+    }
+    panic!("saved {saved} times");
+}
+
+/// The tutorial's terms fire on the first trigger poll (0.25 s,
+/// `POLL_MS`) after their condition holds, as run 45 [R r45-2460,
+/// 11_tutorial at speed 4, record_quests.js / record_spells.js]: the heal
+/// cast at 1869.299 s won "Heal a Hero or a Citizen with the Spell" at
+/// 1869.543 s (the next quant); the explore flag (reward 100, placed
+/// between 823.165 and 825.637 s) won "Set an Explore Flag" at 824.681 s and
+/// the next quest launched one poll later (824.929 s).
+#[test]
+fn install_tutorial_terms_fire_on_the_next_poll_as_run_45() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/11_tutorial", 0.0, 1).unwrap();
+    w.script.auto_close = true;
+    for _ in 0..(2_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    let quest = |w: &World, name: &str| w.mission.script.quests.iter().position(|q| q.name.contains(name)).unwrap_or_else(|| panic!("quest {name}"));
+    let state = |w: &World, name: &str| w.mission.quests[quest(w, name)].state;
+    use m2_game::mission::QuestState as Q;
+    // The chain before the quest under test, won (file order: the quests
+    // before `flag` and `cast_spell`).
+    let names: Vec<String> = w.mission.script.quests.iter().map(|q| q.name.clone()).collect();
+    let win = |w: &mut World, upto: &str| {
+        for n in &names {
+            if n.contains(upto) {
+                break;
+            }
+            let i = w.mission.script.quests.iter().position(|q| &q.name == n).unwrap();
+            w.mission.quests[i].state = Q::Victory;
+        }
+    };
+    win(&mut w, "flag");
+    for _ in 0..(1_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    let fq = quest(&w, "flag");
+    assert!(w.mission.quests[fq].launched, "the flag quest launched");
+    let castle = w.ents.values().find(|e| e.alive && e.def.name == "castle" && e.kingdom == w.player).map(|e| (e.id, e.pos)).expect("castle");
+    let t0 = w.now();
+    w.command(&Command::Flag { kind: 3, x: castle.1.x + 25.0, y: castle.1.y - 25.0, target: None, reward: 100.0 });
+    let mut won = None;
+    for _ in 0..(2_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if won.is_none() && state(&w, "flag") == Q::Victory {
+            won = Some(w.now() - t0);
+        }
+    }
+    let won = won.expect("the flag quest won");
+    assert!(won <= 300, "flag quest won {won} ms after the flag");
+    // The heal: a cleric guild that invented magic_heal and a hunter.
+    win(&mut w, "cast_spell");
+    let g = w.spawn_building_at("guild_cleric", V2::new(castle.1.x - 20.0, castle.1.y - 20.0), V2::new(1.0, 0.0), w.player).expect("a cleric guild");
+    w.command(&Command::Invent { building: g, invention: "magic_heal".into() });
+    for _ in 0..(60_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if w.spell_book(w.player.unwrap()).iter().any(|s| s == "magic_heal") && w.mission.quests[quest(&w, "cast_spell")].launched {
+            break;
+        }
+    }
+    assert!(w.mission.quests[quest(&w, "cast_spell")].launched, "the heal quest launched");
+    let hunter = w.spawn_unit_at("hero_hunter", V2::new(castle.1.x + 10.0, castle.1.y - 10.0), w.player, None).expect("a hunter");
+    let at = w.ents[&hunter].pos;
+    let k = w.player.unwrap() as u8;
+    let t0 = w.now();
+    w.command(&Command::Cast { kingdom: k, spell: "magic_heal".into(), x: at.x, y: at.y, target: Some(hunter) });
+    assert!(w.events.iter().any(|e| matches!(e, Event::SpellCast { .. })), "the heal cast");
+    let mut won = None;
+    for _ in 0..(2_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if won.is_none() && state(&w, "cast_spell") == Q::Victory {
+            won = Some(w.now() - t0);
+        }
+    }
+    let won = won.expect("the heal quest won");
+    assert!(won <= 300, "heal quest won {won} ms after the cast");
+}
+
+/// The tutorial's `Check level` and `Invention exist` terms against run 45
+/// [R r45-2460, 11_tutorial, record_quests.js; the command times are the
+/// exec windows]: a hunter recruited at 583.7..586.2 s won "hire_warriors"
+/// (`check level` hero_hunter 1) at 595.385 s (9.2..11.7 s after); the
+/// market's health potion invented at 1097.7..1100.1 s won "poition_buy" at
+/// 1109.297 s (9.2..11.6 s); the cleric guild's magic_heal invented at
+/// 1752.8..1755.3 s won "research_spell" at 1769.391 s (14.1..16.6 s). The
+/// quests before each one are set won; the buildings are placed finished.
+#[test]
+fn install_tutorial_hire_and_research_times_as_run_45() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/11_tutorial", 0.0, 1).unwrap();
+    w.script.auto_close = true;
+    for _ in 0..(2_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    use m2_game::mission::QuestState as Q;
+    let quest = |w: &World, name: &str| w.mission.script.quests.iter().position(|q| q.name == name).unwrap_or_else(|| panic!("quest {name}"));
+    // The game's quest chain (run 45).
+    let order = ["tower", "guild_hunter", "hire_warriors", "upgrade", "flag", "market", "poition_buy", "research_spell", "cast_spell"];
+    let win = |w: &mut World, upto: &str| {
+        for n in order.iter().take_while(|n| **n != upto) {
+            let i = quest(w, n);
+            w.mission.quests[i].state = Q::Victory;
+        }
+    };
+    let wait = |w: &mut World, q: &str, t0: i64| {
+        for _ in 0..(60_000 / TICK_MS) {
+            w.quant(TICK_MS);
+            if w.mission.quests[quest(w, q)].state == Q::Victory {
+                return w.now() - t0;
+            }
+        }
+        panic!("{q} not won");
+    };
+    let castle = w.ents.values().find(|e| e.alive && e.def.name == "castle" && e.kingdom == w.player).map(|e| e.pos).expect("castle");
+    let place = |w: &mut World, raw: &str, dx: f32, dy: f32| {
+        let b = w.spawn_building_at(raw, V2::new(castle.x + dx, castle.y + dy), V2::new(1.0, 0.0), w.player).unwrap_or_else(|| panic!("{raw}"));
+        for _ in 0..(2_000 / TICK_MS) {
+            w.quant(TICK_MS);
+        }
+        b
+    };
+    win(&mut w, "hire_warriors");
+    let g = place(&mut w, "guild_hunter", -20.0, -20.0);
+    let t0 = w.now();
+    w.command(&Command::Recruit { guild: g });
+    let hire = wait(&mut w, "hire_warriors", t0);
+    assert!((9_200..=11_700).contains(&hire), "hire_warriors won {hire} ms after the recruit");
+    win(&mut w, "poition_buy");
+    let m = place(&mut w, "market", 20.0, 20.0);
+    let t0 = w.now();
+    w.command(&Command::Invent { building: m, invention: "health potion".into() });
+    let potion = wait(&mut w, "poition_buy", t0);
+    assert!((9_200..=11_600).contains(&potion), "poition_buy won {potion} ms after the invent");
+    win(&mut w, "research_spell");
+    let c = place(&mut w, "guild_cleric", 20.0, -20.0);
+    let t0 = w.now();
+    w.command(&Command::Invent { building: c, invention: "magic_heal".into() });
+    let spell = wait(&mut w, "research_spell", t0);
+    assert!((14_100..=16_600).contains(&spell), "research_spell won {spell} ms after the invent");
+}
+
+/// During a speed ramp (an original save's load: eQuantControl::Load
+/// 0x100ca1a0 BeginSpeed(S, 20)) the behaviour re-arms with k = the ramp's
+/// target, `eQuantControl::Speed` (scene.dll 0x100c9af0), not the ramped
+/// quant speed [O]; at speed 4 that is 400 ms [R r46b-24824].
+#[test]
+fn install_behaviour_delay_uses_the_speed_ramps_target() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+    for _ in 0..(3_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    w.clock.begin_speed(7, 4.0, 20.0);
+    let mut seen = 0;
+    for _ in 0..5 {
+        let before: HashMap<Id, i64> = w.ents.iter().filter_map(|(&id, e)| e.beh.as_ref().map(|b| (id, b.update_timer))).collect();
+        w.quant(TICK_MS);
+        assert!(w.clock.speed < 4.0, "still ramping at {}", w.clock.speed);
+        let now = w.now();
+        for (id, e) in &w.ents {
+            let Some(b) = e.beh.as_ref() else { continue };
+            if before.get(id).is_some_and(|&t| t != b.update_timer && t != 0) {
+                assert_eq!(b.update_timer - now, 400, "re-armed during the ramp");
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 0, "no behaviour re-armed during the ramp");
+}

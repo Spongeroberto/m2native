@@ -2227,7 +2227,7 @@ impl World {
         let Some(e) = self.ents.get_mut(&id) else { return };
         let Some(mut b) = e.beh.take().or_else(|| tower_behaviour(&e.def).map(Behaviour::new)) else { return };
         let set = self.behaviour_set;
-        let speed = self.clock.speed;
+        let speed = self.clock.speed_target();
         {
             let mut env = ai::UnitEnv { w: self, id };
             let mut cx = Ctx { now, speed, set: &set, motivator: None, modifiers: None, env: &mut env };
@@ -2242,7 +2242,7 @@ impl World {
     /// Behaviour extender's place in the unit's quant).
     fn unit_think(&mut self, id: Id, now: i64, hits: &[(Id, Id, f32)]) {
         let set = self.behaviour_set;
-        let speed = self.clock.speed;
+        let speed = self.clock.speed_target();
         // A homeless unit's castle stay is over (0x513fa0): it goes.
         if ai::retire_due(self, id) {
             ai::retire(self, id);

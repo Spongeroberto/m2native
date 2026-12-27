@@ -84,6 +84,14 @@ impl QuantControl {
         }
     }
 
+    /// `eQuantControl::Speed()` (scene.dll 0x100c9af0): the top entry's
+    /// target, not the ramped `speed` [O]. The game gives 1.0 for an empty
+    /// stack; the port's speed command sets `speed` without an entry, so an
+    /// empty stack here means that speed, already reached.
+    pub fn speed_target(&self) -> f32 {
+        self.stack.last().map_or(self.speed, |e| e.target)
+    }
+
     /// `BeginSpeed(id, target, quants)`: ramp to `target` over `quants` steps.
     pub fn begin_speed(&mut self, id: u32, target: f32, quants: f32) {
         self.stack.retain(|e| e.id != id);
@@ -107,6 +115,23 @@ impl QuantControl {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn speed_target_is_the_ramps_end() {
+        // eQuantControl::Load (0x100ca1a0) ramps to a saved speed over 20
+        // quants; Speed() reads the target from the first quant on.
+        let mut c = QuantControl::default();
+        assert_eq!(c.speed_target(), 1.0);
+        c.begin_speed(0, 4.0, 20.0);
+        c.delta_quants(16);
+        c.next_quant();
+        assert!(c.speed > 1.0 && c.speed < 4.0, "mid-ramp at {}", c.speed);
+        assert_eq!(c.speed_target(), 4.0);
+        for _ in 0..30 {
+            c.next_quant();
+        }
+        assert_eq!((c.speed, c.speed_target()), (4.0, 4.0));
+    }
+
     use super::*;
 
     #[test]

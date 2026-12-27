@@ -64,6 +64,28 @@ fn counts_as_built(in_build: bool, upgrades: i64, completely_built: bool) -> boo
     !in_build || upgrades > 0 || !completely_built
 }
 
+/// SC_Pocket's per-target work (see the `pocket` action).
+pub(crate) fn pocket(w: &mut World, targets: &[Id], inn: &str, out: &str) {
+    let a = Adapter { w };
+    let live = |t: &str| -> Vec<Id> { a.tagged(t).into_iter().filter(|l| a.w.ents.get(l).is_some_and(|e| e.alive)).collect() };
+    let ins = live(inn);
+    let outs: Vec<Id> = live(out).into_iter().filter(|l| a.w.ents.get(l).is_some_and(|e| e.door.is_some())).collect();
+    let w = a.w;
+    for &id in targets {
+        let Some(at) = w.ents.get(&id).filter(|e| e.alive && e.unit.is_some()).map(|e| e.pos) else { continue };
+        let d = |l: &Id| w.ents.get(l).map_or(f32::MAX, |e| (e.pos.x - at.x).hypot(e.pos.y - at.y));
+        let near = ins.iter().copied().min_by(|a, b| d(a).total_cmp(&d(b)));
+        if outs.is_empty() {
+            continue;
+        }
+        let o = outs[draw(&mut w.rng, outs.len())];
+        let Some(exit) = w.ents.get(&o).and_then(|e| e.door) else { continue };
+        if let Some(b) = near {
+            super::orders::give(w, id, super::orders::Order::GoHome { building: b, out: exit });
+        }
+    }
+}
+
 pub(crate) fn has_tag(e: &super::Ent, tag: &str) -> bool {
     e.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
 }
@@ -797,26 +819,19 @@ impl MissionWorld for Adapter<'_> {
                     }
                 }
             }
-            // SC_Pocket (0x6c25f0): the unit goes into the nearest
-            // `in_logovo` lair and comes out of a random `out_logovo` one
-            // [I: the teleport steps were not fully read].
+            // SC_Pocket (0x6c25f0) [O]: for each target, the nearest
+            // living `in_logovo` lair (0x6c1a20 -> 0x6c1910, distance from
+            // the unit) and a random `out_logovo` one with a Home extender
+            // (0x6c20d0, one global draw; the In lair is not excluded; none:
+            // the "Sewers have not Home extender" error), whose door bone
+            // (0x5441b0) is the way out; then the order "GoHomeTask"
+            // (0x4b6100(0), 0x4b8eb0, ExecuteOrder 0x4b4e40) on the unit's
+            // behaviour. [I] the Home extender test is a door.
             "pocket" => {
-                let out = p.str("out_logovo_tag").filter(|t| !t.eq_ignore_ascii_case("null"));
-                let Some(out) = out else { return true };
-                let lairs: Vec<Id> = self.tagged(&out).into_iter().filter(|l| self.w.ents.get(l).is_some_and(|e| e.alive)).collect();
-                if lairs.is_empty() {
-                    return true;
-                }
-                for id in self.targets(p, subject) {
-                    let l = lairs[draw(&mut self.w.rng, lairs.len())];
-                    let at = self.w.ents.get(&l).map(|b| b.approach.or(b.door).unwrap_or(b.pos));
-                    if let (Some(at), Some(e)) = (at, self.w.ents.get_mut(&id)) {
-                        e.pos = at;
-                        if let Some(u) = e.unit.as_mut() {
-                            u.motion.cur = None;
-                        }
-                    }
-                }
+                let tag = |k: &str| p.str(k).filter(|t| !t.eq_ignore_ascii_case("null"));
+                let (Some(inn), Some(out)) = (tag("in_logovo_tag"), tag("out_logovo_tag")) else { return true };
+                let targets = self.targets(p, subject);
+                pocket(self.w, &targets, &inn, &out);
             }
             // SC_CastSpell (core 0x6ddf20): the spell's effects for the
             // current player at each tagged entity, a random zone of the

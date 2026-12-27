@@ -399,13 +399,35 @@ impl AskEvent {
 pub struct Asks {
     /// (unit, events) in file order; merged copies append.
     pub units: Vec<(String, Vec<AskEvent>)>,
+    /// Each unit's `askRndMinCount` and `askRndMaxCount` (the skip counter's
+    /// range), parallel to `units`: the unit element's own values, else the
+    /// file's (root) ones, else 0 (loader 0x67f6d0) [O].
+    pub counts: Vec<(i32, i32)>,
+    /// `rangeMax`, the ask range from the camera (the last file's; 0x6807d0
+    /// defaults it to 100 before the load) [O].
+    pub range_max: Option<f32>,
+}
+
+fn tx_int(n: &m2_txml::Node, k: &str) -> Option<i32> {
+    match n.value(k)? {
+        m2_txml::Value::Int(i) => Some(*i as i32),
+        m2_txml::Value::Float(f) => Some(*f as i32),
+        m2_txml::Value::Str(s) => s.trim().parse().ok(),
+        _ => None,
+    }
 }
 
 impl Asks {
     pub fn add(&mut self, data: &[u8]) -> Result<(), String> {
         let root = m2_txml::parse_any(data).map_err(|e| e.to_string())?;
         let list = root.child("UnitsAskList").unwrap_or(&root);
+        if let Some(r) = root.value("rangeMax").and_then(|v| v.as_f32()) {
+            self.range_max = Some(r);
+        }
+        let gmin = tx_int(&root, "askRndMinCount").unwrap_or(0);
+        let gmax = tx_int(&root, "askRndMaxCount").unwrap_or(0);
         for u in &list.children {
+            self.counts.push((tx_int(u, "askRndMinCount").unwrap_or(gmin), tx_int(u, "askRndMaxCount").unwrap_or(gmax)));
             let events = u
                 .children
                 .iter()

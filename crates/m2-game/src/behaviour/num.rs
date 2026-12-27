@@ -41,7 +41,11 @@ pub fn first_update_secs(period: f32, r24: u32) -> f32 {
 
 /// Delay to the next update in ms (0x4b6914..0x4b696c): the exe computes
 /// `trunc(k·period·-1000)` and subtracts it from the current time, where
-/// `k` is the scene's game speed when `m2AIFix1` is on, else 1.
+/// `k` is the scene's game speed when `m2AIFix1` is on, else 1:
+/// `eQuantControl::Speed` (scene.dll 0x100c9af0) is the target of the
+/// speed stack's top entry, 1.0 when the stack is empty [O]. [R r46b-24824,
+/// 14_ratking: 892 deadlines 400 ms after `m2SetGameSpeed 4`, then 3,537
+/// at 100 ms once the cut-scene at 50.07 s set the speed back to 1.]
 pub fn update_delay_ms(period: f32, speed: Option<f32>) -> i64 {
     let k = speed.map_or(1.0, |s| s as f64);
     let x = (k * period as f64) * -1000.0;
@@ -83,6 +87,7 @@ mod tests {
         assert_eq!(update_delay_ms(0.1, None), 100);
         assert_eq!(update_delay_ms(0.1, Some(1.0)), 100);
         assert_eq!(update_delay_ms(0.1, Some(2.0)), 200);
+        assert_eq!(update_delay_ms(0.1, Some(4.0)), 400); // r46b at speed 4
         assert_eq!(update_delay_ms(0.1, Some(0.5)), 50);
         // 0.1f is slightly above 0.1: at speed 0.11f the exe waits 11 ms
         // where an f64 0.1 would give 10.

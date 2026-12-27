@@ -1064,7 +1064,7 @@ impl World {
     fn party_relays(&mut self, now: i64) {
         let relays = std::mem::take(&mut self.heroes.relays);
         let set = self.behaviour_set;
-        let speed = self.clock.speed;
+        let speed = self.clock.speed_target();
         for (from, a, e) in relays {
             let Some(i) = self.heroes.party_of(from) else { continue };
             let members: Vec<Id> = self.heroes.parties[i].members().filter(|&m| m != from).collect();

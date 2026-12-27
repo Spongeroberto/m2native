@@ -221,7 +221,7 @@ impl World {
     fn write_map_layer(&self, src: &[u8]) -> Vec<u8> {
         let tree = Tree::parse(src);
         let mut ed = Edits::default();
-        let speed = if (self.clock.speed - 1.0).abs() > 1e-6 { format!("\r\n\t{{speed {}}}", fmt_f(self.clock.speed as f64)) } else { String::new() };
+        let speed = if (self.clock.speed_target() - 1.0).abs() > 1e-6 { format!("\r\n\t{{speed {}}}", fmt_f(self.clock.speed_target() as f64)) } else { String::new() };
         let quant = format!("{{\"quant_control\"\r\n\t{{quant {}}}{speed}\r\n}}", self.clock.time_ms);
         match tree.nodes.iter().find(|n| n.head.eq_ignore_ascii_case("quant_control")) {
             Some(n) => ed.replace(n, quant),

@@ -230,7 +230,9 @@ pub const ASK_EVENTS: [&str; 19] = [
     "assign_leader", "collect_loot", "search_adventure", "attack_quest", "protect_quest", "explore_quest", "undergo_treatment",
 ];
 
-/// `rangeMax` default (0x6807d0 sets 100 before the load and squares it).
+/// `rangeMax` default (0x6807d0 sets 100 before the load and squares it);
+/// ask.xml's own value replaces it (70 in the install: r48's asks draw up to
+/// 69.95 m from the camera and none from 70.05 m) [R].
 pub const ASK_RANGE: f32 = 100.0;
 /// Queued asks (StackArray<16>) and remembered units (StackArray<100>).
 const ASK_QUEUE: usize = 16;
@@ -272,8 +274,9 @@ impl AskEntry {
 /// the cell alone.
 pub fn ask_table(defs: &SoundDefs) -> Vec<[AskEntry; 19]> {
     let mut t: Vec<[AskEntry; 19]> = vec![Default::default(); ASK_TYPES.len()];
-    for (unit, events) in &defs.asks.units {
+    for (ui, (unit, events)) in defs.asks.units.iter().enumerate() {
         let Some(ti) = ASK_TYPES.iter().position(|x| x.eq_ignore_ascii_case(unit)) else { continue };
+        let (lo, hi) = defs.asks.counts.get(ui).copied().unwrap_or((0, 0));
         for e in events {
             let Some(ei) = ASK_EVENTS.iter().position(|x| x.eq_ignore_ascii_case(&e.event)) else { continue };
             let empty = e.prob == 0.0 && e.vals.iter().all(String::is_empty) && e.min_pause.is_none() && e.max_pause.is_none() && e.use_skip_counter.is_none();
@@ -290,6 +293,10 @@ pub fn ask_table(defs: &SoundDefs) -> Vec<[AskEntry; 19]> {
             for i in 0..4 {
                 c.vals[i] = e.vals.get(i).cloned().unwrap_or_default();
             }
+            // The unit's skip-counter range, stored in each cell it sets
+            // (+0x20 min, +0x24 max - min, 0 when not positive) [O 0x67f6d0].
+            c.count_min = lo.max(0) as u32;
+            c.count_range = (hi - lo).max(0) as u32;
         }
     }
     t
@@ -331,7 +338,8 @@ pub enum AskOutcome {
 
 impl Asks {
     pub fn new(defs: &SoundDefs) -> Asks {
-        Asks { table: ask_table(defs), queue: Vec::new(), recent: Vec::new(), range2: ASK_RANGE * ASK_RANGE }
+        let range = defs.asks.range_max.unwrap_or(ASK_RANGE);
+        Asks { table: ask_table(defs), queue: Vec::new(), recent: Vec::new(), range2: range * range }
     }
 
     /// The row of an entity: its first class in [`ASK_TYPES`] order.
@@ -1148,10 +1156,61 @@ mod tests {
         let e = m2_audio::engine::Engine::from_vfs(vfs, m2_audio::manager::SoundConfig::default());
         let m = e.defs().materials.as_ref().expect("materials");
         assert!(m.playlist("arrow_light", "flesh").is_some());
+        assert_eq!(e.defs().asks.range_max, Some(70.0));
         let t = ask_table(e.defs());
         let warrior = ASK_TYPES.iter().position(|x| *x == "warrior").unwrap();
         let lvl = ASK_EVENTS.iter().position(|x| *x == "level_up").unwrap();
         assert!(t[warrior][lvl].prob > 0.0 && !t[warrior][lvl].vals[0].is_empty(), "{:?}", t[warrior][lvl]);
+    }
+
+    /// Ask 0x680390 draw for draw against a record_sound.js recording (each
+    /// ask with the unit, its position, the camera and xRnd::std before and
+    /// after; default r48, 13_giant_ogre, 1,146 asks). From the recorded std
+    /// state the port's ask must make the game's draws: none out of range,
+    /// one for a failed probability, else the variant, the skip-counter
+    /// draw (askRndMinCount/MaxCount) and the delay when queued. The queue
+    /// empties as voices end (playback, not replayed here), so it is
+    /// cleared before each ask: a game skip the port queues is counted as a
+    /// queue skip; every skip the port makes from the counter alone must be
+    /// a game skip.
+    #[test]
+    fn oracle_ask_draws() {
+        let path = std::env::var("M2_ORACLE_ASK").unwrap_or_else(|_| "D:/m2native/target/oracle-recordings/r48-27408/m2oracle-27408-sound.jsonl".into());
+        let (Ok(text), Some(vfs)) = (std::fs::read_to_string(&path), m2_game::install::vfs()) else { return };
+        let vfs = Arc::new(vfs);
+        let mut defs = crate::world::defs::Defs::new(&vfs);
+        let mut eng = m2_audio::engine::Engine::from_vfs(vfs.clone(), m2_audio::manager::SoundConfig::default());
+        let mut asks = Asks::new(eng.defs());
+        let mut ids: HashMap<String, Id> = HashMap::new();
+        let (mut n, mut queue_skips, mut by_draws) = (0, 0, [0usize; 5]);
+        for r in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|r| r["ev"] == "ask") {
+            let (Some(name), Some(ev)) = (r["name"].as_str(), r["event"].as_u64()) else { continue };
+            let v3 = |k: &str| -> [f32; 3] { std::array::from_fn(|i| r[k][i].as_f64().unwrap() as f32) };
+            let st = |k: &str, i: usize| r[k][i].as_u64().unwrap() as u32;
+            let def = defs.get(&vfs, name).expect("the unit's def");
+            let Some(row) = ASK_TYPES.iter().position(|t| def.has_class(t)) else {
+                assert_eq!(st("std_after", 1), st("std", 1), "{name}: no ask row, no draws");
+                continue;
+            };
+            let next = ids.len() as Id + 1;
+            let unit = *ids.entry(r["unit"].as_str().unwrap().to_owned()).or_insert(next);
+            eng.sound.rng = m2_audio::rng::StdRandom { seed: st("std", 0), calls: st("std", 1) };
+            asks.queue.clear();
+            let out = asks.ask(&mut eng, unit, row, v3("pos"), v3("eye"), ASK_EVENTS[ev as usize], r["now"].as_i64().unwrap());
+            let game = st("std_after", 1) - st("std", 1);
+            let port = eng.sound.rng.calls - st("std", 1);
+            by_draws[game.min(4) as usize] += 1;
+            n += 1;
+            if game == port {
+                assert_eq!(eng.sound.rng.seed, st("std_after", 0));
+            } else {
+                // The queue was full, or held this type and event.
+                assert!(game + 1 == port && matches!(out, AskOutcome::Queued { .. }), "{name} {} at {}: game {game} draws, port {port} ({out:?})", ASK_EVENTS[ev as usize], r["now"]);
+                queue_skips += 1;
+            }
+        }
+        eprintln!("{n} asks, by game draws {by_draws:?}; {queue_skips} queue skips");
+        assert!(n > 100);
     }
 
     /// single_01 with warriors set on a rogue house: the fight sounds (hits,
