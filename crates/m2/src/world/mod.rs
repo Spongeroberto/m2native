@@ -15,6 +15,7 @@
 //! unit, party ports) in [`ai`].
 
 pub mod ability;
+pub mod areas;
 pub mod build;
 pub mod caravan;
 pub mod ai;
@@ -802,6 +803,9 @@ pub struct World {
     /// Map entities of class `tree`: id and trunk position (map data, not
     /// saved).
     pub trees: Vec<(i64, V2)>,
+    /// The map's entities' own areas in the scene storage, units left out
+    /// (`areas::static_areas`; map data, not saved).
+    pub static_areas: Vec<[f32; 4]>,
     /// The trees' map heights (0x41b6d0 measures in 3-D; not saved).
     pub tree_z: HashMap<i64, f32>,
     /// Map scenery (not kept as entities) of the raws the zone randomizer
@@ -1166,6 +1170,11 @@ impl World {
             load_order.push(id as Id);
             ents.insert(id as Id, ent);
         }
+        let static_areas = areas::static_areas(&all, &mut defs, &vfs, &|x, y, c| match c.map(str::to_ascii_lowercase).as_deref() {
+            Some("water") => water,
+            Some("zero") => 0.0,
+            _ => heightmap.ground(x, y),
+        });
         // The synced generator: the level-load draws come first, from a
         // counter of 0 (missions.md §8.2): the grass clearing of the map's
         // buildings and the path network's BSP [O]; their order here [I].
@@ -1453,6 +1462,7 @@ impl World {
             heroes: heroes::Heroes::new(&vfs_spells),
             permits,
             trees,
+            static_areas,
             tree_z,
             drag_props,
             tree_kind,
@@ -2273,7 +2283,29 @@ impl World {
     /// Unit avoidance after a step (m2-sim `avoid`, Majesty2.exe 0x41f760):
     /// the movers within 2 m push the unit's path offset aside, and standing
     /// ones it walks into step out of the way.
+    /// A unit's area box (areas.rs): its model's bind-pose boundary points
+    /// through its place and facing [I: the game's follow the animation].
+    fn unit_area(o: &Ent) -> [f32; 4] {
+        let f = o.fwd;
+        let m = m2_world::Matrix34 { rows: [[f.x, f.y, 0.0], [-f.y, f.x, 0.0], [0.0, 0.0, 1.0]], pos: [o.pos.x, o.pos.y, o.z] };
+        areas::bounds(&o.def.boundary, &m)
+    }
+
+    /// The main storage's leaf boxes: the map's static areas and the units'
+    /// (alive and outside buildings [I]).
+    fn storage_leaves(&self) -> m2_sim::storage::Leaves {
+        let mut l = m2_sim::storage::Leaves::new(self.clip_world);
+        for b in &self.static_areas {
+            l.add(*b);
+        }
+        for o in self.ents.values().filter(|o| o.alive && o.inside.is_none() && o.unit.is_some()) {
+            l.add(Self::unit_area(o));
+        }
+        l
+    }
+
     fn avoid(&mut self, id: Id, radius: f32, old: V2, new: V2, offset: V2, delta: f32) {
+        let leaves = self.storage_leaves();
         let near: Vec<(Id, Neighbour)> = self
             .ents
             .values()
@@ -2285,10 +2317,10 @@ impl World {
             // (0x716c90, then 0x4215a0) sets it again [O] [R walkpos13b-42268:
             // the peasant at the door is in no neighbour list from 2042].
             .filter(|o| !self.fades.contains_key(&o.id))
-            // The query circle (radius 2) meets the neighbour's own circle
-            // [R walkpos13-14592: the castle guard is pushed by the peasant
-            // turning 2.26 m away].
-            .filter(|o| o.unit.as_ref().is_some_and(|u| nav::dist(o.pos, new) <= 2.0 + u.motion.radius))
+            // The query (radius 2) returns every area of each storage leaf
+            // whose box meets its square (m2_sim::storage) [O; R
+            // avareas13-47088, storage13-22816].
+            .filter(|o| o.unit.is_some() && leaves.returns((new.x, new.y), 2.0, Self::unit_area(o)))
             .filter_map(|o| o.unit.as_ref().map(|u| (o.id, Neighbour { pos: o.pos, radius: u.motion.radius, moving: u.motion.is_moving() })))
             .collect();
         let ns: Vec<Neighbour> = near.iter().map(|n| n.1).collect();

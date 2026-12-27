@@ -4184,9 +4184,9 @@ fn castle_units_and_the_ogre_walk_as_the_game_13b() {
     let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
     // (address, name, tolerance, tolerance from this quant on, that time)
     let who = [
-        ("0x42760910", "taxer", 2e-2, 2.5e-3, 3335),
-        ("0x4275fad0", "guard_veteran", 0.4, 3e-3, 4269),
-        ("0x42760cd0", "peasant_female", 5e-2, 5e-2, 0),
+        ("0x42760910", "taxer", 3e-3, 3e-3, 0),
+        ("0x4275fad0", "guard_veteran", 3e-3, 3e-3, 0),
+        ("0x42760cd0", "peasant_female", 3e-3, 3e-3, 0),
         ("0x4275ee10", "boss_ogre", 1.5e-2, 1.5e-2, 0),
     ];
     let ticks = |o: &str| -> Vec<(u32, (f32, f32))> {
@@ -4218,4 +4218,32 @@ fn castle_units_and_the_ogre_walk_as_the_game_13b() {
         }
     }
     assert!(checked > 250, "{checked} positions checked");
+}
+
+/// The map's static areas (areas.rs) are the game's boxes: every static
+/// area the avoidance queries of run storage13-22816 (single_01, the castle
+/// and its pieces) returned is one of the port's within 1 mm [R].
+#[test]
+fn static_areas_are_the_game_boxes_single_01() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/storage13-22816/m2oracle-22816-loadsteps.jsonl") else { return };
+    let mut game: Vec<[f32; 4]> = Vec::new();
+    for v in text.lines().filter(|l| l.contains("\"ar\"")).filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+        for a in v["ar"].as_array().into_iter().flatten().filter(|a| a[2] == 1) {
+            let b: Vec<f32> = a[5][1].as_array().into_iter().flatten().filter_map(|x| x.as_f64()).map(|x| x as f32).collect();
+            if b.len() >= 6 {
+                game.push([b[0], b[1], b[3], b[4]]);
+            }
+        }
+    }
+    game.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    game.dedup();
+    assert!(game.len() > 100, "{} game areas", game.len());
+    let vfs = Arc::new(vfs);
+    let dir = "map/single_missions/single_01";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let w = World::load(vfs, dir, water, 1).unwrap();
+    for g in &game {
+        assert!(w.static_areas.iter().any(|p| (0..4).all(|k| (p[k] - g[k]).abs() < 1e-3)), "no port area for {g:?}");
+    }
 }
