@@ -608,11 +608,14 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 K::PayDuty => Purpose::Pay,
                 _ => Purpose::Safety,
             };
-            // To the door bone itself, within 1 m [R q15-13-33936: the
-            // castle peasant's safety walk ends on the castle's door point].
+            // To the door bone itself: UseBuildingTask's walk is
+            // WalkStaticParams{door_p, -1, stop} (0x522c90) [O], so it ends
+            // at the path end or where a blocked step's repath leaves it
+            // [R walkpos13-14592: the castle peasant stops 0.24 m short of
+            // the door and escapes].
             let at = t.target.and_then(|b| w.ents.get(&b)).map(|b| b.door.or(b.approach).unwrap_or(b.pos));
             let walk = at.and_then(|at| {
-                let mut wk = WalkTask::new(WalkParams { point: p2(at), distance: 1.0, stop_at_end: true });
+                let mut wk = WalkTask::new(WalkParams { point: p2(at), distance: -1.0, stop_at_end: true });
                 with_mover(w, id, |mv, _| wk.on_start(mv))?;
                 Some(wk)
             });

@@ -538,7 +538,11 @@ impl Nav {
             .collect();
         pts.dedup_by(|a, b| (a.x - b.x).abs() < 1e-4 && (a.y - b.y).abs() < 1e-4);
         if pts.len() < 2 {
-            pts = vec![out.from, out.to];
+            // A partial search that got no nearer than its start is the
+            // start itself (target = from in GetPath) [R walkpos13-14592:
+            // the castle peasant's escape path ends at its escape point].
+            let end = pts.first().copied().unwrap_or(out.to);
+            pts = vec![out.from, end];
         }
         Some(pts)
     }
@@ -573,10 +577,10 @@ fn straight_ok(nav: &Nav, p: &Passage<'_>, from: V2, to: V2, radius: f32) -> boo
 /// [O]. A unit standing inside a building's footprint (pushed there, or
 /// spawned at a door that a later building covered) would otherwise never
 /// find a path: the network locates its start in a node priced blocked.
-/// The game's repaths after a blocked step (n = repathCount > 0, which
-/// also widens the arrive radius) are not modelled.
-fn escape_path(nav: &Nav, net: usize, pos: V2, dest: V2, radius: f32, rng: &mut Lcg) -> Option<Vec<V2>> {
-    for k in [0, 5] {
+/// A repath after a blocked step (n = repathCount > 0) runs `(2n, 5)`
+/// then `(5, 5)` the same way [O, 0x4bc0c0].
+fn escape_path(nav: &Nav, net: usize, pos: V2, dest: V2, radius: f32, n: u32, rng: &mut Lcg) -> Option<Vec<V2>> {
+    for k in [2 * n, 5] {
         let from = escape_point(nav, net, pos, radius, k, 5, rng);
         let tail = nav.path_in(net, from.unwrap_or(pos), dest, radius);
         if let Some(mut pts) = tail {
@@ -631,6 +635,28 @@ pub struct Move {
     pub ctl: Option<Controller>,
     /// Phase 0 (the motionless arming quant) has passed.
     pub armed: bool,
+    /// Quants left before the legs' animation lets the mover turn or step:
+    /// MoveStep (0x4bbbc0) neither turns nor steps while FootAnimFoot's
+    /// `can_move` (+4) is clear [O]; from idle legs that is two quants after
+    /// the arming one [R walkpos13-14592: the castle guard, taxer and
+    /// peasant].
+    #[serde(default)]
+    pub wait: u8,
+    /// The walk's destination (`dest` +0x6c), for the arrival test and
+    /// repaths.
+    #[serde(default)]
+    pub dest: Option<V2>,
+    /// Blocked steps in a row (`repathCount` +0x88).
+    #[serde(default)]
+    pub repaths: u32,
+    /// `repathRequest` (+0x81): the next quant runs FindPath again.
+    #[serde(default)]
+    pub repath_due: bool,
+    /// The path's start point was blocked (+0x1354, set by FollowPath's
+    /// first call at controller (0, 0)): such a path's steps are not
+    /// tested [O, 0x4baa50 assembly].
+    #[serde(default)]
+    pub start_blocked: bool,
     /// A pure rotation towards this point.
     pub face: Option<V2>,
 }
@@ -646,11 +672,26 @@ pub struct Motion {
     pub offset: V2,
     /// Moved this quant (animation and avoidance).
     pub moving: bool,
+    /// Seconds since the last move ended (the legs' animation leaves its
+    /// move state 0.3 s after that).
+    #[serde(default = "legs_idle")]
+    pub idle: f32,
 }
+
+fn legs_idle() -> f32 {
+    LEGS_IDLE
+}
+
+/// `m2PathStruckCount` (0xabeed0).
+pub const STRUCK_COUNT: u32 = 5;
+
+/// FootAnimFoot's move end (0x420320): the idle request comes 300 ms after
+/// a move ends [O].
+const LEGS_IDLE: f32 = 0.3;
 
 impl Motion {
     pub fn new(foot: FootMover) -> Motion {
-        Motion { foot, radius: PROFILE_RADIUS, next: 1, cur: None, offset: V2::new(0.0, 0.0), moving: false }
+        Motion { foot, radius: PROFILE_RADIUS, next: 1, cur: None, offset: V2::new(0.0, 0.0), moving: false, idle: LEGS_IDLE }
     }
 
     fn handle(&mut self) -> u32 {
@@ -660,28 +701,66 @@ impl Motion {
     }
 
     /// FindPath + BuildLocomotion: a curve from `pos` (facing `fwd`) to `dest`.
-    pub fn walk(&mut self, nav: &Nav, pos: V2, fwd: V2, dest: V2, stop_dist: f32, dest_ok: bool, mut pass: Option<&mut Passage<'_>>) -> u32 {
+    pub fn walk(&mut self, nav: &Nav, pos: V2, fwd: V2, dest: V2, stop_dist: f32, dest_ok: bool, pass: Option<&mut Passage<'_>>) -> u32 {
+        let handle = self.handle();
+        let m = self.build(nav, pos, fwd, dest, stop_dist, dest_ok, pass, handle, 0);
+        self.cur = Some(m);
+        handle
+    }
+
+    /// The repath a blocked step asked for (`Move` 0x4bc9d0 with
+    /// repathRequest): FindPath again from where the unit stands with n =
+    /// repathCount (escape search `(2n, 5)`; from n = 2 the arrive radius
+    /// grows to at least `1.3^(n+1)` profile radii), then BuildLocomotion
+    /// without the facing as start direction, and phase 0 again [O]. The
+    /// handle and its count carry over. [R walkpos13-14592: the castle
+    /// peasant, stopped 0.24 m short of the door, escapes the same quant
+    /// pair as the game.]
+    pub fn repath(&mut self, nav: &Nav, pos: V2, fwd: V2, pass: &mut Passage<'_>) {
+        let Some(old) = self.cur.take() else { return };
+        let (Some(dest), n) = (old.dest, old.repaths) else {
+            self.cur = Some(old);
+            return;
+        };
+        let mut stop = old.stop_dist;
+        if n > 1 {
+            let r = if pass.net == MEDIUM { self.radius } else { Nav::radius(pass.net) };
+            stop = stop.max(1.3f32.powi(n as i32 + 1) * r);
+        }
+        let mut m = self.build(nav, pos, fwd, dest, stop, true, Some(pass), old.handle, n);
+        m.repaths = n;
+        // A repath that finds nothing ends done (BuildLocomotion on an
+        // invalid path calls Done, which clears FAILED) [O].
+        if m.status & bits::NOT_FOUND != 0 {
+            m.status = (m.status & !(bits::FAILED | bits::MOVING)) | bits::DONE;
+        }
+        // The legs keep their move state.
+        m.wait = 0;
+        self.cur = Some(m);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(&mut self, nav: &Nav, pos: V2, fwd: V2, dest: V2, stop_dist: f32, dest_ok: bool, mut pass: Option<&mut Passage<'_>>, handle: u32, n: u32) -> Move {
         // The walker's network and its profile radius (the query's).
         let net = pass.as_deref().map_or(MEDIUM, |p| p.net);
         let radius = if net == MEDIUM { self.radius } else { Nav::radius(net) };
-        let handle = self.handle();
         // The new curve starts where the unit stands, avoidance offset
         // included, so the offset starts again from zero ([I]: not traced).
         self.offset = V2::new(0.0, 0.0);
-        let mut m = Move { handle, status: 0, stop_dist, segs: Vec::new(), ctl: None, armed: false, face: None };
+        let mut m = Move { handle, status: 0, stop_dist, segs: Vec::new(), ctl: None, armed: false, wait: 0, dest: Some(dest), repaths: 0, repath_due: false, start_blocked: false, face: None };
         let inside = stop_dist > 0.0 && {
             let (dx, dy) = (dest.x - pos.x, dest.y - pos.y);
             dx * dx + dy * dy <= stop_dist * stop_dist
         };
         let pts = if !dest_ok {
             None
-        } else if inside && !nav.blocked_in(net, pos) {
+        } else if n == 0 && inside && !nav.blocked_in(net, pos) {
             // A walk to within `stop_dist` that starts inside that circle:
             // `eAreaInside::GetPath` (scene 0x101038d0) gives the linear
             // path from the unit to itself [O, REA decompile].
             Some(vec![pos, pos])
-        } else if let Some(p) = pass.as_deref_mut().filter(|_| nav.blocked_in(net, pos)) {
-            escape_path(nav, net, pos, dest, radius, p.rng)
+        } else if let Some(p) = pass.as_deref_mut().filter(|_| n > 0 || nav.blocked_in(net, pos)) {
+            escape_path(nav, net, pos, dest, radius, n, p.rng)
         } else if pass.as_deref().is_some_and(|p| nav.net.is_some() && straight_ok(nav, p, pos, dest, radius)) {
             Some(vec![pos, dest])
         } else {
@@ -706,13 +785,13 @@ impl Motion {
                     // useDir (0x4bc460): acos(facing . unit(second point - unit))
                     // below m2PathMaxAngle (90 degrees) [O, REA assembly].
                     let leg = V2::new(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-                    if leg.x * fwd.x + leg.y * fwd.y > 0.0 {
+                    if n == 0 && leg.x * fwd.x + leg.y * fwd.y > 0.0 {
                         b.start_dir = Some(fwd);
                     }
                     b.build_rotors();
                     b.clean_rotors();
                     // 0x4bc330 then checks the curve's passability.
-                    if let Some(p) = pass {
+                    if let Some(p) = pass.as_deref_mut() {
                         b.check_passability(|t| p.blocked(nav, t));
                     }
                     let mut segs = curve::create(&b);
@@ -728,13 +807,12 @@ impl Motion {
                 }
             }
         }
-        self.cur = Some(m);
-        handle
+        m
     }
 
     pub fn rotate(&mut self, point: V2) -> u32 {
         let handle = self.handle();
-        self.cur = Some(Move { handle, status: bits::FOUND, stop_dist: -1.0, segs: Vec::new(), ctl: None, armed: false, face: Some(point) });
+        self.cur = Some(Move { handle, status: bits::FOUND, stop_dist: -1.0, segs: Vec::new(), ctl: None, armed: false, wait: 0, dest: None, repaths: 0, repath_due: false, start_blocked: false, face: Some(point) });
         handle
     }
 
@@ -745,6 +823,16 @@ impl Motion {
         }
     }
 
+    /// The mover's moving flag (FootMover +0x90, read by `IsMoving` vt+0x74
+    /// 0x4ed620 [O]): set when a walk arms, still set while it turns on the
+    /// spot or waits, cleared when it ends. Not `moving`, which is whether
+    /// the unit followed its path this quant [R walkpos13-14592: the castle
+    /// peasant, turning on its spawn point for 0.7 s, reports moving and is
+    /// not pushed aside; the standing taxer is].
+    pub fn is_moving(&self) -> bool {
+        self.cur.as_ref().is_some_and(|m| m.status & bits::MOVING != 0 && m.status & (bits::DONE | bits::FAILED | bits::NOT_FOUND) == 0)
+    }
+
     pub fn stop(&mut self, h: u32) {
         if self.cur.as_ref().is_some_and(|m| m.handle == h) {
             self.cur = None;
@@ -753,10 +841,19 @@ impl Motion {
 
     /// One quant of `MoveStep`: arm, turn on the spot towards the path, or
     /// follow it. Returns the new position and facing.
-    pub fn step(&mut self, pos: V2, fwd: V2, delta: f32, normal: (f32, f32)) -> (V2, V2) {
+    pub fn step(&mut self, pos: V2, fwd: V2, delta: f32, normal: (f32, f32), blocked: impl Fn(V2) -> bool) -> (V2, V2) {
         self.moving = false;
+        let active = self.cur.as_ref().is_some_and(|m| m.status & (bits::DONE | bits::FAILED | bits::NOT_FOUND) == 0);
+        if !active {
+            self.idle = (self.idle + delta).min(LEGS_IDLE);
+        }
         let Some(m) = self.cur.as_mut() else { return (pos, fwd) };
         if m.status & (bits::DONE | bits::FAILED | bits::NOT_FOUND) != 0 {
+            return (pos, fwd);
+        }
+        // Update (0x4bd150): m2PathStruckCount (5) blocked steps fail.
+        if m.repaths >= STRUCK_COUNT {
+            m.status = (m.status & !(bits::MOVING | bits::DONE)) | bits::FAILED;
             return (pos, fwd);
         }
         let turn = self.foot.turn_step(delta);
@@ -777,6 +874,12 @@ impl Motion {
         if !m.armed {
             m.armed = true;
             m.status |= bits::MOVING;
+            m.wait = if self.idle >= LEGS_IDLE { 2 } else { 0 };
+            self.idle = 0.0;
+            return (pos, fwd);
+        }
+        if m.wait > 0 {
+            m.wait -= 1;
             return (pos, fwd);
         }
         let tan = ctl.tangent(&m.segs);
@@ -784,10 +887,31 @@ impl Motion {
         if ctl.seg == 0 && ctl.t == 0.0 && err.abs() > turn {
             return (pos, rotate(fwd, err.clamp(-turn, turn)));
         }
+        if ctl.seg == 0 && ctl.t == 0.0 {
+            m.start_blocked = blocked(ctl.position(&m.segs));
+        }
         let side = V2::new(-fwd.y, fwd.x);
         let s = curve::follow_step(ctl, &m.segs, self.foot.cur_speed, delta, normal, fwd, side, self.offset);
+        // m2PathUseObstaclesCheck (0xabee70, 1): the path point the
+        // controller now stands for (0x41f040) is tested with
+        // IsPositionBlocked; blocked, the unit is not placed and the next
+        // quant repaths (0x4baa50); not on a path that starts blocked
+        // [O]. [I: the curve's own point stands
+        // in for the polyline point; they agree on straight legs.]
+        if !m.start_blocked && blocked(ctl.position(&m.segs)) {
+            m.repaths += 1;
+            m.repath_due = true;
+            return (pos, fwd);
+        }
+        m.repaths = 0;
         self.moving = true;
-        let arrived = m.stop_dist > 0.0 && ctl.to_end() <= m.stop_dist;
+        // Arrival (0x4bbbc0): arriveRadius above 0.1 and the unit, as
+        // placed, strictly inside it around `dest` [O].
+        let arrived = m.stop_dist > 0.1
+            && m.dest.is_some_and(|d| {
+                let (dx, dy) = (s.pos.x - d.x, s.pos.y - d.y);
+                dx * dx + dy * dy < m.stop_dist * m.stop_dist
+            });
         if ctl.is_end(&m.segs) || arrived {
             m.status = (m.status & !bits::MOVING) | bits::DONE;
         }
@@ -1214,7 +1338,7 @@ mod tests {
         let (mut pos, mut fwd) = (V2::new(10.0, 10.0), V2::new(1.0, 0.0));
         let h = m.walk(&nav, pos, fwd, V2::new(20.0, 10.0), -1.0, true, None);
         for _ in 0..200 {
-            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0));
+            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0), |_| false);
         }
         assert_ne!(m.status(h) & bits::DONE, 0);
         assert!(dist(pos, V2::new(20.0, 10.0)) < 0.01, "{pos:?}");

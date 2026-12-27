@@ -4113,3 +4113,52 @@ fn install_first_quant_follows_the_game_13_again() {
         assert_eq!((w.rng.counter as u64 + 2, w.rng.state as u64), (num(&qs[k]["c"]), num(&qs[k]["s"])), "quant {k} at {} ms", ts[k]);
     }
 }
+
+/// The castle's taxer, guard and peasant on 13_giant_ogre walk where the
+/// game's units walk, quant for quant on the game's frame times
+/// (walkpos13-14592, seed 256,678,420): the legs' two-quant wait before
+/// turning, the turn on the spot, the guard's patrol with its avoidance,
+/// the taxer pushed aside, the peasant's door walk stopped by a blocked
+/// step and its escape repath; and the synced counter after each quant
+/// through 2.1 s. [R; positions within 2 mm.]
+#[test]
+fn castle_units_walk_as_the_game_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/walkpos13-14592/m2oracle-14592-loadsteps.jsonl") else { return };
+    let evs: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let ts: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
+    let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
+    // The game's units by their recorded address; where each stands at the
+    // end of quant t is the position its next mover tick starts from.
+    let who = [("0x4239a310", "taxer", 1659), ("0x4239a0d0", "guard_veteran", 1404), ("0x4239a490", "peasant_female", 1595)];
+    let ticks = |o: &str| -> Vec<(u32, (f32, f32))> {
+        evs.iter().filter(|v| v["ev"] == "mv" && v["o"] == o).map(|v| (v["t"].as_u64().unwrap() as u32, (v["before"][0].as_f64().unwrap() as f32, v["before"][1].as_f64().unwrap() as f32))).collect()
+    };
+    let games: Vec<Vec<(u32, (f32, f32))>> = who.iter().map(|w| ticks(w.0)).collect();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 256_678_420).unwrap();
+    let mut last = 0u32;
+    let mut checked = 0;
+    for &t in &ts[2..] {
+        w.quant(if last == 0 { t } else { t - last });
+        last = t;
+        if t <= 2088 {
+            if let Some(c) = counter.get(&t) {
+                assert_eq!(w.rng.counter as u64 + 2, *c, "counter after quant {t}");
+            }
+        }
+        for ((_, name, until), g) in who.iter().zip(&games) {
+            if t > *until {
+                continue;
+            }
+            let Some(&(_, at)) = g.iter().find(|(tt, _)| *tt > t) else { continue };
+            let e = w.ents.values().find(|e| e.def.name == *name && (e.pos.x - 39.0).abs() < 8.0 && (e.pos.y - 49.0).abs() < 8.0).unwrap_or_else(|| panic!("{name} at {t}"));
+            let d = ((e.pos.x - at.0).powi(2) + (e.pos.y - at.1).powi(2)).sqrt();
+            assert!(d < 2e-3, "{name} at {t}: port {:?}, game {at:?}", e.pos);
+            checked += 1;
+        }
+    }
+    assert!(checked > 60, "{checked} positions checked");
+}

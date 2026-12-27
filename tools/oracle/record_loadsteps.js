@@ -36,6 +36,12 @@
 //   's' on every 'b' line: the synced state then.
 //   'zq' on every 'b' line: the entities whose eZones::Quant timer starts.
 //   'place' / 'protect' lines: see the hooks below.
+//   {ev:"nq", t}   every quant's end up to game time MV_UNTIL ms, drawn or
+//      not, so the port can replay the game's frames.
+//   {ev:"mv", t, o, dt, before, after, moving, speed, mode}  each FootMover
+//      tick (0x4ebb90, thiscall, ecx the mover; owner +0x14, its position
+//      +0x54..+0x5c; speed +0x74, mode +0x78, moving +0x90 after the tick)
+//      up to game time MV_UNTIL ms (record_movement.js's hook).
 //   'timers' on every 'b' line: the random-phase starts of scene.dll's
 //      periodic timers since the last line, by the caller of the check
 //      0x10013410 (thiscall: the timer, float period [O, REA decompile]; a
@@ -102,7 +108,7 @@ for (const [name, pref, slotVa, list] of LIST) {
 }
 
 let d = {}, last = 'start', lastC = count();
-const QB = 15;
+const QB = 100;
 let qb = 0;
 let sd = {}, seq = [], cut = 0, timers = {}, lastB = false, zq = [];
 function settle() {
@@ -253,11 +259,34 @@ Interceptor.attach(nq, {
     }
     lastB = false;
     last = 'quant';
+    const tn = now();
+    if (tn >= 0 && tn <= MV_UNTIL) out.write(JSON.stringify({ ev: 'nq', t: tn, c: lastC }) + '\n');
     if (Object.keys(d).length) {
       out.write(JSON.stringify({ ev: 'q', t: now(), c: lastC, d }) + '\n');
       out.flush();
       d = {};
     }
+  },
+});
+const MV_UNTIL = 5200;
+const v3 = (p) => [p.readFloat(), p.add(4).readFloat(), p.add(8).readFloat()];
+const qdelta = gem.getExportByName('?delta@eQuantImpl@@1MA');
+Interceptor.attach(ptr(0x4ebb90), {
+  onEnter() {
+    this.rec = null;
+    const tn = now();
+    if (tn < 0 || tn > MV_UNTIL) return;
+    try {
+      const m = this.context.ecx;
+      const o = m.add(0x14).readPointer();
+      this.m = m; this.o = o;
+      this.rec = { ev: 'mv', t: tn, c: count(), o: o.toString(), dt: qdelta.readFloat(), before: v3(o.add(0x54)), speed: m.add(0x74).readFloat(), mode: m.add(0x78).readU32() };
+    } catch (e) { this.rec = null; }
+  },
+  onLeave() {
+    if (!this.rec) return;
+    try { this.rec.after = v3(this.o.add(0x54)); this.rec.moving = this.m.add(0x90).readU8(); } catch (e) {}
+    out.write(JSON.stringify(this.rec) + '\n');
   },
 });
 out.write(JSON.stringify({ ev: 'sites', n: readers.length, bad, by }) + '\n');
