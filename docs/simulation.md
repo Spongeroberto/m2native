@@ -507,7 +507,9 @@ then uid.Quant()
   - A 2-point path shorter than 0.1 gets `dest` inserted.
   - **Escape point:** LCG draw, `radius = ((x>>8)*2^-25 + 0.5)*1.7^k*r`, `angle = (x>>8)*2π/2^24`.
   - **Escape search** 0x4bb910 `(k, tries)` [O, rest-b 0x4bb910/0x4bae00]: up to `tries` points from the synced generator (two draws each, distance then angle), the first not blocked (`IsPositionBlocked`). Found: a straight leg from the position to it, then the normal search 0x4bef60 from it, attached. Not found: the normal search from the position. `n` is repathCount (+0x88); the 5 is `m2PathStruckCount` (0xabeed0).
-  - **Port** (`nav.rs escape_path`): a fresh walk (n = 0) from a blocked spot runs `(0, 5)` then `(5, 5)`; repaths after a blocked step (n > 0, arrive radius growth) are not modelled. Before, a unit inside a building footprint never found a path (a 12_trade_posts cleric next to a guard tower re-chose Casting every quant for 9 minutes).
+  - **Port** (`nav.rs escape_path`, `Motion::repath`): a fresh walk (n = 0) from a blocked spot runs `(0, 5)` then `(5, 5)`; a repath after a blocked step runs `(2n, 5)` then `(5, 5)`, grows the arrive radius from n = 2, builds without the start direction and arms again. A partial search that gets no nearer than its start returns the start (the escape path is then `(pos, esc, esc)`) [R walkpos13-14592].
+  - **Blocked step** (FollowPath, `m2PathUseObstaclesCheck` 0xabee70, default 1 [O]): the step is refused, repathCount +1 and repathRequest set; the next quant's Move repaths. The first FollowPath at controller (0, 0) stores whether the path's start is blocked (the lookahead's +0x12c8 = handle +0x1354); a path that starts blocked is never tested, so an escape walk out of a footprint is not stopped [O, 0x4baa50 assembly]. The port tests the curve's own point with `blocked_in` [I] instead of the mapped polyline point.
+  - **Legs wait** [O 0x4bbbc0, R walkpos13-14592]: while FootAnimFoot's `can_move` is clear, MoveStep only requests 'move' and returns. From idle legs that is the two quants after the arming one; a repath while walking has no wait. The port counts the legs idle 0.3 s after a move ends (0x420320). Before, a unit inside a building footprint never found a path (a 12_trade_posts cleric next to a guard tower re-chose Casting every quant for 9 minutes).
 - **`BuildLocomotion`** (0x4bc8a0/0x4bc460):
   - An invalid path or length <= 0.1 → `ClearPaths` + `Done`.
   - `|pos - start|^2 >= 0.1` or controller total <= 0.1 → `ClearPaths` + FAILED (no `anim.stop`).
@@ -548,7 +550,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
 ### 2.7 Avoidance (0x41f760) [O]
 
 - `rS` = profile radius; a null profile gets the eProfiles **default** profile.
-- Query: a 2-D circle `eArea` of radius 2.0, mask 0x80, with self excluded explicitly. Only movers with `+0x20` set count.
+- Query: a 2-D circle `eArea` of radius 2.0, mask 0x80, with self excluded explicitly. Only movers with `+0x20` set count. The circle meets a neighbour's own circle, so neighbours up to 2.0 + their radius count [R walkpos13-14592]. "Moving" is the mover's flag +0x90 (`IsMoving` 0x4ed620), set while a walk is armed, turning or waiting.
 - **Static neighbour** hit by the swept segment, with `d^2 <= (rS + rE)^2` (inclusive; `rE` falls back to 1e-4):
   - The push direction is perpendicular to the motion, with a sign test. If there was no motion (exact equality), it points toward the neighbour with no sign test.
   - The neighbour moves by `push*dt` if that spot is not blocked.

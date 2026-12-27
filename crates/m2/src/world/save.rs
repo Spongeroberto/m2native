@@ -52,7 +52,11 @@ use super::{fight, fog, Ent, Id, World};
 /// entity had its first quant (`Ent::quanted`); a save below 39 has none of
 /// them: its towers start new behaviours at their next quant, and its
 /// entities are past their first.
-pub const STATE_VERSION: u32 = 39;
+/// 40: then the movers' legs (`Motion::idle`: the time since the last move
+/// ended) and each move's legs wait, destination and blocked-step repath
+/// state (`Move::wait`, `dest`, `repaths`, `repath_due`); a save below 40
+/// has idle legs and moves without them.
+pub const STATE_VERSION: u32 = 40;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 

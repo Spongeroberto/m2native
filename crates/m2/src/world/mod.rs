@@ -2020,11 +2020,19 @@ impl World {
                 self.fly(id, delta);
                 continue;
             }
-            let (pos, fwd) = (e.pos, e.fwd);
+            let (pos, fwd, net) = (e.pos, e.fwd, e.def.path_net);
+            if e.unit.as_ref().and_then(|u| u.motion.cur.as_ref()).is_some_and(|m| m.repath_due) {
+                let World { nav, ents, rng, cost_grid, nav_profile, .. } = self;
+                let mut pass = nav::Passage { grid: cost_grid, tabs: nav::Passage::tables(nav_profile), rng, net };
+                if let Some(u) = ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+                    u.motion.repath(nav, pos, fwd, &mut pass);
+                }
+            }
             let normal = self.normal(pos);
             let (p, f, moving, radius, offset) = {
+                let nav = &self.nav;
                 let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
-                let (p, f) = u.motion.step(pos, fwd, delta, normal);
+                let (p, f) = u.motion.step(pos, fwd, delta, normal, |q| nav.blocked_in(net, q));
                 let moving = u.motion.moving;
                 if moving != u.anim_moving {
                     u.anim_moving = moving;
@@ -2243,8 +2251,12 @@ impl World {
         let near: Vec<(Id, Neighbour)> = self
             .ents
             .values()
-            .filter(|o| o.id != id && o.alive && o.inside.is_none() && nav::dist(o.pos, new) <= 2.0)
-            .filter_map(|o| o.unit.as_ref().map(|u| (o.id, Neighbour { pos: o.pos, radius: u.motion.radius, moving: u.motion.moving })))
+            .filter(|o| o.id != id && o.alive && o.inside.is_none())
+            // The query circle (radius 2) meets the neighbour's own circle
+            // [R walkpos13-14592: the castle guard is pushed by the peasant
+            // turning 2.26 m away].
+            .filter(|o| o.unit.as_ref().is_some_and(|u| nav::dist(o.pos, new) <= 2.0 + u.motion.radius))
+            .filter_map(|o| o.unit.as_ref().map(|u| (o.id, Neighbour { pos: o.pos, radius: u.motion.radius, moving: u.motion.is_moving() })))
             .collect();
         let ns: Vec<Neighbour> = near.iter().map(|n| n.1).collect();
         let r = m2_sim::avoid::avoid(radius, old, new, offset, &ns, delta, |q| !self.walkable(q));
