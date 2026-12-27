@@ -495,11 +495,24 @@ impl Panels {
         }
     }
 
-    /// A left click picked `id`: open its card on the default page
-    /// (0x6ad0e2 -> 0x623b10 -> 0x5dd790) when the flag is set; else the
-    /// card list stays empty and nothing is sent, the card unchanged.
+    /// A left click picked `id`. A click fills the selection panel
+    /// (0x6ad0e2 -> 0x623b10 -> 0x5d8690), not the card: the card only
+    /// follows the click when it is already open (EntityCard +0x38) and
+    /// the pick is a hero or a taxer (0x5d78b0) or a `building`
+    /// (0x5d7c30), then 0x5dd790 puts it on that entity's default page
+    /// [O, REA]. Both also need the item kind 3 [O]; the port takes that
+    /// as the player's own [I]. A closed card stays closed (the run 22972
+    /// dumps: ENTITY_CARD hidden after every click [R]).
     pub fn click_card(&mut self, w: &World, id: Id) {
-        if Panels::click_opens_card(w, id) {
+        if self.card.is_none() || !Panels::click_opens_card(w, id) {
+            return;
+        }
+        let e = &w.ents[&id];
+        let follows = match e.kind {
+            Kind::Unit => e.has_class("hero") || e.has_class("taxer"),
+            Kind::Building => e.has_class("building"),
+        };
+        if follows && e.kingdom.is_some() && e.kingdom == w.player {
             self.open_card(w, id);
         }
     }
@@ -1043,21 +1056,28 @@ mod tests {
                 let n = win.root.find(l).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
                 assert_eq!(n > 0, hero, "{raw} {l}");
             }
-            // A left click on it opens the card (0x43d120 flag: a Unit
-            // extender), on the same page.
+            // A click never opens a closed card (0x623b10 fills the
+            // selection panel); an open card follows a hero or a taxer
+            // (0x5d78b0), on its default page, not a peasant.
             p.card = None;
             p.click_card(&w, id);
-            assert_eq!(p.card, Some((id, tab)), "{raw} click");
+            assert_eq!(p.card, None, "{raw} closed");
+            p.card = Some((castle, Tab::Text));
+            p.click_card(&w, id);
+            let follows = raw != "peasant_male";
+            assert_eq!(p.card, Some(if follows { (id, tab) } else { (castle, Tab::Text) }), "{raw} click");
             // Inside a building (Unit +0x20 = 1, 0x716a60) the flag is 0.
             w.ents.get_mut(&id).unwrap().inside = Some(castle);
-            p.card = None;
+            p.card = Some((castle, Tab::Text));
             p.click_card(&w, id);
-            assert_eq!(p.card, None, "{raw} inside");
+            assert_eq!(p.card, Some((castle, Tab::Text)), "{raw} inside");
             w.ents.get_mut(&id).unwrap().inside = None;
         }
-        // The castle (a `building`) opens; something neither unit nor
-        // building (a tree, a chest) leaves the card as it was.
-        p.card = None;
+        // An open card follows the castle (a `building`, 0x5d7c30);
+        // something neither unit nor building (a tree, a chest) leaves the
+        // card as it was.
+        let hero = w.ents.values().find(|e| e.has_class("hero") && e.kingdom == w.player).unwrap().id;
+        p.open_card(&w, hero);
         p.click_card(&w, castle);
         assert_eq!(p.card.map(|c| c.0), Some(castle));
         let other = w.ents.values().find(|e| e.kind == Kind::Building && !e.has_class("building")).map(|e| e.id);
