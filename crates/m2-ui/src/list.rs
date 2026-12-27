@@ -162,7 +162,8 @@ fn place_rows(list: &mut Component) {
 
 /// Size a list holding items to the items it shows (0x7a27a0, run after
 /// each deal): `width` = (item width + `item_border`) × min(columns,
-/// `size_columns`) − `item_border`, `height` = (item height +
+/// `size_columns`) − `item_border` (a VERTICAL list always has
+/// `size_columns` columns), `height` = (item height +
 /// `item_border`) × min(items in the first column, `size_rows`) −
 /// `item_border`. The placement returns before this when `size_rows` or
 /// `size_columns` is below 1, and an empty list keeps its size outside
@@ -177,9 +178,13 @@ fn shrink_to_rows(list: &mut Component, geo: &ListGeometry, n: usize) {
     if n == 0 || !sc_ok || !sr_ok {
         return;
     }
-    // 0x7ac320's deal: round `size_columns` columns, or columns of
-    // `size_rows` when HORIZONTAL.
-    let (cols, first_rows) = if geo.col_major { (n.div_ceil(geo.rows), n.min(geo.rows)) } else { (n.min(geo.cols), n.div_ceil(geo.cols)) };
+    // 0x7ac320's deal: a VERTICAL list's column vector is resized to
+    // `size_columns` (0x7b1cb0, a vector resize) before the items are
+    // dealt round it, so it always has that many columns, empty or not,
+    // and keeps its full width; a HORIZONTAL one adds columns of
+    // `size_rows` as it fills [O]. Run 12 [R]: party_pool_LIST with one
+    // item stayed 364 wide, 60 high.
+    let (cols, first_rows) = if geo.col_major { (n.div_ceil(geo.rows), n.min(geo.rows)) } else { (geo.cols, n.div_ceil(geo.cols)) };
     let border = list.props.int("item_border");
     let w = geo.px * cols.min(geo.cols) as i32 - border;
     let h = geo.py * first_rows.min(geo.rows) as i32 - border;
@@ -546,11 +551,12 @@ mod tests {
             shrink_to_rows(&mut l, &g, n);
             assert_eq!((l.props.int("width"), l.props.int("height")), (330, h), "{n} rows");
         }
-        // Rows of three columns; HORIZONTAL columns of two rows.
+        // Rows of three columns keep all three columns' width; HORIZONTAL
+        // columns of two rows.
         let g3 = ListGeometry { px: 10, py: 20, cols: 3, rows: 2, ..G };
         l.props.set("size_columns", Value::Int(3));
         shrink_to_rows(&mut l, &g3, 2);
-        assert_eq!((l.props.int("width"), l.props.int("height")), (15, 15));
+        assert_eq!((l.props.int("width"), l.props.int("height")), (25, 15));
         shrink_to_rows(&mut l, &ListGeometry { col_major: true, ..g3 }, 3);
         assert_eq!((l.props.int("width"), l.props.int("height")), (15, 35));
         l.props.set("size_rows", Value::Int(0));

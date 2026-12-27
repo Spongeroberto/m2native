@@ -401,7 +401,9 @@ orientation strategy: `VERTICAL` (0x8cd6b0), `HORIZONTAL` (0x8cd684) or
   inventory lists show two rows in 100 pixels). The size is (item +
   `item_border`) × min(lines, size) − `item_border` each way, set only
   when `size_rows` and `size_columns` are at least 1 and the list holds
-  items (an emptied list keeps its last size) [O]. Port: `ListGeometry`,
+  items (an emptied list keeps its last size) [O]. A VERTICAL list's
+  column vector is resized to `size_columns` before the deal (0x7b1cb0),
+  so its width stays that of all its columns [O; R run 12]. Port: `ListGeometry`,
   `shrink_to_rows` in m2-ui list.rs; [R run 11] greveyard_LIST 4 rows
   235, FLAG_LIST_heroes 1 row 55 (355 while empty), LIST_quest 2 rows
   115.
