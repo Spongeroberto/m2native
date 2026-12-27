@@ -669,8 +669,17 @@ impl Motion {
         // included, so the offset starts again from zero ([I]: not traced).
         self.offset = V2::new(0.0, 0.0);
         let mut m = Move { handle, status: 0, stop_dist, segs: Vec::new(), ctl: None, armed: false, face: None };
+        let inside = stop_dist > 0.0 && {
+            let (dx, dy) = (dest.x - pos.x, dest.y - pos.y);
+            dx * dx + dy * dy <= stop_dist * stop_dist
+        };
         let pts = if !dest_ok {
             None
+        } else if inside && !nav.blocked_in(net, pos) {
+            // A walk to within `stop_dist` that starts inside that circle:
+            // `eAreaInside::GetPath` (scene 0x101038d0) gives the linear
+            // path from the unit to itself [O, REA decompile].
+            Some(vec![pos, pos])
         } else if let Some(p) = pass.as_deref_mut().filter(|_| nav.blocked_in(net, pos)) {
             escape_path(nav, net, pos, dest, radius, p.rng)
         } else if pass.as_deref().is_some_and(|p| nav.net.is_some() && straight_ok(nav, p, pos, dest, radius)) {
@@ -682,6 +691,13 @@ impl Motion {
             None => m.status = bits::NOT_FOUND | bits::FAILED,
             Some(mut pts) => {
                 pts[0] = pos;
+                // FindPath 0x4bc0c0: a two-point path shorter than 0.1 gets
+                // the destination added at its end [O, REA decompile; R
+                // q15-13-33936: the castle peasant's walk to the door is
+                // (unit, unit, door)].
+                if pts.len() == 2 && dist(pts[0], pts[1]) < 0.1 {
+                    pts.push(dest);
+                }
                 let len: f32 = pts.windows(2).map(|w| dist(w[0], w[1])).sum();
                 if len <= 0.1 {
                     m.status = bits::FOUND | bits::DONE;
@@ -898,9 +914,15 @@ impl Passage<'_> {
         CostTables { a: p.terrain, b: p.slope }
     }
 
-    /// The whole trajectory's cost reaches 100000.
+    /// The whole trajectory's cost reaches 100000. Each step's areas are
+    /// those met by the capsule from the last point to the new one with the
+    /// profile's radius (`eAreaCostIntegrator`, scene 0x100ef220 /
+    /// 0x100eec10: an `eCapsuleGeneric` of the handle profile's +4) [O, REA
+    /// decompile; R q15-13-33936: the castle peasant's walk to the door
+    /// stops 5 cm short of it, 0.63 m from the castle's outline].
     pub fn blocked(&mut self, nav: &Nav, t: &Traj) -> bool {
-        let (cost, _) = m2_sim::cost::passage(self.grid, &self.tabs, t, 0.0, 1.0, PASSAGE_STEP, self.rng, |a, b| nav.area_cost(self.net, a, b) as f64);
+        let r = Nav::radius(self.net);
+        let (cost, _) = m2_sim::cost::passage(self.grid, &self.tabs, t, 0.0, 1.0, PASSAGE_STEP, self.rng, |a, b| nav.swept_area_cost(self.net, a, b, r) as f64);
         cost >= m2_sim::cost::BLOCKED
     }
 }

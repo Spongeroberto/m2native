@@ -1032,7 +1032,11 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
 - [O] UseBuildingTask (+0x3c abort, +0x3d inside, +0x3e exit requested,
   +0x40 Walk to the "door_p" bone 0x5441b0, +0xac periodic, +0xb0 abort
   functor, +0xb4 movement, +0xb8 building), Process 0x522e40: walking with a
-  0.2 s abort check (→ done; failed when the building is gone or 0x44a1c0),
+  0.2 s abort check (Periodic +0xac before the walk's Process, its first
+  poll a draw; → done; failed when the building is gone or 0x44a1c0;
+  the functor comes from UseBuildingDynamicParams +4 via 0x522460: only
+  the peasant's {0, 0} GoSafetyBuilding (0x4e4830) passes one, its break
+  condition PeasantBreak at PeasantBehaviour +0xa0, ctor 0x4e4980),
   entering (0x4c6a00, fade with `m2UseBuildingMovement_Min/MaxVisibility`
   0/1 over `m2Unit_DisappearanceTimeInBuilding`, movement slot 5 OnEnter),
   inside until movement slot 8 IsDone or an exit request, leaving (slot 6).
