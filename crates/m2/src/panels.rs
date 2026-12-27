@@ -117,6 +117,9 @@ pub struct Panels {
     /// The parties page's members by row, as shown.
     pub party_members: Vec<Vec<Id>>,
     pub log: Vec<LogEntry>,
+    /// The building menus (`interface/dynamic/menu`), for the research
+    /// row's icon (0x63d430); the HUD's copy.
+    pub menus: std::sync::Arc<m2_ui::dynamic::Menus>,
     /// The day of the last low-treasury row and of the last castle-attacked
     /// row (EventLogPanel +0x4c / +0x54).
     pub log_treasure_day: i32,
@@ -146,6 +149,29 @@ pub fn entity_name(gui: &Gui, raw: &str) -> String {
     match gui.loc.get(&key) {
         Some(t) => t.to_owned(),
         None => crate::hud::pretty(raw),
+    }
+}
+
+/// The icon of an entry of a building's menu (0x63d430 [O, REA
+/// instructions]): the control of `<raw>_main` (0x8a94fc) found by the
+/// entry (0x458d20; by its userdata [I]); its texture (+0x24) `BUT_x`
+/// becomes `IMG_x`, with +0xcc set (read as its autoTexture [I]) it gets
+/// `_N` (0x887fc0) after it, any other is used as it
+/// is; without such a control `IMG_<entry>`. The research row's image
+/// [R run lords13-6436: swords_1 at the smithy `IMG_SELL_SWORDS_1`,
+/// magic_call_to_arms at the warriors' guild `IMG_ORDER_CALL_TO_ARMS`].
+/// Only a button's first appearance is kept here (`GroupDef::parse`), so
+/// an entry in a later appearance (smithy `Swords_2`) falls back [I].
+pub fn menu_icon(menus: &m2_ui::dynamic::Menus, raw: &str, entry: &str) -> String {
+    let c = menus.group(&format!("{raw}_main")).and_then(|g| g.controls.iter().find(|c| c.userdata.eq_ignore_ascii_case(entry)));
+    let Some(c) = c else { return format!("IMG_{entry}") };
+    // The texture name as the game keeps it, upper case (`BUT_sell_swords_1`
+    // in smithy_menu.xml came out `IMG_SELL_SWORDS_1` [R]).
+    let t = c.texture.to_ascii_uppercase();
+    match t.split_once('_') {
+        Some(("BUT", rest)) => format!("IMG_{rest}"),
+        _ if c.auto_texture != m2_ui::dynamic::AutoTexture::Single => format!("{t}_N"),
+        _ => t,
     }
 }
 
@@ -285,7 +311,10 @@ impl Panels {
                 if !mine(x.kingdom) {
                     return;
                 }
-                entry(format!("research{name}"), block("#ui_Log_research", &entity_name(gui, name)), image_of(gui, &x.def.name), Some(*building), None)
+                // 0x5ccca0 on 0x6ad168 (research end): the invention's
+                // `#<name>_name` with no space before it and the menu
+                // entry's icon [R run lords13-6436].
+                entry(format!("research{name}"), block("#ui_Log_research", &entity_name(gui, name)), Some(menu_icon(&self.menus, &x.def.name, name)), Some(*building), None)
             }
             // 0x5ccca0 on 0x6ad082: gold the script gave the player.
             Event::Gold { kingdom, amount } => {
@@ -1090,6 +1119,17 @@ mod tests {
         assert!(pub_name.starts_with("<font face=\"minion_med_caption_c\" color = \"hname\">"), "{pub_name}");
         let ty = gui.loc.get("#tavern_name").unwrap_or("");
         assert_eq!(p.log.last().unwrap().text, format!("{}<block>{pub_name} {ty}</block>", gui.loc.resolve("#ui_Log_build")));
+        // Research rows [R run lords13-6436, record_bldrows.js on 0x5cf9e0
+        // and record_guitree.js on `event_text`]: no space before the
+        // invention's name, the menu entry's icon, the building in focus.
+        p.menus = std::sync::Arc::new(m2_ui::dynamic::Menus::load(&vfs));
+        let smithy = w.spawn_building_at("smithy", m2_sim::loco::V2::new(at.x, at.y + 20.0), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        p.log_event(&gui, &w, &Event::Invented { name: "swords_1".into(), building: smithy });
+        let row = p.log.last().unwrap();
+        assert_eq!(row.text, "<font face=\"minion_med_caption_c\">Research completed:</font><block><font face=\"minion_med_caption_c\" color = \"style_header_colour\">Improved Blade</font></block>");
+        assert_eq!((row.image.as_deref(), row.target), (Some("IMG_SELL_SWORDS_1"), Some(smithy)));
+        p.log_event(&gui, &w, &Event::Invented { name: "magic_call_to_arms".into(), building: guild });
+        assert_eq!(p.log.last().unwrap().image.as_deref(), Some("IMG_ORDER_CALL_TO_ARMS"));
         let n = p.log.len();
         p.log_event(&gui, &w, &Event::Spawned(hero));
         assert_eq!(p.log.len(), n, "a hired hero gets no row [R run 35128]");

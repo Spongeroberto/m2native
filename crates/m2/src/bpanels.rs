@@ -344,9 +344,16 @@ impl BuildingPanels {
                     let rec = w.heroes.roster.lords.iter().find(|r| r.mission.eq_ignore_ascii_case(m));
                     let (name, raw, level) = rec.map(|r| (r.name.clone(), r.unit_type.clone(), r.level)).unwrap_or_default();
                     let mut row = unit48_row(gui, if name.is_empty() { entity_name(gui, &raw) } else { name }, &raw, level, Some((*price, gold)), m.clone());
-                    // 0x46cf60 sets no action text: the unit's type [I].
-                    row.vars.retain(|(k, _)| k != "obj_text");
-                    row.vars.push(("obj_text".into(), Value::Str(entity_name(gui, &raw))));
+                    // 0x46cf60: no action text, the laurel shown [R run
+                    // lords13-6436: `obj_transfer_txt` empty,
+                    // `panel_lord_status` IMG_LAUREL visible].
+                    for (k, v) in row.vars.iter_mut() {
+                        match k.as_str() {
+                            "obj_text" => *v = Value::Str(String::new()),
+                            "list_unit_lord_status_vis" => *v = Value::Bool(true),
+                            _ => {}
+                        }
+                    }
                     row
                 })
                 .collect();
@@ -1041,6 +1048,77 @@ mod tests {
         assert!(pool.is_empty());
         assert_eq!(lead, [(394, 277, 54, 60)]);
         assert_eq!(list.3, 60, "an emptied list keeps its size");
+    }
+
+    /// The real Hall of Lords list at 1280x725 [R run lords13-6436,
+    /// 24_dark_mage from the campaign map, record_guitree.js "lords1" /
+    /// "lords2" / "lords3"]: the profile's one lord (12_tradepost, a level
+    /// 15 warrior) at 1600 (green), no action text, the laurel shown; Hire
+    /// inactive until the row is picked, active after; summoned, the list
+    /// empties and keeps its size.
+    #[test]
+    fn install_lord_list_matches_run_lords13() {
+        let Some((gui, vfs, mut w)) = world() else { return };
+        let k = w.player;
+        let at = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == k).unwrap().pos;
+        let hall = w.spawn_building_at("hall_of_lords", V2::new(at.x + 20.0, at.y), V2::new(1.0, 0.0), k).unwrap();
+        w.ents.get_mut(&hall).unwrap().in_build = false;
+        { use m2_game::economy::treasure::Keeper; w.kingdoms.list[k.unwrap()].add(m2_game::economy::treasure::Kind::Money, 50_000.0).unwrap(); }
+        let name = "<font face=\"minion_med_caption_c\" color = \"hname\">Sir</font> <font face=\"minion_med_caption_c\" color = \"hname\">Bhyll</font> <font face=\"minion_med_caption_c\" color = \"hname\">the Not-So-Brave</font>";
+        w.heroes.roster.commit(m2_game::lords::LordRecord { mission: "12_tradepost".into(), unit_type: "hero_warrior".into(), name: name.into(), level: 15, ..Default::default() });
+        let mut p = BuildingPanels::default();
+        p.open_lords(hall);
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        let look = |p: &mut BuildingPanels, w: &World, win: &mut Window| {
+            p.update(win, &gui, &vfs, w, None);
+            win.layout(1280, 725);
+            let c = |n: &str| win.root.find(n).unwrap();
+            let rect = |c: &Component| (c.client.x, c.client.y, c.client.w, c.client.h);
+            assert_eq!(rect(c("Lord_selection")), (500, 100, 350, 400));
+            assert_eq!(gui.loc.resolve(&c("win_title_text15").props.str("caption")), "List of Lords");
+            assert_eq!(rect(c("BUT_select_lord")), (794, 462, 48, 48));
+            let list = c("select_lord_LIST");
+            let rows: Vec<Vec<(String, String, (i32, i32, i32, i32))>> = list
+                .children
+                .iter()
+                .filter(|x| x.visible() && x.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok()))
+                .map(|r| {
+                    ["obj_icon", "obj_text", "panel_lord_status", "obj_name", "obj_transfer_txt", "obj_transfer_capt"]
+                        .iter()
+                        .map(|n| {
+                            let x = r.find(n).unwrap();
+                            let shown = if x.visible() { x.props.str("caption").to_string() } else { "hidden".into() };
+                            (shown, x.props.str("texture").to_string(), rect(x))
+                        })
+                        .collect()
+                })
+                .collect();
+            (rows, rect(list), c("BUT_select_lord").props.bool("active"))
+        };
+        let (rows, list, hire) = look(&mut p, &w, &mut win);
+        // The dump's frame (+0x1784) is `left - left_border`: the list's
+        // `i_left_border` is -5, so the game's 510 is a left of 505.
+        assert_eq!(list, (505, 150, 340, 55));
+        assert!(!hire, "nothing picked yet");
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert!(r[0].1.eq_ignore_ascii_case("IMG_hero_warrior"));
+        assert_eq!(r[0].2, (514, 153, 48, 48));
+        assert_eq!((r[1].0.as_str(), r[1].2), ("15", (514, 183, 46, 18)));
+        assert!(r[2].1.eq_ignore_ascii_case("IMG_LAUREL") && r[2].0 != "hidden", "{:?}", r[2]);
+        assert_eq!(r[2].2, (504, 175, 32, 32));
+        assert_eq!((r[3].0.as_str(), r[3].2), (name, (565, 152, 280, 25)));
+        assert_eq!((r[4].0.as_str(), r[4].2), ("", (565, 182, 180, 20)));
+        assert_eq!((r[5].0.as_str(), r[5].2), ("<green>1600</green>", (735, 180, 100, 25)));
+        p.lords.as_mut().unwrap().sel = Some(0);
+        let (_, _, hire) = look(&mut p, &w, &mut win);
+        assert!(hire);
+        w.heroes.roster.lords.clear();
+        p.lords.as_mut().unwrap().sel = None;
+        let (rows, list, hire) = look(&mut p, &w, &mut win);
+        assert!(rows.is_empty() && !hire);
+        assert_eq!(list, (505, 150, 340, 55), "an emptied list keeps its size");
     }
 
     #[test]
