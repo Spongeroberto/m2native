@@ -253,6 +253,41 @@ function special(cmd) {
     new NativeFunction(ptr(0x604700), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(t.top, hit[0]);
     return 'mapselect ' + want + ' node ' + hit[0];
   }
+  // `mapbutton NAME`: what clicking the campaign map's mission button does.
+  // The button's click action OpenSelectedCampaignMissionBriefingAction
+  // (vtable 0x8a6a20, Execute 0x604b30: thiscall, 3 args, the third the
+  // calling control) reads the control's "tag" property (0x63f580: the
+  // property table +0x1720 by the id of "tag", std::string at +0x10, or the
+  // style's when +0x16ef is set) and passes it to the map window's 0x604890
+  // [O, REA]. Through m2ExecuteGUIAction there is no control, hence the
+  // fault at 0x16ef. Here the control is the map window's descendant whose
+  // tag is NAME, found by walking the children (+0x60/+0x64).
+  // `mapbutton NAME [ROOT]`: ROOT (a control address from a dump, e.g. the
+  // CAMPAIGN_MAP panel) when the top window object is not a control; a
+  // ROOT that is itself the button is used as is when NAME is `@`.
+  if ((m = /^mapbutton\s+(\S+)(?:\s+(0x[0-9a-f]+))?$/.exec(cmd))) {
+    const t = m[2] ? { top: ptr(m[2]) } : topWin();
+    const ts = Memory.alloc(0x20); strCtor(ts, Memory.allocUtf8String('tag'));
+    const tagId = new NativeFunction(ptr(0x77bff0), 'int', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(ptr(0xb43c44), ts);
+    const tagOf = (o) => { try { const tb = o.add(0x1720).readPointer(); if (tb.isNull()) return null; const po = tb.add(4 * tagId).readPointer(); return po.isNull() ? null : stdString(po.add(0x10)); } catch (e) { return null; } };
+    const q = [t.top]; const seen = new Set(); let hit = m[1] === '@' ? t.top : null, n = 0, tags = [];
+    while (q.length && !hit && n < 5000) {
+      const o = q.shift(); if (seen.has(o.toString())) continue; seen.add(o.toString()); n++;
+      const tg = tagOf(o); if (tg && tags.length < 40) tags.push(stdString(o.add(4)) + '=' + tg);
+      if (tg === m[1]) { hit = o; break; }
+      try { const b = o.add(0x60).readPointer(), e = o.add(0x64).readPointer(); const k = e.sub(b).toInt32() >> 2; if (!b.isNull() && k > 0 && k < 3000) for (let j = 0; j < k; j++) q.push(b.add(4 * j).readPointer()); } catch (e) {}
+    }
+    if (!hit) return 'mapbutton ' + m[1] + ': no control with that tag among ' + n + ' (' + tags.join(' ') + ')';
+    new NativeFunction(ptr(0x604b30), 'void', ['pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(ptr(0), ptr(0), ptr(0), hit);
+    return 'mapbutton ' + m[1] + ': ran 0x604b30 with ' + stdString(hit.add(4)) + ' tag=' + tagOf(hit) + ' ' + hit + '; top now ' + topWin().cls;
+  }
+  // `herox NAME`: each living unit whose name holds NAME with its position
+  // and the extender 0x415590 returns (the one 0x43d120 reads +0x20 of for
+  // own units: its byte 0 there makes the card list take the unit).
+  if ((m = /^herox\s+(\S+)$/.exec(cmd))) {
+    const x415 = new NativeFunction(ptr(0x415590), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
+    return 'herox ' + living(m[1]).slice(0, 12).map((e, k) => { const x = x415(e); let c = null; if (!x.isNull()) { try { c = x.readPointer().sub(4).readPointer().add(0xc).readPointer().add(8).readCString(); } catch (y) {} } return k + ':' + nameOf(e) + '@' + e.add(0x54).readFloat().toFixed(0) + ',' + e.add(0x58).readFloat().toFixed(0) + ' x=' + (x.isNull() ? '-' : c + ' +20=' + x.add(0x20).readU8()); }).join(' | ');
+  }
   // `lordwin`: the lords transfer window's soft links: +0x24 the lord
   // chosen (ProcessClose 0x61d670 -> commit 0x62e1c0 with it), +0x2c and
   // +0x3c the list's picks (0x61b110, 0x61b580, 0x61c080 [O, REA

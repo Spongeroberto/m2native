@@ -426,21 +426,68 @@ impl Panels {
         self.log_shown = shown;
     }
 
-    /// Open the card of `id` on its default tab (0x5dd790): stats for a
-    /// unit, for a building the visitors or tenants when it has any, else
-    /// the description [I: the game asks the building's extenders].
+    /// Open the card of `id` on its default tab (0x5dd790 [O, REA]): a
+    /// taxer (0x572080) the taxman page; a `building` (0x572160) the first
+    /// page it has of visitors, merchandise, tenants, else the description
+    /// when it has one; a hero (0x572060) the stats. Any other unit gets
+    /// no page from the game (0x5d96f0 is not called, the last page stays
+    /// shown); the port shows the stats page [I]. Which building pages
+    /// exist is the port's: units inside, goods sold, tenants [I: the
+    /// game's flags +0x45..+0x47 are set by the page fills].
     pub fn open_card(&mut self, w: &World, id: Id) {
         let Some(e) = w.ents.get(&id) else { return };
-        let tab = if e.kind == Kind::Unit {
-            Tab::Stats
-        } else if w.ents.values().any(|u| u.inside == Some(id)) {
-            Tab::Visitors
-        } else if w.ents.values().any(|u| u.home == Some(id) && u.alive) {
-            Tab::Tenants
+        let tab = if e.kind == Kind::Unit && e.has_class("taxer") {
+            Tab::Taxman
+        } else if e.kind != Kind::Unit {
+            if w.ents.values().any(|u| u.inside == Some(id)) {
+                Tab::Visitors
+            } else if Panels::sells(w, id) {
+                Tab::Merchandise
+            } else if w.ents.values().any(|u| u.home == Some(id) && u.alive) {
+                Tab::Tenants
+            } else {
+                Tab::Text
+            }
         } else {
-            Tab::Text
+            Tab::Stats
         };
         self.card = Some((id, tab));
+    }
+
+    /// Whether a left click on `id` puts it in the card list, the item flag
+    /// of 0x43d120 [O, REA]: a unit (0x572040) only with a `Unit` extender
+    /// (0x415590) whose +0x20 is 0, of any kingdom (the item type is 2
+    /// either way); a `building` (0x572160) always; anything else (type
+    /// 0x100) never reaches the card (0x625060). Chests (0x10) and flags
+    /// (1) also set it; the port's card shows neither [I]. Unit +0x20 is
+    /// the inside-a-building byte: 0 from the constructor 0x716590, set
+    /// by EnterBuilding 0x716a60 ("try to enter building twice" when
+    /// already 1) [O, REA]; the port's `inside`.
+    pub fn click_opens_card(w: &World, id: Id) -> bool {
+        let Some(e) = w.ents.get(&id).filter(|e| e.alive) else { return false };
+        match e.kind {
+            Kind::Unit => e.def.unit_ext && e.inside.is_none(),
+            Kind::Building => e.has_class("building"),
+        }
+    }
+
+    /// A left click picked `id`: open its card on the default page
+    /// (0x6ad0e2 -> 0x623b10 -> 0x5dd790) when the flag is set; else the
+    /// card list stays empty and nothing is sent, the card unchanged.
+    pub fn click_card(&mut self, w: &World, id: Id) {
+        if Panels::click_opens_card(w, id) {
+            self.open_card(w, id);
+        }
+    }
+
+    /// The card's description `#<raw>_text` (0x5da300 [O, REA]): empty when
+    /// the key is missing (peasants, guards) or for a taxer (0x572080); the
+    /// game clears it then, where the port showed the key itself.
+    pub fn card_desc(gui: &Gui, e: &crate::world::Ent) -> String {
+        if e.has_class("taxer") {
+            return String::new();
+        }
+        gui.loc.get(&format!("#{}_text", e.def.name)).map(str::to_owned).unwrap_or_default()
     }
 
     /// Fill `ENTITY_CARD` (0x5da300); hide it when closed or its entity is
@@ -510,11 +557,16 @@ impl Panels {
                 c.props.set("texture", Value::Str(t.clone()));
             }
         }
-        set(card, "card_desc", Value::Str(gui.loc.resolve(&format!("#{raw}_text")).to_owned()));
+        set(card, "card_desc", Value::Str(Panels::card_desc(gui, e)));
         set(card, "card_lord_status_vis", Value::Bool(false));
         set(card, "card_leader_status_vis", Value::Bool(false));
-        // The hero's and the building's tab buttons.
-        for (n, on) in [("PANEL_inventory8", !building), ("PANEL_bottles", !building), ("PANEL_building", building)] {
+        // The hero's and the building's tab buttons (0x5da300 [O, REA]):
+        // PANEL_inventory8 and PANEL_bottles for a `hero` (0x572060),
+        // PANEL_building for a `building` (0x572160); a peasant, guard or
+        // taxer gets neither, where the port showed the hero's for every
+        // unit.
+        let hero = !building && e.has_class("hero");
+        for (n, on) in [("PANEL_inventory8", hero), ("PANEL_bottles", hero), ("PANEL_building", building && e.has_class("building"))] {
             if let Some(c) = card.find_mut(n) {
                 c.props.set("visible", Value::Bool(on));
             }
@@ -599,7 +651,11 @@ impl Panels {
             }
         };
         let (mut ttx, mut atk, mut def) = (Vec::new(), Vec::new(), Vec::new());
-        if let Some(r) = &e.fighter.rpg {
+        // 0x5da300 sets the card's +0x42 to `RPG module (0x47f810) && hero
+        // (0x572060)` and fills rpg_ttx_LIST, rpg_atack_LIST and
+        // rpg_defence_LIST only under it [O, REA]: other units get no rows.
+        let rpg = e.fighter.rpg.as_ref().filter(|_| e.has_class("hero"));
+        if let Some(r) = rpg {
             for (i, (icon, name)) in [("IMG_TTX_str", "Strength"), ("IMG_TTX_agi", "Agility"), ("IMG_TTX_int", "Intellect"), ("IMG_TTX_sta", "Stamina")].iter().enumerate() {
                 let base = r.base.stat[i] + r.rnd.stat[i];
                 ttx.push(row(icon, colored(base + r.cache.stat[i], base), name));
@@ -624,9 +680,12 @@ impl Panels {
         // PersonalMoney (the purse's +0x40) and TaxMoney (+0x3c, the duty a
         // taxer carries) [O: ev_4d35ba66]: the personal card and the tax
         // card.
-        let (own, tax) = (e.gold as i64, e.tax_gold as i64);
-        win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{own}"), "PersonalMoney")], None, None);
-        win.fill_list(gui, vfs, "taxgold_LIST", &[row("ICON_COUNTER_GOLD", format!("{tax}"), "TaxMoney")], None, None);
+        // Both sit under +0x42 too (0x5da300 up to 0x5dc615), the rows when
+        // the unit has a Unit extender; the taxer's page is PANEL_taxing
+        // (COUNTER_taxer_cap / COUNTER_building_cap, hud.rs) [O, REA; skin].
+        let (own, tax) = if rpg.is_some() && e.def.unit_ext { (vec![row("ICON_COUNTER_GOLD", format!("{}", e.gold as i64), "PersonalMoney")], vec![row("ICON_COUNTER_GOLD", format!("{}", e.tax_gold as i64), "TaxMoney")]) } else { (Vec::new(), Vec::new()) };
+        win.fill_list(gui, vfs, "owngold_LIST", &own, None, None);
+        win.fill_list(gui, vfs, "taxgold_LIST", &tax, None, None);
     }
 
     /// A TMP_LIST_ICON48 / ICON32 row: `obj_icon`, `obj_text`, `tag`.
@@ -719,6 +778,14 @@ impl Panels {
     pub fn perk_rows(gui: &Gui, w: &World, id: Id) -> Vec<ListItem> {
         let Some(e) = w.ents.get(&id) else { return Vec::new() };
         e.fighter.perks.list.iter().filter_map(|p| Panels::first_texture(gui, &[format!("IMG_PERK_{}", p.name)]).map(|t| Panels::icon_row(t, String::new(), format!("perk{{{}}}", p.name)))).collect()
+    }
+
+    /// Whether building `id`'s shop sells anything (its merchandise page).
+    pub fn sells(w: &World, id: Id) -> bool {
+        use m2_game::economy::trading::CommodityType as T;
+        let Some(e) = w.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return false };
+        let Some(shop) = w.shops.by_entity(&e.def.name) else { return false };
+        [T::Potions, T::Weapon, T::Armour, T::Elixir, T::Artefact, T::Enchant].into_iter().any(|t| !shop.list(t).is_empty())
     }
 
     /// The merchandise page (`merchandise_LIST`, 0x645a40 → 0x46dab0):
@@ -886,17 +953,78 @@ mod tests {
         p.fill_card(&mut win, &gui, &vfs, &w);
         let list = win.root.find("backpack_LIST").unwrap();
         assert_eq!(list.children.len(), pack.len());
-        // The stats page: a taxer's gold is its TaxMoney row (0x5da300).
+        // The stats page's gold rows are a hero's (+0x42, 0x5da300); a
+        // taxer gets none there (its page is PANEL_taxing).
         {
+            let rows = |win: &Window, list: &str| win.root.find(list).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
+            Panels::fill_stats(&mut win, &gui, &vfs, &w, hero);
+            assert_eq!((rows(&win, "owngold_LIST"), rows(&win, "taxgold_LIST")), (1, 1));
             let tx = w.spawn_unit_at("taxer", at, Some(k), None).unwrap();
             w.ents.get_mut(&tx).unwrap().tax_gold = 140.0;
             Panels::fill_stats(&mut win, &gui, &vfs, &w, tx);
-            let rows = |list: &str| win.root.find(list).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
-            assert_eq!((rows("owngold_LIST"), rows("taxgold_LIST")), (1, 1));
+            assert_eq!((rows(&win, "owngold_LIST"), rows(&win, "taxgold_LIST")), (0, 0));
             assert!(w.ents[&tx].has_class("taxer"));
         }
         for t in ["IMG_TTX_STR", "ICON_QUEST_STATUS_ACTIVE", "ICON_COUNTER_GOLD"] {
             assert!(has_texture(&gui, t), "{t}");
+        }
+    }
+
+    /// The card's tab buttons, description and default page by kind
+    /// (0x5da300, 0x5dd790 [O, REA]): a hero gets the inventory and bottle
+    /// tabs and the stats page; a peasant neither tab and no description
+    /// (`#peasant_male_text` does not exist); a taxer the taxman page.
+    #[test]
+    fn install_card_pages_by_kind() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1024, 768);
+        let k = w.player.unwrap();
+        let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap().id;
+        let at = w.ents[&castle].pos;
+        let mut p = Panels::new();
+        for (raw, tab, hero, desc) in [("hero_warrior", Tab::Stats, true, true), ("peasant_male", Tab::Stats, false, false), ("taxer", Tab::Taxman, false, false)] {
+            let id = w.spawn_unit_at(raw, at, Some(k), None).unwrap();
+            p.open_card(&w, id);
+            assert_eq!(p.card, Some((id, tab)), "{raw}");
+            p.fill_card(&mut win, &gui, &vfs, &w);
+            let card = win.root.children.iter().find(|c| c.name == "ENTITY_CARD").unwrap();
+            for n in ["PANEL_inventory8", "PANEL_bottles"] {
+                assert_eq!(card.find(n).unwrap().visible(), hero, "{raw} {n}");
+            }
+            assert!(!card.find("PANEL_building").unwrap().visible(), "{raw}");
+            assert_eq!(!Panels::card_desc(&gui, &w.ents[&id]).is_empty(), desc, "{raw}");
+            // The stats lists only for a hero (+0x42).
+            Panels::fill_stats(&mut win, &gui, &vfs, &w, id);
+            for l in ["rpg_ttx_LIST", "rpg_atack_LIST", "rpg_defence_LIST"] {
+                let n = win.root.find(l).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
+                assert_eq!(n > 0, hero, "{raw} {l}");
+            }
+            // A left click on it opens the card (0x43d120 flag: a Unit
+            // extender), on the same page.
+            p.card = None;
+            p.click_card(&w, id);
+            assert_eq!(p.card, Some((id, tab)), "{raw} click");
+            // Inside a building (Unit +0x20 = 1, 0x716a60) the flag is 0.
+            w.ents.get_mut(&id).unwrap().inside = Some(castle);
+            p.card = None;
+            p.click_card(&w, id);
+            assert_eq!(p.card, None, "{raw} inside");
+            w.ents.get_mut(&id).unwrap().inside = None;
+        }
+        // The castle (a `building`) opens; something neither unit nor
+        // building (a tree, a chest) leaves the card as it was.
+        p.card = None;
+        p.click_card(&w, castle);
+        assert_eq!(p.card.map(|c| c.0), Some(castle));
+        let other = w.ents.values().find(|e| e.kind == Kind::Building && !e.has_class("building")).map(|e| e.id);
+        if let Some(o) = other {
+            p.click_card(&w, o);
+            assert_eq!(p.card.map(|c| c.0), Some(castle));
         }
     }
 }

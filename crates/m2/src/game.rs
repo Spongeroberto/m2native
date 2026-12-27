@@ -874,6 +874,13 @@ impl Game {
             return;
         }
         self.click(x, y, w, h);
+        // The scene control's mouse-up click branch (0x576220): the picked
+        // item goes to the card list when its flag is set (0x574f40), and a
+        // non-empty list sends 0x6ad0e2 (0x576690), on which the interface
+        // opens the card (0x625060 -> 0x623b10) [O, REA].
+        if let Some(id) = self.sel {
+            self.hud.panels.click_card(&self.world, id);
+        }
     }
 
     /// The footprint ring of the building being placed, green where it can

@@ -298,4 +298,47 @@ mod tests {
         assert_eq!(s.win.root.find("progress").unwrap().props.int("value"), 100);
         assert_eq!(s.win.root.find("state").unwrap().props.str("caption"), gui.loc.resolve("#uiWaiting"));
     }
+
+    /// A campaign level's briefing is this screen (the map button's
+    /// 0x604b30 -> 0x604890 sends 0x6ddd16; after the shop login the game
+    /// goes GameStateLoadLevel with LOADING_SCR, but_start then
+    /// StartGameProcess) [R run 44088, 13_giant_ogre]: title, description,
+    /// a tip, the logo; once loaded the bar hides and Start shows.
+    #[test]
+    fn install_loading_screen_briefing_matches_giant_ogre() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let what = What::Mission { title: "#13_giant_ogre_name".into(), description: "#13_giant_ogre_briefing".into(), campaign: true };
+        let mut s = LoadScreen::new(&gui, &vfs, &what, (1280, 720), 1).unwrap();
+        s.loaded();
+        s.win.layout(1280, 720);
+        let strip = |t: &str| {
+            let mut o = String::new();
+            let mut tag = false;
+            for c in t.chars() {
+                match c {
+                    '<' => tag = true,
+                    '>' => tag = false,
+                    _ if !tag => o.push(c),
+                    _ => {}
+                }
+            }
+            o
+        };
+        let cap = |n: &str| s.win.root.find(n).unwrap_or_else(|| panic!("{n}")).props.str("caption").to_owned();
+        assert_eq!(cap("win_title_text"), "The Big Trouble");
+        let label = s.win.root.find("mission_description").unwrap().children.iter().find(|c| c.name == "label").map(|c| c.props.str("caption").to_owned()).unwrap_or_else(|| cap("mission_description"));
+        let d = strip(&label);
+        assert!(d.starts_with("One Sunny Day on the Eastern Forests"), "{d}");
+        assert!(d.contains("could you possibly see to the ogre that's been terrorizing her lands."), "{d}");
+        assert!(d.ends_with("begin construction of a Royal Palace on your Great Aunt's lands!"), "{d}");
+        assert!(s.win.root.find("PANEL_new_text").unwrap().visible());
+        assert!(s.win.root.find("PANEL_main_calliber_fr").unwrap().visible());
+        assert!(s.win.root.find("panel_hint").unwrap().visible());
+        assert!(!s.win.root.find("progress").unwrap().visible());
+        assert!(s.win.root.find("but_start").unwrap().visible());
+        let b = s.win.root.find("but_start").unwrap();
+        let start = b.find("button_text").map(|c| c.props.str("caption").to_owned()).unwrap_or_else(|| b.props.str("text").to_owned());
+        assert_eq!(gui.loc.resolve(&start), "Start");
+    }
 }
