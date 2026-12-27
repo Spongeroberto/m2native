@@ -131,18 +131,23 @@ impl ProtectRing {
     /// 0x5177d0: the next point around `centre` (the protected entity's
     /// position +0x54, not its door): the angle steps `24 + (raw>>8) % 12`
     /// degrees, signed by the side; the distance is `0.5·inner + k`,
-    /// `k = (raw>>8) % n`, `n = round(0.45·inner)` (no draw when n = 0).
-    /// So the point lies in `[0.5 inner, 0.95 inner)` from the centre. [O]
+    /// `k = (raw>>8) % n`, `n` = inner × 0.45f truncated (FISTP with the
+    /// control word's rounding set to chop, 0x517866; 8 for inner 20, as
+    /// 0.45f is below 0.45) (no draw when n = 0); the point is the centre
+    /// plus d × f32 cos / sin, the products unrounded before the sum
+    /// (0x5178d9..0x517901). So the point lies in `[0.5 inner, 0.95 inner)`
+    /// from the centre. [O, REA assembly; R loadsteps13k-31476: the three
+    /// first ring points of 13's elves]
     pub fn next_point(&mut self, rng: &mut Lcg, centre: (f32, f32), inner: f32) -> (f32, f32) {
         let sign = if self.side { 1.0 } else { -1.0 };
         let step = ((rng.next_raw() >> 8) % 12 + 24) as f64;
         self.angle = m2_sim::num::st(step * DEG * sign + self.angle as f64);
-        let n = (inner as f64 * 0.45).round_ties_even() as i64 as u32;
+        let n = (inner as f64 * 0.45f32 as f64).trunc() as i64 as u32;
         let k = if n == 0 { 0 } else { (rng.next_raw() >> 8) % n };
         let d = m2_sim::num::st(k as f64 + inner as f64 * 0.5);
         let (s, c) = (self.angle as f64).sin_cos();
-        let (dx, dy) = (m2_sim::num::st(c) * d, m2_sim::num::st(s) * d);
-        (centre.0 + dx, dy + centre.1)
+        let (c, s) = (m2_sim::num::st(c) as f64, m2_sim::num::st(s) as f64);
+        (m2_sim::num::st(d as f64 * c + centre.0 as f64), m2_sim::num::st(d as f64 * s + centre.1 as f64))
     }
 }
 
@@ -241,8 +246,8 @@ mod tests {
         let side = (probe.next_raw() >> 8) & 1 == 1;
         let a0 = ((probe.next_raw() >> 8) % 360) as f64;
         let step = ((probe.next_raw() >> 8) % 12 + 24) as f64;
-        let inner = casting_params(17.0).inner; // 15.3: n = round(6.885) = 7
-        let k = (probe.next_raw() >> 8) % 7;
+        let inner = casting_params(17.0).inner; // 15.3: n = trunc(6.885) = 6
+        let k = (probe.next_raw() >> 8) % 6;
         let mut ring = ProtectRing::start(&mut rng);
         assert_eq!(ring.side, side);
         let p = ring.next_point(&mut rng, (100.0, -50.0), inner);

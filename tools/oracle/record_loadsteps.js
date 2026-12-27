@@ -182,6 +182,38 @@ if (!scanOnly) {
       },
     });
   }
+  // 'curve' lines: FootMover's curve build 0x4bc330(points, params, handle,
+  // dir, useDir), cdecl, called from 0x4bc460 [O]: the path points (an
+  // std::vector<Vec2>, begin +4, end +8), the facing, useDir and the
+  // params' radii (+0x10, +0x14); 'traj' lines: each xPather::PassageCost
+  // over a trajectory (scene 0x100ef890(handle, traj, t0, t1, ...)) with
+  // the trajectory's vtable offset and first 10 words, t0 and t1 (raw
+  // bits). The first 80 and 400, read only.
+  let ncurve = 0, ntraj = 0;
+  const us = (p, n) => { const a = []; for (let i = 0; i < n; i++) a.push(p.add(4 * i).readU32()); return a; };
+  if (exe.add(0xbc330).readU8() !== 0xcc) {
+    Interceptor.attach(exe.add(0xbc330), {
+      onEnter() {
+        if (ncurve >= 80) return;
+        ncurve++;
+        settle();
+        const v = arg(this.context, 0), prm = arg(this.context, 1);
+        const b = v.add(4).readPointer(), e = v.add(8).readPointer();
+        const pts = [];
+        for (let q = b; q.compare(e) < 0 && pts.length < 64; q = q.add(8)) pts.push(xy(q));
+        out.write(JSON.stringify({ ev: 'curve', t: now(), c: lastC, s: synced.readU32(), pts, dir: xy(arg(this.context, 3)), use: this.context.esp.add(20).readU8(), r: [prm.add(0x10).readFloat(), prm.add(0x14).readFloat()] }) + '\n');
+      },
+    });
+  }
+  Interceptor.attach(sc.base.add(0xef890), {
+    onEnter() {
+      if (ntraj >= 400) return;
+      ntraj++;
+      settle();
+      const sp = this.context.esp, tr = sp.add(8).readPointer();
+      out.write(JSON.stringify({ ev: 'traj', c: lastC, s: synced.readU32(), vt: tr.readPointer().sub(sc.base).toString(), raw: us(tr, 10), t0: sp.add(0xc).readU32(), t1: sp.add(0x10).readU32() }) + '\n');
+    },
+  });
   // 'zq' on every 'b' line: the entities whose `eZones::Quant` (scene
   // 0x10097d70, thiscall [O]) starts its timer (+0xb8 still 0), in order,
   // as the owner's (+0x14) position (+0x54) and the synced counter then.

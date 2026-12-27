@@ -3812,6 +3812,57 @@ fn install_load_quant_spawn_and_protect_follow_the_game_13() {
         assert!((g.0 .0 - w.0 .0).abs() < 1e-4 && (g.0 .1 - w.0 .1).abs() < 1e-4, "{g:?} {w:?}");
         assert_eq!(g.1, Some(w.1));
     }
+    // The protect walks' PassageCost draws (62, 54, 64) put the ogre's
+    // zone spawn on the game's point (the 'place' line at c 162,074).
+    assert_ogre_at(&w, (-171.797_16, 167.458_82));
+}
+
+fn assert_ogre_at(w: &World, at: (f32, f32)) {
+    let near: Vec<_> = w.ents.values().filter(|e| (e.pos.x - at.0).abs() < 1e-3 && (e.pos.y - at.1).abs() < 1e-3).map(|e| e.def.name.clone()).collect();
+    assert!(near.iter().any(|n| n.contains("ogre")), "{near:?}");
+}
+
+/// Run loadsteps13k-31476 [R] (another seed, with each walk's path points
+/// and trajectories): the first ring points come from n = trunc(0.45f x
+/// inner) (8 for 20), the third elf walks the straight line (ePointTask's
+/// EvaluateCost acceptance), and every protect walk's path and PassageCost
+/// draws are the game's, up to the ogre's spawn point.
+#[test]
+fn install_load_quant_protect_walks_follow_the_game_13k() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 4_081_579_963).unwrap();
+    let l = super::LOAD_DRAWS.with(|c| c.get());
+    assert_eq!((l.3 + 2, l.4), (161_379, 3_342_791_280));
+    w.quant(TICK_MS);
+    assert_ogre_at(&w, (-169.555_13, 166.054_32));
+}
+
+
+/// Row 108 [R obs-29344, `tools/oracle/record_land.js`]: single_01's
+/// working map at 10 s, sample by sample, when that recording is on this
+/// machine: every height and type equal (the flattened ground's level from
+/// `build::dummy_z`, Altitude's own order and precision), slope levels on
+/// all but 2 samples.
+#[test]
+fn install_single_01_land_matches_the_game() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(b) = std::fs::read("D:/m2native/target/oracle-recordings/obs-29344/m2oracle-29344-land-10s-dest.bin") else { return };
+    let w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+    let wd = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+    assert_eq!(wd, w.terrain.w);
+    let cell = |i: usize| (i16::from_le_bytes(b[24 + 4 * i..26 + 4 * i].try_into().unwrap()), u16::from_le_bytes(b[26 + 4 * i..28 + 4 * i].try_into().unwrap()));
+    let (mut heights, mut types, mut slopes) = (0, 0, 0);
+    for (i, c) in w.terrain.cells.iter().enumerate() {
+        let (h, bits) = cell(i);
+        heights += usize::from(c.height_cm != h);
+        types += usize::from(c.bits & 0xf != bits & 0xf);
+        slopes += usize::from((c.bits >> 11) & 0xf != (bits >> 11) & 0xf);
+    }
+    assert_eq!((heights, types), (0, 0));
+    assert!(slopes <= 2, "{slopes}");
 }
 
 /// A hero whose guild falls (0x4e6890: FindHome fails) goes to the castle
