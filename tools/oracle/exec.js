@@ -288,6 +288,22 @@ function special(cmd) {
   // 0x628860() + 0xa4): +0x2c the entity (soft link), +0x38 open (set by
   // 0x5dd790), +0x3c the page shown, +0x40..+0x47 the pages it has
   // [O, REA 0x5dd790 / 0x5d78b0].
+  // `cardopen`: press BUT_hero_info. Its action EntityCardPanel_Open (ctor
+  // 0x5ddae0, Execute 0x5dd930: thiscall, 4 args, the third the calling
+  // control) does nothing without a control, so through m2ExecuteGUIAction
+  // it is a no-op. With one it closes an open card (0x5d9540), else opens
+  // it (0x5dd790) on GameWindow (0x620cc0) +0xd4 when +0xd4 is set, +0xc8
+  // is not 0x40 and +0xc4 is 3, and the entity is a hero (0x572060), a
+  // building (0x572160) or a taxer (0x572080) [O, REA 0x5dd930]. Here the
+  // control is the action itself (only its non-null-ness is read).
+  if (cmd === 'cardopen') {
+    const a = Memory.alloc(0x100);
+    new NativeFunction(ptr(0x5ddae0), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(a);
+    const g = new NativeFunction(ptr(0x620cc0), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    const pre = 'gw c4=' + g.add(0xc4).readS32() + ' c8=' + g.add(0xc8).readS32() + ' d4=' + g.add(0xd4).readPointer();
+    new NativeFunction(ptr(0x5dd930), 'void', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(a, ptr(0), ptr(0), a, ptr(0));
+    return 'cardopen ' + pre;
+  }
   if (cmd === 'cardx') {
     const gw = new NativeFunction(ptr(0x628860), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
     const c = gw.add(0xa4).readPointer();

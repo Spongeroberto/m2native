@@ -458,22 +458,33 @@ impl Panels {
     /// shown); the port shows the stats page [I]. Which building pages
     /// exist is the port's: units inside, goods sold, tenants [I: the
     /// game's flags +0x45..+0x47 are set by the page fills].
+    /// An open card (+0x38) keeps the page it shows when the new entity
+    /// has it: a hero's text, actions, stats or backpack (0..3), a
+    /// building's text or one of its own pages (0, 5..7) [O, REA
+    /// 0x5dd790]. A hero's card has pages 0..3, a taxer's only 4 [R run
+    /// 45180: +0x40..+0x47 11110000 and 00001000].
     pub fn open_card(&mut self, w: &World, id: Id) {
         let Some(e) = w.ents.get(&id) else { return };
+        let shown = self.card.map(|(_, t)| t);
         let tab = if e.kind == Kind::Unit && e.has_class("taxer") {
             Tab::Taxman
         } else if e.kind != Kind::Unit {
-            if w.ents.values().any(|u| u.inside == Some(id)) {
-                Tab::Visitors
-            } else if Panels::sells(w, id) {
-                Tab::Merchandise
-            } else if w.ents.values().any(|u| u.home == Some(id) && u.alive) {
-                Tab::Tenants
-            } else {
-                Tab::Text
+            let has = |t: Tab| match t {
+                Tab::Visitors => w.ents.values().any(|u| u.inside == Some(id)),
+                Tab::Merchandise => Panels::sells(w, id),
+                Tab::Tenants => w.ents.values().any(|u| u.home == Some(id) && u.alive),
+                Tab::Text => true,
+                _ => false,
+            };
+            match shown {
+                Some(t) if has(t) => t,
+                _ => [Tab::Visitors, Tab::Merchandise, Tab::Tenants].into_iter().find(|&t| has(t)).unwrap_or(Tab::Text),
             }
         } else {
-            Tab::Stats
+            match shown {
+                Some(t @ (Tab::Text | Tab::Actions | Tab::Stats | Tab::Backpack)) if e.has_class("hero") => t,
+                _ => Tab::Stats,
+            }
         };
         self.card = Some((id, tab));
     }
@@ -1058,14 +1069,16 @@ mod tests {
             }
             // A click never opens a closed card (0x623b10 fills the
             // selection panel); an open card follows a hero or a taxer
-            // (0x5d78b0), on its default page, not a peasant.
+            // (0x5d78b0), not a peasant. A hero keeps the text page the
+            // card shows (0x5dd790: pages 0..3 stay), a taxer gets its own.
             p.card = None;
             p.click_card(&w, id);
             assert_eq!(p.card, None, "{raw} closed");
             p.card = Some((castle, Tab::Text));
             p.click_card(&w, id);
             let follows = raw != "peasant_male";
-            assert_eq!(p.card, Some(if follows { (id, tab) } else { (castle, Tab::Text) }), "{raw} click");
+            let kept = if hero { Tab::Text } else { tab };
+            assert_eq!(p.card, Some(if follows { (id, kept) } else { (castle, Tab::Text) }), "{raw} click");
             // Inside a building (Unit +0x20 = 1, 0x716a60) the flag is 0.
             w.ents.get_mut(&id).unwrap().inside = Some(castle);
             p.card = Some((castle, Tab::Text));
@@ -1077,9 +1090,16 @@ mod tests {
         // something neither unit nor building (a tree, a chest) leaves the
         // card as it was.
         let hero = w.ents.values().find(|e| e.has_class("hero") && e.kingdom == w.player).unwrap().id;
-        p.open_card(&w, hero);
+        p.card = Some((hero, Tab::Backpack));
+        let other_hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        p.click_card(&w, other_hero);
+        assert_eq!(p.card, Some((other_hero, Tab::Backpack)), "a hero keeps the backpack page");
         p.click_card(&w, castle);
         assert_eq!(p.card.map(|c| c.0), Some(castle));
+        assert_ne!(p.card.map(|c| c.1), Some(Tab::Backpack), "a building has no backpack page");
+        p.card = Some((castle, Tab::Text));
+        p.open_card(&w, castle);
+        assert_eq!(p.card, Some((castle, Tab::Text)), "a building keeps the text page");
         let other = w.ents.values().find(|e| e.kind == Kind::Building && !e.has_class("building")).map(|e| e.id);
         if let Some(o) = other {
             p.click_card(&w, o);
