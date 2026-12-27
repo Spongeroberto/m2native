@@ -225,20 +225,26 @@ impl Panels {
                     return;
                 }
                 let name = entity_name(gui, &x.def.name);
+                // The build row's name (0x5cbe30): the NameExtender name
+                // (empty for most buildings), a space, then `#<raw>_name`,
+                // which renders empty when the text has no such key [O];
+                // run 12 [R]: `<block> #guild_warrior_name</block>` and a
+                // tavern's `<block><font …>The Keghouse Pub</font> </block>`.
+                let personal = w.heroes.names.get(id).cloned().unwrap_or_default();
+                let ty = gui.loc.get(&format!("#{}_name", x.def.name)).unwrap_or("");
                 let text = match x.upgrade {
                     Some(u) if u > 0 => format!("{}<block>{name} {} <font face=\"minion_med_caption_c\">{}</font></block>", gui.loc.resolve("#ui_Log_upgrade"), gui.loc.resolve("#uiLevel"), u + 1),
-                    _ => block("#ui_Log_build", &name),
+                    _ => block("#ui_Log_build", &format!("{personal} {ty}")),
                 };
                 entry(format!("build{id}"), text, image_of(gui, &x.def.name), Some(*id), None)
             }
-            Event::Spawned(id) => {
-                let Some(x) = w.ents.get(id) else { return };
-                let hero = x.fighter.rpg.as_ref().is_some_and(|r| r.hero);
-                if !mine(x.kingdom) || x.kind != Kind::Unit || !hero {
-                    return;
-                }
-                entry(format!("hero{id}"), block("#ui_Log_herojoin", &entity_name(gui, &x.def.name)), image_of(gui, &x.def.name), Some(*id), None)
-            }
+            // A hero hired or spawned gets no row: EventLogPanel (ctor
+            // 0x5cf630) handles 0x6ad110, 0x6ad168, 0x6ad114, 0x6ad0c3,
+            // 0x6ad19e, 0x6ad1a0, 0x6ad137, 0x6ad12d, 0x6ad10c, 0x6ad00a,
+            // 0x6ad085 and 0x6ad130, none a hire [O]; three recruits in
+            // single_01 came out at 150.9, 160.9 and 171.0 s with no row
+            // added (0x5cf930 / 0x5cfb10) [R run 35128]. `#ui_Log_herojoin`
+            // is the change-fraction row below.
             // 0x5ccca0 on 0x6ad0c3 (the script's change fraction): an
             // entity that came over to the player, a hero as
             // `#ui_Log_herojoin` and else one tagged "building" as
@@ -1073,6 +1079,20 @@ mod tests {
         for key in ["#ui_Log_herojoin", "#ui_Log_buildingjoin", "#ui_Log_lord"] {
             assert!(gui.loc.get(key).is_some(), "{key}");
         }
+        // Build rows [R run 12]: a guild's name after a space, a tavern's
+        // personal name before one.
+        let guild = w.spawn_building_at("guild_warrior", m2_sim::loco::V2::new(at.x + 20.0, at.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        p.log_event(&gui, &w, &Event::Built(guild));
+        assert_eq!(p.log.last().unwrap().text, format!("{}<block> {}</block>", gui.loc.resolve("#ui_Log_build"), gui.loc.resolve("#guild_warrior_name")));
+        let tavern = w.spawn_building_at("tavern", m2_sim::loco::V2::new(at.x - 20.0, at.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        p.log_event(&gui, &w, &Event::Built(tavern));
+        let pub_name = w.heroes.names.get(&tavern).cloned().expect("a tavern has a personal name");
+        assert!(pub_name.starts_with("<font face=\"minion_med_caption_c\" color = \"hname\">"), "{pub_name}");
+        let ty = gui.loc.get("#tavern_name").unwrap_or("");
+        assert_eq!(p.log.last().unwrap().text, format!("{}<block>{pub_name} {ty}</block>", gui.loc.resolve("#ui_Log_build")));
+        let n = p.log.len();
+        p.log_event(&gui, &w, &Event::Spawned(hero));
+        assert_eq!(p.log.len(), n, "a hired hero gets no row [R run 35128]");
         p.log_event(&gui, &w, &Event::KingdomChanged { id: hero, kingdom: k });
         assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_herojoin")));
         // A dead hero's row [R run 11]: its name, then its type in the

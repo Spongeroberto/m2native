@@ -135,7 +135,7 @@ oldest goes past five, newest last), tick 0x5cc880 [R]. Rows
 `event_image_visible`). Texts [R]: own unit died
 `#ui_Log_death<block>name</block>`, building done `#ui_Log_build<block>…`,
 upgraded `#ui_Log_upgrade<block>name #uiLevel <font …>n</font></block>`,
-hero joined `#ui_Log_herojoin`, research `#ui_Log_research`, quests
+hero joined (change fraction only, not a hire [R run 35128]) `#ui_Log_herojoin`, research `#ui_Log_research`, quests
 `#ui_Log_newquest` / `#ui_Log_questcomp` / `#ui_Log_QuestFailed` with
 `ICON_QUEST_STATUS_*`, building lost `#TempleDestroyed_Adviser_text1` /
 `#GuildDestroyed_…` / `#BuildingDestroyed_…`. A click selects and centres

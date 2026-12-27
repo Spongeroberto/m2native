@@ -398,8 +398,15 @@ orientation strategy: `VERTICAL` (0x8cd6b0), `HORIZONTAL` (0x8cd684) or
   the rows from +0x1a34, `size_columns` × `size_rows` of them, at the
   template's size plus `item_border`, and sizes the list to them; so a
   layout rectangle too small for its rows does not cut them (three
-  inventory lists show two rows in 100 pixels). Port: `ListGeometry`;
-  [I] the list keeps its layout rectangle.
+  inventory lists show two rows in 100 pixels). The size is (item +
+  `item_border`) × min(lines, size) − `item_border` each way, set only
+  when `size_rows` and `size_columns` are at least 1 and the list holds
+  items (an emptied list keeps its last size) [O]. A VERTICAL list's
+  column vector is resized to `size_columns` before the deal (0x7b1cb0),
+  so its width stays that of all its columns [O; R run 12]. Port: `ListGeometry`,
+  `shrink_to_rows` in m2-ui list.rs; [R run 11] greveyard_LIST 4 rows
+  235, FLAG_LIST_heroes 1 row 55 (355 while empty), LIST_quest 2 rows
+  115.
 - *Steps.* ActionScrollToNextItem / PrevItem (0x7a93e0 → 0x7a8c60,
   0x7a93b0 → 0x7a8980) take a line on or back, swapped when `inversed`.
   The iterator (0x7a2440) is CYCLIC only for a list of fewer than two

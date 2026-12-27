@@ -858,6 +858,8 @@ mod tests {
         assert_eq!(gui.loc.resolve(&cap(win.root.find("win_title_text").unwrap())), "Graveyard");
         assert_eq!(gui.loc.resolve(&cap(win.root.find("user_action_LABEL").unwrap())), "Resurrect Hero");
         assert_eq!(rect(&win, "BUT_holy_res"), (475, 453, 48, 48));
+        // The list shrinks to its rows (0x7a27a0) [R run 11].
+        assert_eq!(rect(&win, "greveyard_LIST"), (186, 143, 340, 235));
         let gr = rows(&win, "greveyard_LIST");
         assert_eq!(gr.len(), 4);
         for (i, r) in gr.iter().enumerate() {
@@ -886,6 +888,7 @@ mod tests {
         assert_eq!(rect(&win, "FLAG_LIST"), (135, 96, 385, 420));
         assert_eq!(cap(win.root.find("win_title_text_flag").unwrap()), "Explore Flag");
         assert!(win.root.find("PANEl_flag_type_ico").unwrap().props.str("texture").eq_ignore_ascii_case("m2_but_flag_explore_h"));
+        assert_eq!(rect(&win, "FLAG_LIST_heroes"), (140, 131, 340, 55));
         let fr = rows(&win, "FLAG_LIST_heroes");
         assert_eq!(fr.len(), 1);
         let r = &fr[0];
@@ -977,6 +980,67 @@ mod tests {
         w.command(&c);
         assert_eq!(w.ents[&guild].hire.len(), 1);
         assert_eq!(w.treasury(Some(k)), before + price);
+    }
+
+    /// The party manager in 12_tradepost [R run 12, hudrun12-35160,
+    /// 1280x725; exec.js `gather tavern`, then `gui PartyPanel_Rnd`]: the
+    /// window (294,77,440,310) "Gather a Party"; while no hero has come
+    /// "Please wait while your heroes are gathering near the inn." with
+    /// every button off; one warrior in the pool (332,127,54,60), level 1,
+    /// IMG_hero_warrior at (335,127,48,48), "Choose the party leader ...",
+    /// only Rnd on; after Rnd the warrior leads (394,277,54,60), "Sire, you
+    /// can add up to three heroes.", only Clear on, the pool list keeping
+    /// its one-row height of 60. Checked here in single_01 with the same
+    /// steps.
+    #[test]
+    fn install_party_manager_matches_run_12() {
+        let Some((gui, vfs, mut w)) = world() else { return };
+        let k = w.player;
+        let at = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == k).unwrap().pos;
+        let tavern = w.spawn_building_at("tavern", V2::new(at.x, at.y - 18.0), V2::new(1.0, 0.0), k).unwrap();
+        w.ents.get_mut(&tavern).unwrap().in_build = false;
+        assert!(w.gather_party(tavern));
+        let mut p = BuildingPanels::default();
+        p.open_party(tavern);
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        let look = |p: &mut BuildingPanels, w: &World, win: &mut Window| {
+            p.update(win, &gui, &vfs, w, None);
+            win.layout(1280, 725);
+            let c = |n: &str| win.root.find(n).unwrap();
+            let rect = |n: &str| {
+                let r = c(n).client;
+                (r.x, r.y, r.w, r.h)
+            };
+            let on = |n: &str| c(n).props.bool("active");
+            let hint = gui.loc.resolve(&c("party_hint_text").props.str("caption")).to_string();
+            let rows = |l: &str| c(l).children.iter().filter(|x| x.visible() && x.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok())).map(|x| (x.client.x, x.client.y, x.client.w, x.client.h)).collect::<Vec<_>>();
+            assert_eq!(rect("panel_party_manager"), (294, 77, 440, 310));
+            assert_eq!(gui.loc.resolve(&c("win_title_text12").props.str("caption")), "Gather a Party");
+            (hint, (on("BUTTON_OK"), on("BUTTON_RND"), on("BUTTON_clear")), rows("party_pool_LIST"), rows("comander_party_selected_LIST"), rect("party_pool_LIST"))
+        };
+        let (hint, buttons, pool, lead, _) = look(&mut p, &w, &mut win);
+        assert_eq!(hint, "Please wait while your heroes are gathering near the inn.");
+        assert_eq!(buttons, (false, false, false));
+        assert!(pool.is_empty() && lead.is_empty());
+        let t = w.ents[&tavern].pos;
+        let hero = w.spawn_unit_at("hero_warrior", V2::new(t.x + 4.0, t.y - 6.0), k, None).unwrap();
+        w.heroes.builders.get_mut(&tavern).unwrap().heroes.push(Some(hero));
+        let (hint, buttons, pool, _, list) = look(&mut p, &w, &mut win);
+        assert_eq!(hint, "Choose the party leader from the upper list (click on the hero icon).");
+        assert_eq!(buttons, (false, true, false));
+        assert_eq!(pool, [(332, 127, 54, 60)]);
+        assert_eq!(list, (332, 127, 364, 60));
+        let img = win.root.find("party_pool_LIST").unwrap().find("unit_type_image").unwrap();
+        assert_eq!((img.props.str("texture").to_string(), (img.client.x, img.client.y, img.client.w, img.client.h)), ("IMG_hero_warrior".to_string(), (335, 127, 48, 48)));
+        assert_eq!(win.root.find("party_pool_LIST").unwrap().find("unit_lv_text").unwrap().props.str("caption"), "1");
+        assert_eq!(w.random_fill_party(tavern), 1);
+        let (hint, buttons, pool, lead, list) = look(&mut p, &w, &mut win);
+        assert_eq!(hint, "Sire, you can add up to three heroes.");
+        assert_eq!(buttons, (false, false, true));
+        assert!(pool.is_empty());
+        assert_eq!(lead, [(394, 277, 54, 60)]);
+        assert_eq!(list.3, 60, "an emptied list keeps its size");
     }
 
     #[test]

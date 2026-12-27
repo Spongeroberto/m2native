@@ -299,6 +299,59 @@ mod tests {
     /// Archers' Hideouts"; additional "Destroy all the Ogres' Dens" (the
     /// later launch) above "Speak with the Mage"; the first additional row
     /// picked, its counter "Left to destroy:" with 3 dens left.
+    /// 12_tradepost [R run 12, hudrun12-35160, 1280x725]: three main
+    /// quests active, latest launched first (wait_for_caravan at 312.4 s,
+    /// supportcaravan at 152.2 s, the trade posts from the start), then
+    /// the won visitport, out of view in a list of three rows; the
+    /// days counter read 2 at 346.2 s and 1 at 381.5 s (day events at
+    /// 316.5 and 361.5 s), the raw counter 2 with one trade post standing.
+    #[test]
+    fn install_quest_log_counters_match_run_12() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let find = |w: &World, n: &str| w.mission.script.quests.iter().position(|q| q.name == n).unwrap();
+        let (build, escort, wait) = (find(&w, "buildtrdepost"), find(&w, "supportcaravan"), find(&w, "wait_for_caravan"));
+        for (i, t) in [(build, 0), (escort, 152_163), (wait, 312_406)] {
+            w.mission.quests[i].disabled = false;
+            w.mission.quests[i].launched = true;
+            w.mission.quests[i].launched_ms = Some(t);
+        }
+        // visitport was won by then (a hero in zone nearport) [R].
+        let visit = find(&w, "visitport");
+        w.mission.quests[visit].launched = true;
+        w.mission.quests[visit].state = QuestState::Victory;
+        let k = w.player;
+        let at = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == k).unwrap().pos;
+        assert!(w.spawn_building_at("tradepost", m2_sim::loco::V2::new(at.x + 20.0, at.y), m2_sim::loco::V2::new(1.0, 0.0), k).is_some());
+        let mut win = gui.window(&vfs, "QUEST_LOG").unwrap();
+        let mut show = |w: &World, sel: usize| {
+            let mut q = QuestLog::new(w);
+            q.sel = Some(sel);
+            win.layout(1280, 725);
+            q.fill(&mut win, &gui, &vfs);
+            win.layout(1280, 725);
+            let cap = |n: &str| plain(gui.loc.resolve(&win.root.find(n).unwrap().props.str("caption")));
+            let titles: Vec<String> = q.rows.iter().filter(|r| r.main).map(|r| plain(gui.loc.resolve(&r.title))).collect();
+            let l = win.root.find("LIST_mainquest").unwrap();
+            let shown = l.children.iter().filter(|c| c.visible() && c.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok())).count();
+            (titles, cap("select_quest_name"), cap("counter_text_s"), cap("counter_remain_s"), (l.client.h, shown))
+        };
+        w.clock.time_ms = 346_194;
+        let (titles, name, text, remain, h) = show(&w, 0);
+        // The won Visit the Port comes last, below the three rows shown
+        // (the game's item3, hidden, scroll bar shown) [R].
+        assert_eq!(titles, ["Wait for the New Caravan to Arrive", "Escort the Caravan to the Palace", "Build the Trading Posts", "Visit the Port"]);
+        assert_eq!((name.as_str(), text.as_str(), remain.as_str()), ("Wait for the New Caravan to Arrive", "Time Left for the New Caravan to Arrive:", "2"));
+        assert_eq!(h, (175, 3), "three rows shown: 3 x 60 - 5");
+        let (_, name, text, remain, _) = show(&w, 2);
+        assert_eq!((name.as_str(), text.as_str(), remain.as_str()), ("Build the Trading Posts", "Left to Build:", "2"));
+        w.clock.time_ms = 381_526;
+        assert_eq!(show(&w, 0).3, "1");
+    }
+
     #[test]
     fn install_quest_log_matches_run_10() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -333,10 +386,9 @@ mod tests {
         let dens = w.ents.values().filter(|e| crate::world::script::has_tag(e, "ogre_cave")).count();
         assert_eq!(cap("counter_remain_s"), dens.to_string());
         assert_eq!(dens, 3, "run 10 showed 3 dens left");
-        // The game's rectangles at 1280x725 [R run 10]. The game also
-        // shrinks a ControlsList's height to its rows (LIST_mainquest 55,
-        // LIST_quest 115; the layout says 175): not done by the port, see
-        // docs/gaps.md (quest log row).
+        // The game's rectangles at 1280x725 [R run 10]; a ControlsList
+        // shrinks to its rows (0x7a27a0: LIST_mainquest 55, LIST_quest 115
+        // where the layout says 175).
         let r = |n: &str| {
             let c = win.root.find(n).unwrap().client;
             (c.x, c.y, c.w, c.h)
@@ -351,8 +403,8 @@ mod tests {
         ] {
             assert_eq!(r(n), want, "{n}");
         }
-        let m = r("LIST_mainquest");
-        assert_eq!((m.0, m.1), (260, 157));
+        assert_eq!(r("LIST_mainquest"), (260, 157, 330, 55));
+        assert_eq!(r("LIST_quest").3, 115);
         // ButtonWithText: the game's text child is the client area.
         let close = win.root.find("but_close").unwrap().client;
         assert_eq!((close.x, close.y, close.w, close.h), (565, 577, 150, 25), "but_close");
