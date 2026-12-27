@@ -127,6 +127,11 @@ pub enum Order {
     /// `Go safety building` (0x4c7c30): GoSafetyBuildingTask with static
     /// params {b4 0, b5 1}: walk into `building` and stay there.
     GoSafety { building: Id },
+    /// SC_Pocket's order (0x6c25f0 -> Order "GoHomeTask" 0x4b8eb0 with the
+    /// In lair and the Out lair's door point): GoHomeTask (Init 0x511050
+    /// copies the point into its GoHomeMovement +0x18/+0x1c) walks into
+    /// `building` and comes out at `out` (movement OnEnter 0x428ba0) [O].
+    GoHome { building: Id, out: V2 },
 }
 
 impl Order {
@@ -138,6 +143,7 @@ impl Order {
             Order::Attack { .. } => TaskKind::AttackEntity,
             Order::AttackZone { .. } => TaskKind::AttackEntityInZone,
             Order::GoSafety { .. } => TaskKind::GoSafetyBuilding,
+            Order::GoHome { .. } => TaskKind::GoHome,
         }
     }
 }
@@ -173,6 +179,10 @@ pub enum Run {
     /// GoSafetyBuildingTask from an order: `stay` is the static param b5
     /// (task +0x117), cleared by notify 0x57 when a new order arrives.
     GoSafety { building: Id, walk: Option<WalkTask>, inside: bool, stay: bool },
+    /// GoHomeTask from an order (SC_Pocket): UseBuildingTask with
+    /// GoHomeMovement; the unit is put on `out` as it goes in (OnEnter
+    /// 0x428ba0), the stay ends at once (IsDone 0x428bf0) [O].
+    GoHome { building: Id, out: V2, walk: Option<WalkTask>, inside: bool },
 }
 
 /// Give `id` an order (0x4b6100(0) + ExecuteOrder 0x4b4e40). Units
@@ -188,6 +198,7 @@ pub fn give(w: &mut World, id: Id, order: Order) -> bool {
             Order::Protect { .. } => "protect",
             Order::Attack { .. } => "attack",
             Order::GoSafety { .. } => "go_safety",
+            Order::GoHome { .. } => "go_home",
         };
         eprintln!("order {kind} at {} ms", w.now());
     }
@@ -245,6 +256,7 @@ pub fn execute(w: &mut World, id: Id) {
         Order::Attack { target } => Run::Attack { target: *target },
         Order::AttackZone { center, internal, external } => Run::AttackZone { center: *center, internal: *internal, external: *external },
         Order::GoSafety { building } => Run::GoSafety { building: *building, walk: None, inside: false, stay: true },
+        Order::GoHome { building, out } => Run::GoHome { building: *building, out: *out, walk: None, inside: false },
     };
     let waypoint = matches!(run, Run::Waypoint { .. });
     let protect = matches!(run, Run::Protect { .. });
@@ -446,7 +458,7 @@ pub fn react(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run, at
 
 /// Stop the task's walk.
 pub fn halt(w: &mut World, id: Id, run: &mut Run) {
-    if let Run::Waypoint { walk: Some(wk), .. } | Run::Protect { walk: Some(wk), .. } | Run::GoSafety { walk: Some(wk), .. } = run {
+    if let Run::Waypoint { walk: Some(wk), .. } | Run::Protect { walk: Some(wk), .. } | Run::GoSafety { walk: Some(wk), .. } | Run::GoHome { walk: Some(wk), .. } = run {
         ai::stop_walk(w, id, wk);
     }
 }
@@ -498,6 +510,62 @@ pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) 
             }
             let Some(door) = w.ents.get(&b).map(|e| e.approach.or(e.door).unwrap_or(e.pos)) else { return Status::Failed };
             *walk = walk_to(w, id, door, 1.0);
+            if walk.is_none() {
+                return Status::Failed;
+            }
+            Status::Working
+        }
+        // GoHomeTask: UseBuildingTask's walk to the door bone
+        // (WalkStaticParams{door_p, -1, stop} 0x522c90) and the door fade
+        // in; GoHomeMovement's OnEnter (vt+0x14 = 0x428ba0 -> 0x421ca0)
+        // puts the unit on `out` as it goes in, IsDone (0x428bf0) is true
+        // at once (its +0x14 flag cleared or the second argument 0) and it
+        // fades back out where it now stands [O]. Run 27 [R r27-16956]:
+        // the ratman king reached the sewers door at about 61.1 s and stood
+        // at the other lair's door from 62.06..62.36 s; Pocket 2 likewise
+        // (door 104.8 s, out by 105.86 s).
+        Run::GoHome { building, out, walk, inside } => {
+            let b = *building;
+            if !w.ents.get(&b).is_some_and(|e| e.alive) {
+                ai::leave(w, id);
+                return Status::Failed;
+            }
+            if *inside {
+                match ai::fade_out_step(w, id) {
+                    Some(true) => {
+                        ai::leave(w, id);
+                        if let Some(e) = w.ents.get_mut(&id) {
+                            e.pos = *out;
+                        }
+                        return Status::Done;
+                    }
+                    Some(false) => return Status::Working,
+                    None => {}
+                }
+                ai::fade_out_start(w, id);
+                return Status::Working;
+            }
+            if ai::fading_in(w, id) {
+                if ai::fade_in_step(w, id) {
+                    ai::enter(w, id, b);
+                    *inside = true;
+                    if let Some(e) = w.ents.get_mut(&id) {
+                        e.pos = *out;
+                    }
+                }
+                return Status::Working;
+            }
+            if let Some(wk) = walk {
+                if ai::walk_status(w, id, wk) == Status::Working {
+                    return Status::Working;
+                }
+                ai::stop_walk(w, id, wk);
+                *walk = None;
+                ai::fade_in_start(w, id);
+                return Status::Working;
+            }
+            let Some(door) = w.ents.get(&b).map(|e| e.door.or(e.approach).unwrap_or(e.pos)) else { return Status::Failed };
+            *walk = walk_to(w, id, door, -1.0);
             if walk.is_none() {
                 return Status::Failed;
             }

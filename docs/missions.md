@@ -240,8 +240,12 @@ zone; fx spawn is presentation only), `Set spawn prog`, `Set rnd spawn prog`,
 * `Health lock {Mode lock/unlock}`: Health +0x2d; a locked health ignores
   every change (also every health while a cut-scene plays,
   m2GlobalHealthLock) [O].
-* `Pocket`: the unit comes out of a random `out_logovo` lair [I: the steps
-  were not all read].
+* `Pocket` (0x6c25f0): each target gets the order "GoHomeTask" into the
+  nearest living `in_logovo` lair, with the door bone of a random
+  `out_logovo` lair (one global draw, the In lair not left out) as the way
+  out. It walks to the door, fades in, is put on that point as it goes in
+  (GoHomeMovement OnEnter 0x428ba0), does not stay (IsDone 0x428bf0) and
+  fades back out there [O; R r27-16956].
 * `Cast spell`: the spell's effects for the local player at each tagged
   entity, at one random zone of the list, or at the script entity; no mana,
   gold or cooldown [O].

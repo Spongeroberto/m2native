@@ -4541,3 +4541,121 @@ fn install_lich_doubles_spawn_lose_fx_as_run_28b() {
     let gone = gone.expect("the doubles are deleted");
     assert!((800..=1_600).contains(&(gone - t_fx)), "deleted {} ms after the fx", gone - t_fx);
 }
+
+/// The 14_ratking king on the map at 55 s (spawned at 50 s), on its Pocket
+/// 1 spot of run 27.
+fn ratking_at(spot: V2) -> Option<(World, Id)> {
+    let vfs = m2_game::install::vfs()?;
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/14_ratking", 0.0, 1).unwrap();
+    for _ in 0..(55_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    let king = w.ents.values().find(|e| e.alive && e.def.name == "boss_ratman_king").map(|e| e.id).expect("the king");
+    w.ents.get_mut(&king).unwrap().pos = spot;
+    Some((w, king))
+}
+
+/// SC_Pocket as GoHomeTask (0x6c25f0 -> Order "GoHomeTask", GoHomeMovement
+/// OnEnter 0x428ba0 [O]), against run 27 [R r27-16956]: Pocket at
+/// 57.164 s with the king at (106.73, 60.65); it stood until 57.85..58.10,
+/// walked to the nearest sewers door (116.22, 58.52) by about 61.1 s and was
+/// at another lair's door from 62.06..62.36 s (4.9..5.2 s on). Pocket 2 from
+/// that door (104.196 s): out by 105.86 s, not before 105.56 (1.36..1.66 s).
+#[test]
+fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
+    let Some((mut w, king)) = ratking_at(V2::new(106.73, 60.65)) else { return };
+    let doors: Vec<V2> = w.ents.values().filter(|e| e.alive && super::script::has_tag(e, "sewers")).filter_map(|e| e.door).collect();
+    assert_eq!(doors.len(), 4);
+    let near = V2::new(116.22, 58.52);
+    let at_door = |p: V2, d: V2| (p.x - d.x).abs() < 0.01 && (p.y - d.y).abs() < 0.01;
+    let mut pocket = |w: &mut World, start: V2| -> (Option<i64>, Option<i64>, i64, V2) {
+        let t0 = w.now();
+        super::script::pocket(w, &[king], "sewers", "sewers");
+        let (mut moved, mut arrived) = (None, None);
+        for _ in 0..(10_000 / TICK_MS) {
+            w.quant(TICK_MS);
+            let p = w.ents[&king].pos;
+            let dt = w.now() - t0;
+            if moved.is_none() && (p.x - start.x).hypot(p.y - start.y) > 0.05 {
+                moved = Some(dt);
+            }
+            if arrived.is_none() && at_door(p, near) {
+                arrived = Some(dt);
+            }
+            if (p.x - near.x).hypot(p.y - near.y) > 5.0 && (p.x - start.x).hypot(p.y - start.y) > 5.0 {
+                assert!(doors.iter().any(|d| at_door(p, *d)), "out at {p:?}, not a sewers door");
+                assert!(w.ents[&king].inside.is_some(), "put out while still going in");
+                return (moved, arrived, dt, p);
+            }
+        }
+        panic!("the king never came out");
+    };
+    let (moved, arrived, out, at) = pocket(&mut w, V2::new(106.73, 60.65));
+    let moved = moved.expect("the walk");
+    assert!((500..=1_000).contains(&moved), "walked {moved} ms on");
+    let arrived = arrived.expect("the nearest door");
+    assert!((3_500..=4_300).contains(&arrived), "at the door {arrived} ms on");
+    assert!((4_600..=5_500).contains(&out), "out {out} ms on");
+    // Out of the building after the fade back (UseBuildingTask's door fade).
+    for _ in 0..(3_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    assert!(w.ents[&king].inside.is_none(), "still inside");
+    // Pocket 2 from that door: the out draw may name the same lair (0x6c20d0
+    // does not leave the In lair out), so retry from the same spot.
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        assert!(tries < 10, "no Pocket left the lair");
+        // Where run 27's king stood at Pocket 2: 0.13 m off the door.
+        let door = if tries == 1 { at } else { w.ents[&king].pos };
+        let here = V2::new(door.x - 0.04, door.y - 0.12);
+        w.ents.get_mut(&king).unwrap().pos = here;
+        let t0 = w.now();
+        super::script::pocket(&mut w, &[king], "sewers", "sewers");
+        let mut out = None;
+        for _ in 0..(4_000 / TICK_MS) {
+            w.quant(TICK_MS);
+            let p = w.ents[&king].pos;
+            if out.is_none() && (p.x - here.x).hypot(p.y - here.y) > 5.0 {
+                out = Some(w.now() - t0);
+            }
+        }
+        if let Some(out) = out {
+            assert!((1_200..=2_000).contains(&out), "Pocket 2 out {out} ms on");
+            break;
+        }
+    }
+}
+
+/// A save in the middle of a Pocket (walking, then inside the lair)
+/// restores and runs on as the world that ran straight on.
+#[test]
+fn install_pocket_save_and_restore_mid_way() {
+    let Some((mut w, king)) = ratking_at(V2::new(106.73, 60.65)) else { return };
+    let vfs = Arc::new(m2_game::install::vfs().unwrap());
+    super::script::pocket(&mut w, &[king], "sewers", "sewers");
+    let pos = |x: &World| x.ents.values().map(|e| (e.id, e.pos.x.to_bits(), e.pos.y.to_bits(), e.inside)).collect::<Vec<_>>();
+    let mut saved = 0;
+    for _ in 0..(8_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        let walking = w.now() % 2_000 == 0 && saved == 0;
+        let inside = saved == 1 && w.ents[&king].inside.is_some();
+        if walking || inside {
+            saved += 1;
+            let mut r = World::restore(vfs.clone(), 0.0, &w.state().unwrap()).unwrap();
+            for _ in 0..(6_000 / TICK_MS) {
+                w.quant(TICK_MS);
+                r.quant(TICK_MS);
+            }
+            assert_eq!(w.rng, r.rng);
+            assert!(pos(&w) == pos(&r), "the restored world went astray (save {saved})");
+            if saved == 2 {
+                return;
+            }
+            // Back to a fresh Pocket for the inside save.
+            super::script::pocket(&mut w, &[king], "sewers", "sewers");
+        }
+    }
+    panic!("saved {saved} times");
+}
