@@ -481,8 +481,10 @@ fn main() -> Result<()> {
 /// What the loading screen shows for a launch.
 fn loadscr_what(vfs: &Vfs, gui: &Gui, l: &Launch) -> loadscr::What {
     match l {
-        // A campaign level: `#<level>_name` / `#<level>_desc` (0x62c6c0).
-        Launch::Map { campaign: Some((_, level)), .. } => loadscr::What::Mission { title: format!("#{level}_name"), description: format!("#{level}_desc"), campaign: true },
+        // A campaign level: `#<level>_name` and the briefing
+        // `#<level>_briefing` (Localization::GenerateBriefingKey 0x409cc0);
+        // `#<level>_desc` is a "Work in progress" stub [O, R run 44088].
+        Launch::Map { campaign: Some((_, level)), .. } => loadscr::What::Mission { title: format!("#{level}_name"), description: format!("#{level}_briefing"), campaign: true },
         Launch::Map { map, .. } => {
             let dir = if map.contains('/') { map.clone() } else { format!("map/single_missions/{map}") };
             let mi = world::mission_file(vfs, &dir);

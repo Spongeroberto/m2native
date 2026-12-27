@@ -843,7 +843,7 @@ mod tests {
         let mut found = 0;
         for c in m2_game::campaign::Campaign::all(&vfs) {
             for l in c.levels.iter().filter(|l| !l.movie_only) {
-                for k in [format!("#{}_name", l.name), format!("#{}_desc", l.name)] {
+                for k in [format!("#{}_name", l.name), format!("#{}_briefing", l.name)] {
                     match gui.loc.get(&k) {
                         Some(t) if !t.trim().is_empty() => found += 1,
                         _ => missing.push(format!("{}: {k}", c.name)),

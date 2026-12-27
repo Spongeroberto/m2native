@@ -262,12 +262,15 @@ function special(cmd) {
   // [O, REA]. Through m2ExecuteGUIAction there is no control, hence the
   // fault at 0x16ef. Here the control is the map window's descendant whose
   // tag is NAME, found by walking the children (+0x60/+0x64).
-  if ((m = /^mapbutton\s+(\S+)$/.exec(cmd))) {
-    const t = topWin();
+  // `mapbutton NAME [ROOT]`: ROOT (a control address from a dump, e.g. the
+  // CAMPAIGN_MAP panel) when the top window object is not a control; a
+  // ROOT that is itself the button is used as is when NAME is `@`.
+  if ((m = /^mapbutton\s+(\S+)(?:\s+(0x[0-9a-f]+))?$/.exec(cmd))) {
+    const t = m[2] ? { top: ptr(m[2]) } : topWin();
     const ts = Memory.alloc(0x20); strCtor(ts, Memory.allocUtf8String('tag'));
     const tagId = new NativeFunction(ptr(0x77bff0), 'int', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(ptr(0xb43c44), ts);
     const tagOf = (o) => { try { const tb = o.add(0x1720).readPointer(); if (tb.isNull()) return null; const po = tb.add(4 * tagId).readPointer(); return po.isNull() ? null : stdString(po.add(0x10)); } catch (e) { return null; } };
-    const q = [t.top]; const seen = new Set(); let hit = null, n = 0, tags = [];
+    const q = [t.top]; const seen = new Set(); let hit = m[1] === '@' ? t.top : null, n = 0, tags = [];
     while (q.length && !hit && n < 5000) {
       const o = q.shift(); if (seen.has(o.toString())) continue; seen.add(o.toString()); n++;
       const tg = tagOf(o); if (tg && tags.length < 40) tags.push(stdString(o.add(4)) + '=' + tg);
@@ -276,7 +279,7 @@ function special(cmd) {
     }
     if (!hit) return 'mapbutton ' + m[1] + ': no control with that tag among ' + n + ' (' + tags.join(' ') + ')';
     new NativeFunction(ptr(0x604b30), 'void', ['pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(ptr(0), ptr(0), ptr(0), hit);
-    return 'mapbutton ' + m[1] + ': ran 0x604b30 with ' + stdString(hit.add(4)) + ' ' + hit + '; top now ' + topWin().cls;
+    return 'mapbutton ' + m[1] + ': ran 0x604b30 with ' + stdString(hit.add(4)) + ' tag=' + tagOf(hit) + ' ' + hit + '; top now ' + topWin().cls;
   }
   // `herox NAME`: each living unit whose name holds NAME with its position
   // and the extender 0x415590 returns (the one 0x43d120 reads +0x20 of for

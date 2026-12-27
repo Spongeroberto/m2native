@@ -289,11 +289,13 @@ impl Dialog {
                 set(&mut self.win, "but_start", "active", Value::Bool(c.is_some()));
             }
             Kind::CampaignMap { campaign } => self.place_battles(gui, campaign),
-            // The level's `#<name>_name` and `#<name>_desc` texts (0x62c6c0) [O].
+            // The level's `#<name>_name` and its briefing `#<name>_briefing`
+            // (GenerateBriefingKey 0x409cc0; `#<name>_desc` is a "Work in
+            // progress" stub) [O; R run 44088 on the loading screen].
             Kind::Briefing { campaign, level } => {
                 if let Some(l) = self.campaigns.get(campaign).and_then(|c| c.levels.get(level)) {
                     let title = gui.loc.resolve(&format!("#{}_name", l.name)).to_owned();
-                    let desc = gui.loc.resolve(&format!("#{}_desc", l.name)).to_owned();
+                    let desc = gui.loc.resolve(&format!("#{}_briefing", l.name)).to_owned();
                     caption(&mut self.win, "win_title_text", &title);
                     caption(&mut self.win, "mission_description", &desc);
                     set(&mut self.win, "mission_description", "word_wrap", Value::Bool(true));
