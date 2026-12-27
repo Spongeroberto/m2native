@@ -39,7 +39,8 @@
 //   'st' / 'su' / 'gone' (main storage), 'ps' (path storage), 'tk' (castle
 //   units' and peasants' task starts and stops), 'rs' (Periodic random
 //   starts), 'sub' (infrequent quant subscriptions), 'bn' (unit boundary
-//   rebuilds): see their blocks below.
+//   rebuilds), 'an' / 'aq' / 'anf' (named units' animations): see their
+//   blocks below.
 //   {ev:"nq", t}   every quant's end up to game time MV_UNTIL ms, drawn or
 //      not, so the port can replay the game's frames.
 //   {ev:"mv", t, o, dt, before, after, fwd, moving, speed, mode}  each FootMover
@@ -594,6 +595,83 @@ try {
     },
   });
 } catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'ConstructBoundary', e: String(e) }) + '\n'); }
+// The named units' animations to AN_UNTIL ms (scene.dll, REA decompile
+// scene-anim/scene-anim2/scene-state): 'an' each eAnimationSystem::Operation
+// (0x10023d60, thiscall: tag, flags*, float, id*) with its entity (Owner of
+// the system's skeleton +0x20), the tag's name, the flag bits and the float;
+// 'aq' after each eAnimationSystem::Quant (0x10023a90) the system's animators
+// (+0x10..+0x14): vtable (scene-relative), tag, and for a state animator
+// (vt 0x1011bde8) frame +0x14 / speed +0x18, for a blend (vt 0x1011bc44)
+// time +0x40 / duration +0x44. 'anf' once: the ANM_* flag values.
+const AN_UNTIL = 12000;
+try {
+  const scm = Process.getModuleByName('scene.dll');
+  const owner = new NativeFunction(scm.getExportByName('?Owner@xBone@@YAPAVeEntity@xEntity@@PAVeBone@1@@Z'), 'pointer', ['pointer']);
+  const nm = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
+  const UNITS = /^(guard_veteran|peasant_male|peasant_female|taxer|boss_ogre|hero_elf)$/;
+  const tagStr = (rec) => {
+    for (const off of [0x0, 0x4, 0x8, 0xc, 0x10, 0x14]) {
+      try {
+        const o = rec.add(off);
+        const size = o.add(0x14).readU32(), cap = o.add(0x18).readU32();
+        if (size === 0 || size > 64 || cap < size || cap > 4096) continue;
+        const str = (cap >= 16 ? o.add(4).readPointer() : o.add(4)).readCString();
+        if (str && str.length === size && /^[\w\-. ]+$/.test(str)) return str;
+      } catch (x) { /* next */ }
+    }
+    return null;
+  };
+  const flags = {};
+  for (const x of scm.enumerateExports()) {
+    if (x.type === 'variable' && /ANM_/.test(x.name)) { try { flags[x.name] = x.address.readU32(); } catch (y) { /* none */ } }
+  }
+  out.write(JSON.stringify({ ev: 'anf', flags }) + '\n');
+  const ent = (sys) => { try { const sk = sys.add(0x20).readPointer(); if (sk.isNull()) return null; const e = owner(sk); if (e.isNull()) return null; const n = nm(e); return n && UNITS.test(n) ? [e, n] : null; } catch (x) { return null; } };
+  const VT_STATE = scm.base.add(0x11bde8), VT_BLEND = scm.base.add(0x11bc44);
+  const animators = (sys) => {
+    const a = [];
+    const b = sys.add(0x10).readPointer();
+    if (b.isNull()) return a;
+    for (let p = b, q = sys.add(0x14).readPointer(); !p.equals(q); p = p.add(4)) {
+      const an = p.readPointer();
+      const vt = an.readPointer();
+      let tag = null;
+      try { tag = tagStr(an.add(8).readPointer().add(4).readPointer()); } catch (x) { /* none */ }
+      if (vt.equals(VT_STATE)) a.push(['s', tag, an.add(0x14).readFloat(), an.add(0x18).readFloat()]);
+      else if (vt.equals(VT_BLEND)) a.push(['b', tag, an.add(0x40).readFloat(), an.add(0x44).readFloat()]);
+      else a.push([vt.sub(scm.base).toString(), tag]);
+    }
+    return a;
+  };
+  Interceptor.attach(scm.getExportByName('?Operation@eAnimationSystem@xBone@@QAEPAVeAnimator@2@ABVeTag@@ABUeAnimationFlags@2@MABV?$eNamedId@UeAnimationFlags@xBone@@K$0PPPPPPPP@@@@Z'), {
+    onEnter(args) {
+      this.r = null;
+      const tn = now();
+      if (tn < 0 || tn > AN_UNTIL) return;
+      const sys = this.context.ecx;
+      const en = ent(sys);
+      if (!en) return;
+      let tag = null;
+      try { tag = tagStr(args[0].readPointer()); } catch (x) { /* none */ }
+      this.r = { sys, tn, e: en[0].toString(), n: en[1], tag, f: args[1].readU32(), x: this.context.esp.add(12).readFloat() };
+    },
+    onLeave() {
+      if (!this.r) return;
+      const r = this.r;
+      try { out.write(JSON.stringify({ ev: 'an', t: r.tn, e: r.e, n: r.n, tag: r.tag, f: r.f, x: r.x, after: animators(r.sys) }) + '\n'); } catch (x) { out.write(JSON.stringify({ ev: 'err', at: 'an', e: String(x) }) + '\n'); }
+    },
+  });
+  Interceptor.attach(scm.getExportByName('?Quant@eAnimationSystem@xBone@@MAEXXZ'), {
+    onEnter() { this.sys = this.context.ecx; },
+    onLeave() {
+      const tn = now();
+      if (tn < 0 || tn > AN_UNTIL) return;
+      const en = ent(this.sys);
+      if (!en) return;
+      try { out.write(JSON.stringify({ ev: 'aq', t: tn, e: en[0].toString(), n: en[1], a: animators(this.sys) }) + '\n'); } catch (x) { out.write(JSON.stringify({ ev: 'err', at: 'aq', e: String(x) }) + '\n'); }
+    },
+  });
+} catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'anim', e: String(e) }) + '\n'); }
 out.write(JSON.stringify({ ev: 'sites', n: readers.length, bad, by }) + '\n');
 out.flush();
 send({ loadsteps: readers.length, bad: bad.length, by, counter: lastC, t: now() });

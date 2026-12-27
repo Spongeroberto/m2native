@@ -154,6 +154,15 @@ pub struct DefData {
     /// with VA_NONE, scene.dll 0x10091ce0), model space in the bind pose,
     /// the def scale applied: see [`boundary_points`].
     pub boundary: Vec<[f32; 3]>,
+    /// A unit's skeleton, clips and volumes for its posed boundary box
+    /// ([`super::pose`]).
+    pub pose: Option<Rc<super::pose::PoseModel>>,
+    /// Its `zones` extender comes before its `FSM.AnimationsFSM` (the
+    /// order the entity quants its extenders, [`Defs::quant_slots`]): its
+    /// box is made before the FSM's requests of the quant.
+    pub zones_first: bool,
+    /// A `creatures_anim` extender's block and clips ([`super::creatures`]).
+    pub creature: Option<Rc<super::creatures::CreatureDef>>,
     /// The def has a `zones` extender, so the entity has its own area in
     /// the scene storage (eZones; see m2_sim::storage).
     pub has_zones: bool,
@@ -406,38 +415,50 @@ pub fn boundary_points_posed(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32, 
     let k = m2_world::Matrix34 { rows: [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]], pos: [0.0; 3] };
     let mut out = Vec::new();
     for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
-        let child = |name: &str| v.children().find(|c| c.name.eq_ignore_ascii_case(name));
-        let bone = child("bone").and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("");
-        let mut local = m2_world::Matrix34::IDENTITY;
-        if let Some(f) = child("matrix34").map(floats).filter(|f| f.len() >= 12) {
-            local.rows = [[f[0], f[1], f[2]], [f[3], f[4], f[5]], [f[6], f[7], f[8]]];
-            local.pos = [f[9], f[10], f[11]];
-        } else if let Some(f) = child("position").map(floats).filter(|f| f.len() >= 3) {
-            local.pos = [f[0], f[1], f[2]];
-        }
+        let bone = v.children().find(|c| c.name.eq_ignore_ascii_case("bone")).and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("");
         let bw = sk.find(bone).and_then(|i| world.get(i).copied()).unwrap_or(m2_world::Matrix34::IDENTITY);
-        let frame = local.then(&bw).then(&k);
-        let mut pts: Vec<[f32; 3]> = Vec::new();
-        if let Some(b) = child("box").map(floats).filter(|b| b.len() >= 3) {
-            let h = [b[0] * 0.5, b[1] * 0.5, b[2] * 0.5];
-            pts.extend((0..8).map(|i| [if i & 1 == 0 { -h[0] } else { h[0] }, if i & 2 == 0 { -h[1] } else { h[1] }, if i & 4 == 0 { -h[2] } else { h[2] }]));
-        } else if let Some(c) = child("cylinder").map(floats).filter(|c| c.len() >= 2) {
-            let (r, h) = (c[0], c[1] * 0.5);
-            for i in (0..10).rev() {
-                let a = (i as f32 * 0.62831855f32) as f64;
-                let (sn, cs) = a.sin_cos();
-                let (x, y) = ((r as f64 * cs) as f32, (r as f64 * sn) as f32);
-                pts.push([x, y, -h]);
-                pts.push([x, y, h]);
-            }
-        } else if let Some(r) = child("sphere").map(floats).and_then(|f| f.first().copied()) {
-            pts.extend([[r, 0.0, 0.0], [-r, 0.0, 0.0], [0.0, r, 0.0], [0.0, -r, 0.0], [0.0, 0.0, r], [0.0, 0.0, -r]]);
-        } else if let Some(p) = child("polyhedron").and_then(|c| c.value(0)).and_then(Value::as_str).and_then(m2_game::buildings::spawn::effects::Polyhedron::from_hex) {
-            pts.extend(p.verts);
-        }
-        out.extend(pts.into_iter().map(|p| frame.transform(p)));
+        let frame = volume_frame(v).then(&bw).then(&k);
+        out.extend(boundary_points_of(v).into_iter().map(|p| frame.transform(p)));
     }
     out
+}
+
+/// A model volume's own frame (`matrix34`, or `position` alone).
+pub fn volume_frame(v: &m2_sdl::Node) -> m2_world::Matrix34 {
+    let child = |name: &str| v.children().find(|c| c.name.eq_ignore_ascii_case(name));
+    let mut local = m2_world::Matrix34::IDENTITY;
+    if let Some(f) = child("matrix34").map(floats).filter(|f| f.len() >= 12) {
+        local.rows = [[f[0], f[1], f[2]], [f[3], f[4], f[5]], [f[6], f[7], f[8]]];
+        local.pos = [f[9], f[10], f[11]];
+    } else if let Some(f) = child("position").map(floats).filter(|f| f.len() >= 3) {
+        local.pos = [f[0], f[1], f[2]];
+    }
+    local
+}
+
+/// A model volume's boundary points in its own frame (see
+/// [`boundary_points`]).
+pub fn boundary_points_of(v: &m2_sdl::Node) -> Vec<[f32; 3]> {
+    let child = |name: &str| v.children().find(|c| c.name.eq_ignore_ascii_case(name));
+    let mut pts: Vec<[f32; 3]> = Vec::new();
+    if let Some(b) = child("box").map(floats).filter(|b| b.len() >= 3) {
+        let h = [b[0] * 0.5, b[1] * 0.5, b[2] * 0.5];
+        pts.extend((0..8).map(|i| [if i & 1 == 0 { -h[0] } else { h[0] }, if i & 2 == 0 { -h[1] } else { h[1] }, if i & 4 == 0 { -h[2] } else { h[2] }]));
+    } else if let Some(c) = child("cylinder").map(floats).filter(|c| c.len() >= 2) {
+        let (r, h) = (c[0], c[1] * 0.5);
+        for i in (0..10).rev() {
+            let a = (i as f32 * 0.62831855f32) as f64;
+            let (sn, cs) = a.sin_cos();
+            let (x, y) = ((r as f64 * cs) as f32, (r as f64 * sn) as f32);
+            pts.push([x, y, -h]);
+            pts.push([x, y, h]);
+        }
+    } else if let Some(r) = child("sphere").map(floats).and_then(|f| f.first().copied()) {
+        pts.extend([[r, 0.0, 0.0], [-r, 0.0, 0.0], [0.0, r, 0.0], [0.0, -r, 0.0], [0.0, 0.0, r], [0.0, 0.0, -r]]);
+    } else if let Some(p) = child("polyhedron").and_then(|c| c.value(0)).and_then(Value::as_str).and_then(m2_game::buildings::spawn::effects::Polyhedron::from_hex) {
+        pts.extend(p.verts);
+    }
+    pts
 }
 
 /// The `visible` and `contact` abilities the def's `volumes` extender
@@ -730,6 +751,11 @@ impl Defs {
     fn load(&self, vfs: &Vfs, name: &str) -> Option<DefData> {
         let path = self.index.path(name)?.to_owned();
         let def = EntityDef::load(vfs, &path, self.rpg.as_ref()).ok()?;
+        let zones_first = {
+            let slots = self.quant_slots(vfs, name);
+            let at = |q: QuantSlot| slots.iter().position(|s| *s == q);
+            matches!((at(QuantSlot::Zones), at(QuantSlot::Anims)), (Some(z), Some(a)) if z < a)
+        };
         let dir = path.rsplit_once('/').map_or("", |p| p.0).to_owned();
         let stem = path.rsplit('/').next().unwrap_or("").trim_end_matches(".def").to_owned();
         let mdl = vfs.read(&format!("{dir}/{stem}.mdl")).ok().and_then(|d| m2_sdl::parse(&d).ok());
@@ -743,6 +769,7 @@ impl Defs {
         let mut chest_point = None;
         let mut doors: Vec<(i64, [f32; 3])> = Vec::new();
         let mut obstacles_raw = Vec::new();
+        let pose_model = mdl.as_ref().filter(|_| def.mover.is_some()).and_then(|doc| super::pose::PoseModel::load(vfs, &def, &dir, doc, scale)).map(Rc::new);
         let (obstacles, door) = match &mdl {
             Some(doc) => {
                 let sk = Skeleton::parse(doc);
@@ -938,6 +965,9 @@ impl Defs {
             build_ext_raw,
             sel_volumes: volumes,
             boundary,
+            pose: pose_model,
+            zones_first,
+            creature: super::creatures::CreatureDef::load(vfs, &def, self.rpg.as_ref()).map(Rc::new),
             has_zones: def.component("zones").is_some(),
             bones,
             door,

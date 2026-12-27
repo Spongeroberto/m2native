@@ -1635,6 +1635,7 @@ dependencies = [
  "chrono",
  "flate2",
  "glam",
+ "m2-anim",
  "m2-audio",
  "m2-def",
  "m2-game",

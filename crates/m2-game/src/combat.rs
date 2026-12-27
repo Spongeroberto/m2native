@@ -412,6 +412,8 @@ pub struct IdleClip {
     pub speed: f32,
     /// The entry's `count` weight (1 when absent).
     pub count: f32,
+    /// The clip's name (its `.anm` stem, lower case).
+    pub name: String,
 }
 
 /// The `idle_default` work state when it is `{looped}` and `{random}` (62
@@ -422,6 +424,11 @@ pub struct IdleClip {
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdleAnims {
     pub pose: f32,
+    /// `idle_default` is `random`: each start draws its clip; otherwise
+    /// it plays its first clip again at each end, with no draw [R
+    /// anim13-13568: the peasant women's `idle` starts and the run's
+    /// draws].
+    pub random: bool,
     pub clips: Vec<IdleClip>,
 }
 
@@ -431,9 +438,10 @@ impl IdleAnims {
         let work = |name: &str| fsm.children().find(|c| c.name.eq_ignore_ascii_case("StateWork") && c.value(0).and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name)));
         let idle = work("idle_default")?;
         let has = |k: &str| idle.children().any(|c| c.name.eq_ignore_ascii_case(k));
-        if !has("random") || !has("looped") {
+        if !has("looped") {
             return None;
         }
+        let random = has("random");
         let dir = def.path.rsplit_once('/').map_or("", |p| p.0);
         let mut binary = HashMap::new();
         for sk in def.components("Skeleton") {
@@ -455,18 +463,21 @@ impl IdleAnims {
             if fc == 0 {
                 continue;
             }
-            clips.push(IdleClip { last: fc - 1, fps: clip_fps(cs), speed: sdl_f(e, "speed").unwrap_or(1.0) as f32, count: sdl_f(e, "count").unwrap_or(1.0) as f32 });
+            clips.push(IdleClip { last: fc - 1, fps: clip_fps(cs), speed: sdl_f(e, "speed").unwrap_or(1.0) as f32, count: sdl_f(e, "count").unwrap_or(1.0) as f32, name: key.clone() });
         }
         if clips.is_empty() {
             return None;
         }
         let pose = work("pose_to_idle_default").and_then(|w| w.children().find(|c| c.name.eq_ignore_ascii_case("AnimName"))).and_then(|e| sdl_f(e, "speed")).unwrap_or(0.0) as f32;
-        Some(IdleAnims { pose, clips })
+        Some(IdleAnims { pose, random, clips })
     }
 
     /// StartAnim's pick (0x4c87b0): one synced draw, `((s >> 8) % 100) *
     /// 0.01` against the cumulative weights; `None` past the last [O].
     pub fn pick(&self, rng: &mut m2_sim::num::Lcg) -> Option<usize> {
+        if !self.random {
+            return (!self.clips.is_empty()).then_some(0);
+        }
         let r = ((rng.next_raw() >> 8) % 100) as f64 * 0.01;
         let total: f64 = self.clips.iter().map(|c| c.count as f64).sum();
         let mut cum = 0.0;

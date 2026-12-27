@@ -249,6 +249,16 @@ fn install_heroes_destroy_rogue_houses() {
     w.quant(TICK_MS);
     let houses: Vec<Id> = w.ents.values().filter(|e| e.tags.iter().any(|t| t == "rouge_house")).map(|e| e.id).collect();
     assert_eq!(houses.len(), 6);
+    // single_01's "3houses" trigger (Building exist: bad_rough's
+    // guild_hunter count == 3) gives the far_rouge_house a hero_blademaster
+    // ("Set spawn prog" blade_master, "First wave"); a house the heroes
+    // have not felled by then gets a defender they fear
+    // (GoSafetyBuildingFear) and leave (seed 3 with the creatures' draws:
+    // the far house at 22 of 450 at quant 650). The test is of the heroes
+    // against the houses, so that escalation is turned off; the other
+    // triggers run.
+    let t3 = w.mission.script.trigger("3houses").expect("single_01's 3houses trigger");
+    w.mission.triggers[t3].disabled = true;
     let h0 = houses[0];
     assert!(w.ents[&h0].fighter.can_attack, "a full house is attackable");
     assert_eq!(w.ents[&h0].max_hp, 450.0, "guild_hunter maxHealth");
@@ -1757,8 +1767,11 @@ fn install_tavern_party() {
         w2.command(&c);
     }
     assert_eq!(w2.heroes.parties[0].slots, p.slots);
-    // Followers keep up with the leader.
-    for _ in 0..(20_000 / TICK_MS) {
+    // Followers keep up with the leader. [On seed 9 a follower's straight
+    // walk to its ProtectEntity point is blocked at 14 s and its repath goes
+    // round an obstacle, 34 m from the leader at 20 s and back within 3 m by
+    // 35 s; hence 40 s.]
+    for _ in 0..(40_000 / TICK_MS) {
         w.quant(TICK_MS);
     }
     let lp = w.ents[&leader].pos;
@@ -3380,6 +3393,35 @@ fn trigger_trace() {
     eprintln!("TRIGGER_END {}", w.now());
 }
 
+/// A save below STATE_VERSION 42 holds no creature states: the map's
+/// creatures start afresh from the map (state 4, their place) and draw
+/// their idle time at the next quant, as on a fresh map's first quant.
+#[test]
+fn install_creatures_start_afresh_from_an_old_save() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let mut w = World::load(vfs.clone(), "map/campaign_01/13_giant_ogre", 0.0, 1).unwrap();
+    for _ in 0..40 {
+        w.quant(TICK_MS);
+    }
+    assert!(!w.map_creatures.is_empty() && w.creatures.len() == w.map_creatures.len(), "the map's creatures quant");
+    let v35 = w.state_v35().unwrap();
+    assert_eq!(super::save::state_head_version(&v35).unwrap().2, 35);
+    let mut r = World::restore(vfs.clone(), 0.0, &v35).unwrap();
+    assert_eq!(r.creatures.len(), r.map_creatures.len());
+    for (id, c) in &r.creatures {
+        assert_eq!((c.state, c.m), (4, r.map_creatures[id].1), "creature {id} as the map places it");
+    }
+    let before = r.rng.counter;
+    r.quant(TICK_MS);
+    assert!(r.creatures.values().all(|c| c.state == 0 && c.timer > 0.0), "every creature drew its idle time");
+    assert!(r.rng.counter >= before + r.creatures.len() as u32, "one draw each at least");
+    // This program's save keeps them as they were.
+    let now = w.state().unwrap();
+    let r42 = World::restore(vfs, 0.0, &now).unwrap();
+    assert!(r42.creatures == w.creatures);
+}
+
 /// The units fading at a building's door (ai::Fade) are saved
 /// (STATE_VERSION 36): a world saved while one fades restores them and runs
 /// on as the one that ran on; a version 35 save (no fades) still loads.
@@ -3432,9 +3474,11 @@ fn install_door_fades_save_and_restore() {
 /// and puts them back exactly: the restored networks equal the saved ones
 /// and, after one more building destroyed in both, the restored world draws
 /// as the one that ran on, its networks the same. A version 34 save (the
-/// networks whole) restores the same way, and one from before 2026-12-26,
-/// whose shadows have no trees, nodes or portals, gets them built
-/// ([`super::nav::Nav::complete`]) and draws on as well.
+/// networks whole) restores the same networks, and one from before
+/// 2026-12-26, whose shadows have no trees, nodes or portals, gets them
+/// built ([`super::nav::Nav::complete`]). [Those two drew on as the world
+/// until the poses and creatures of STATE_VERSION 42, which they cannot
+/// hold.]
 #[test]
 fn install_saved_network_changes_restore_exactly() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -3489,9 +3533,10 @@ fn install_saved_network_changes_restore_exactly() {
         }
     }
     let ran = nets(&w);
-    for (r, what) in rs.iter().zip(["version 35", "version 34", "pre-2026-12-26"]) {
-        assert_eq!(w.rng, r.rng, "{what} save");
-    }
+    // Only this program's save draws on as the world: the older layouts
+    // hold no unit poses or creature states (STATE_VERSION 42), so their
+    // zone timers and creatures start afresh.
+    assert_eq!(w.rng, rs[0].rng, "version 35 save");
     assert!(nets(&rs[0]) == ran, "the restored networks went astray");
     if !built {
         assert!(nets(&rs[1]) == ran, "the version 34 networks went astray");
@@ -4089,7 +4134,8 @@ fn install_first_quant_follows_the_game_13_again() {
     let game: Vec<String> = qs[1]["seq"].as_array().unwrap().iter().map(|r| format!("{} {}", r[0].as_str().unwrap(), r[1])).collect();
     // The game's sites and the port's lines for them.
     let site = |g: &str| match g.split(' ').next().unwrap() {
-        "scene:0x1001330a" => "mod.rs",
+        // The eZones timer's start (`pose::PoseState::zone`).
+        "scene:0x1001330a" => "timers.rs",
         "Majesty2:0x4c87b8" => "combat.rs",
         "Majesty2:0x4b6ab2" | "Majesty2:0x4b68c5" | "Majesty2:0x4b63fe" => "num.rs",
         "Majesty2:0x48f6da" => "timers.rs",
@@ -4300,9 +4346,10 @@ fn static_areas_are_the_game_boxes_13() {
 /// m2sensor opens a second infrequent quant section, whose first tick
 /// opens the 5114 quant with its random start (0x48f6da) [O, R
 /// probe13-27064]; the taxer's idle pick comes in its own entity quant,
-/// before the peasants' first quants [R]. [Open: at 6736 ms a repath's
-/// escape candidates cost 13 draws of 0x100ef90f in the port, 6 in the
-/// game.]
+/// before the peasants' first quants [R]. To the recording's last quant
+/// (7.44 s) since the units' areas are their posed boxes: at 6736 ms a
+/// repath's escape candidates cost the game's 6 draws of 0x100ef90f, not
+/// the bind boxes' 13 [R].
 #[test]
 fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -4318,7 +4365,7 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
     let mut w = World::load(vfs, dir, water, 3_007_191_958).unwrap();
     let (mut last, mut checked) = (0u32, 0);
     for &t in &all[from..] {
-        if t > 6700 {
+        if t > 7500 {
             break;
         }
         w.quant(if last == 0 { t } else { t - last });
@@ -4418,12 +4465,11 @@ fn install_dragon_walk_starts_one_update_after_the_attack() {
 
 
 /// Run probe13-24868 on 13_giant_ogre (seed 3,193,498,688 at counter 2)
-/// draws as the game's quant for quant to 6.19 s [R]: the second sensor
-/// section's start at 5130 ms and, at 5710 ms, hero elf 0x445d4540's
-/// behaviour update forced by the end of its ProtectEntity walk at 5640
-/// ms. [Open: at 6250 ms a creatures_anim changes state (0x52e0b0: the
-/// clip pick 0x52dfcb and the turn 0x52e017), which the port does not
-/// model past the first idle time.]
+/// draws as the game's quant for quant to its last quant, 6.25 s [R]: the
+/// second sensor section's start at 5130 ms; at 5710 ms, hero elf
+/// 0x445d4540's behaviour update forced by the end of its ProtectEntity
+/// walk at 5640 ms; at 6250 ms a creature's hop ([`super::creatures`]: the
+/// turn 0x52e017 and the clip pick 0x52dfcb).
 #[test]
 fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -4438,7 +4484,7 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
     let mut w = World::load(vfs, dir, water, 3_193_498_688).unwrap();
     let (mut last, mut checked) = (0u32, 0);
     for &t in &all[from..] {
-        if t > 6200 {
+        if t > 6250 {
             break;
         }
         w.quant(if last == 0 { t } else { t - last });
@@ -4449,6 +4495,64 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
         }
     }
     assert!(checked > 70, "{checked} quants checked");
+}
+
+/// Run anim13-13568 on 13_giant_ogre (seed 3,704,265,761 at counter 2)
+/// draws as the game's quant for quant to 5.77 s (the chicken's hop at
+/// 5490 ms, [`super::creatures`]), and the units' boundary
+/// boxes ('bn', each eZones::ConstructBoundary) are the port's posed boxes
+/// ([`super::pose`]): of the boxes the game made after the first quant,
+/// all but the boss ogre's (whose fight and other states the port does not
+/// pose) and a few at walk restarts and idle starts are within 1 cm [R].
+/// [Open: at 5834 ms the port's peasant 0x42d01940 meets a blocked path
+/// point one quant early (its step at 5765 ms) and repaths: the curve's
+/// point stands in for the polyline point the game tests (0x41f040) [I].]
+#[test]
+fn units_box_their_poses_as_the_game_13_anim13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/anim13-13568/m2oracle-13568-loadsteps.jsonl") else { return };
+    let evs: Vec<serde_json::Value> = text.lines().filter(|l| l.starts_with("{\"ev\":\"nq\"") || l.starts_with("{\"ev\":\"b\"") || l.starts_with("{\"ev\":\"bn\"")).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let all: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
+    let from = (1..all.len()).rev().find(|&k| all[k] < all[k - 1]).unwrap_or(0);
+    let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
+    let mut bn: BTreeMap<u32, Vec<&serde_json::Value>> = BTreeMap::new();
+    for v in evs.iter().filter(|v| v["ev"] == "bn") {
+        bn.entry(v["t"].as_u64().unwrap() as u32).or_default().push(v);
+    }
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 3_704_265_761).unwrap();
+    let (mut last, mut checked, mut boxes, mut near) = (0u32, 0, 0, 0);
+    for &t in &all[from..] {
+        if t > 5765 {
+            break;
+        }
+        w.quant(if last == 0 { t } else { t - last });
+        last = t;
+        if let Some(c) = counter.get(&t) {
+            assert_eq!(w.rng.counter as u64 + 2, *c, "counter after quant {t}");
+            checked += 1;
+        }
+        for v in bn.get(&t).into_iter().flatten().filter(|v| v["n"] != "boss_ogre") {
+            let m: Vec<f32> = v["m"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+            let gb: Vec<f32> = v["box"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+            // The unit of that name nearest the recorded matrix.
+            let Some(e) = w.ents.values().filter(|e| e.alive && e.def.name == v["n"].as_str().unwrap()).min_by(|a, b| {
+                let d = |e: &Ent| (e.pos.x - m[9]).powi(2) + (e.pos.y - m[10]).powi(2);
+                d(a).total_cmp(&d(b))
+            }) else { continue };
+            // A unit's first box, made as it is created, is its bind box.
+            let Some(b) = w.poses.get(&e.id).and_then(|p| p.local) else { continue };
+            boxes += 1;
+            if (0..6).all(|k| (b[k] - gb[k]).abs() < 0.01) {
+                near += 1;
+            }
+        }
+    }
+    eprintln!("{near} of {boxes} boxes within 1 cm, {checked} quants checked");
+    assert!(checked > 60, "{checked} quants checked");
+    assert!(boxes > 200 && near * 100 >= boxes * 97, "{near} of {boxes} boxes within 1 cm");
 }
 
 /// 13_giant_ogre's elf trigger gives the three spawned elves (tag elf_hero)

@@ -71,6 +71,13 @@ pub struct StaticArea {
     pub b: [f32; 4],
 }
 
+/// The world matrix of a map entity placed by its own position (not a
+/// piece), as [`static_areas`] gives it.
+pub fn placed(e: &m2_world::Entity, d: &DefData, ground: &dyn Fn(f32, f32, Option<&str>) -> f32) -> Option<Matrix34> {
+    let [x, y] = e.xy?;
+    Some(relative(e, d).matrix(ground(x, y, e.constrain.as_deref())))
+}
+
 /// The areas of the map's entities that are not units.
 pub fn static_areas(all: &Instances, defs: &mut Defs, vfs: &m2_vfs::Vfs, ground: &dyn Fn(f32, f32, Option<&str>) -> f32) -> Vec<StaticArea> {
     let by_id: HashMap<i64, usize> = all.entities.iter().enumerate().filter_map(|(i, e)| e.id.map(|id| (id, i))).collect();

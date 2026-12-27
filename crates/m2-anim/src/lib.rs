@@ -210,9 +210,10 @@ impl Clip {
     }
 
     /// Bone-local translation and rotation (quaternion x, y, z, w) of track
-    /// `bone` at `frame`, interpolated linearly between its keys (provisional:
-    /// the engine's interpolation is not traced yet). `None` where the track
-    /// has no data.
+    /// `bone` at `frame`: between the keys at or before and after it, with
+    /// `s = (frame - a) / (b - a)`, the rotation slerped and the translation
+    /// lerped (eStateAnimator apply, scene.dll 0x1001ed00 [O]). `None` where
+    /// the track has no data.
     pub fn sample(&self, bone: usize, frame: f32) -> (Option<[f32; 3]>, Option<[f32; 4]>) {
         let Some(t) = self.tracks.get(bone).filter(|t| !t.is_empty()) else { return (None, None) };
         let i = t.partition_point(|k| k.0 <= frame);
@@ -229,16 +230,30 @@ impl Clip {
             (x, y) => x.or(y),
         };
         let rot = match (a.2, b.2) {
-            (Some(x), Some(mut y)) => {
-                if x.iter().zip(&y).map(|(p, q)| p * q).sum::<f32>() < 0.0 {
-                    y = y.map(|v| -v);
-                }
-                let q: [f32; 4] = std::array::from_fn(|k| x[k] + (y[k] - x[k]) * s);
-                let n = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
-                Some(q.map(|v| v / n))
-            }
+            (Some(x), Some(y)) => Some(slerp(x, y, s)),
             (x, y) => x.or(y),
         };
         (tr, rot)
     }
+}
+
+/// Spherical interpolation of unit quaternions (x, y, z, w) the short way
+/// round, `w` from `a` (0) to `b` (1); nearly equal ones are lerped and
+/// normalised [I: the math library's `Quaternion::Slerp` is not traced].
+pub fn slerp(a: [f32; 4], mut b: [f32; 4], w: f32) -> [f32; 4] {
+    let mut d: f32 = (0..4).map(|k| a[k] * b[k]).sum();
+    if d < 0.0 {
+        d = -d;
+        b = b.map(|v| -v);
+    }
+    let (ka, kb) = if d > 0.9999 {
+        (1.0 - w, w)
+    } else {
+        let th = d.min(1.0).acos();
+        let sn = th.sin();
+        (((1.0 - w) * th).sin() / sn, (w * th).sin() / sn)
+    };
+    let q: [f32; 4] = std::array::from_fn(|k| a[k] * ka + b[k] * kb);
+    let n = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
+    q.map(|v| v / n)
 }

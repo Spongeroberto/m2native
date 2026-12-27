@@ -35,6 +35,8 @@ pub mod nav;
 pub mod navsave;
 pub mod orders;
 pub mod orignodes;
+pub mod creatures;
+pub mod pose;
 pub mod origsave;
 pub mod origwrite;
 pub mod quest;
@@ -806,6 +808,10 @@ pub struct World {
     /// The map's entities' own areas in the scene storage, units left out
     /// (`areas::static_areas`; map data, not saved).
     pub static_areas: Vec<areas::StaticArea>,
+    /// The map's creatures (`creatures_anim`) as the map places them: def
+    /// and matrix by map id (map data, not saved; a save below version 42
+    /// starts them afresh from it).
+    pub map_creatures: BTreeMap<Id, (String, [f32; 12])>,
     /// The trees' map heights (0x41b6d0 measures in 3-D; not saved).
     pub tree_z: HashMap<i64, f32>,
     /// Map scenery (not kept as entities) of the raws the zone randomizer
@@ -823,6 +829,12 @@ pub struct World {
     /// The m2sensors' InfrequentQuantManager game-time sections
     /// ([`SensorSection`], saved from STATE_VERSION 41).
     pub sensors: Vec<SensorSection>,
+    /// The units' poses and boundary boxes ([`pose::PoseState`], saved
+    /// from STATE_VERSION 42).
+    pub poses: BTreeMap<Id, pose::PoseState>,
+    /// The `creatures_anim` extenders' states ([`creatures::Creature`],
+    /// saved from STATE_VERSION 42).
+    pub creatures: BTreeMap<Id, creatures::Creature>,
     /// Trade-post markers (`place_tradepost`): taken by a building put on
     /// one (0x430b90), put back when a trade post dies (0x670430) (saved).
     pub markers: Vec<markers::Marker>,
@@ -841,16 +853,21 @@ pub struct SensorSection {
     pub started: bool,
 }
 
-/// A unit the AnimationsFSM idles: alive, outside, on the ground, legs
-/// idle (300 ms after a move ended, FootAnimFoot 0x420320/0x420540 [O]),
-/// not swinging or repairing.
+/// A unit the AnimationsFSM idles: alive, on the ground, legs idle (300
+/// ms after a move ended, FootAnimFoot 0x420320/0x420540 [O]), not
+/// swinging or repairing. A unit inside a building idles on [R
+/// anim13-13568: peasant_female 0x42d01e80, in the guild from 3.2 s, plays
+/// its idle clip on and starts it again at 8229 ms].
 fn idle_standing(e: &Ent, u: &Unit, repairing: bool) -> bool {
-    e.alive && e.inside.is_none() && u.flight.is_none() && !u.motion.moving && !u.motion.is_moving() && u.motion.legs_idle() && e.fighter.swing.is_none() && !repairing
+    e.alive && u.flight.is_none() && !u.motion.moving && !u.motion.is_moving() && u.motion.legs_idle() && e.fighter.swing.is_none() && !repairing
 }
 
 /// Subscribe (0x48f450) joins a section of the same interval with
 /// `0 < count < 16` [O].
 pub const SENSOR_SECTION_MAX: usize = 16;
+
+/// eZones::Quant's timer period, seconds (0x10097d88) [O].
+pub const ZONE_PERIOD: f32 = 0.15;
 
 /// A felled map tree (0x65d850): when, and the spin its body got.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -1197,11 +1214,20 @@ impl World {
             load_order.push(id as Id);
             ents.insert(id as Id, ent);
         }
-        let static_areas = areas::static_areas(&all, &mut defs, &vfs, &|x, y, c| match c.map(str::to_ascii_lowercase).as_deref() {
+        let map_ground = |x: f32, y: f32, c: Option<&str>| match c.map(str::to_ascii_lowercase).as_deref() {
             Some("water") => water,
             Some("zero") => 0.0,
             _ => heightmap.ground(x, y),
-        });
+        };
+        let static_areas = areas::static_areas(&all, &mut defs, &vfs, &map_ground);
+        // The map's creatures (`creatures_anim`): their defs and matrices.
+        let mut map_creatures = BTreeMap::new();
+        for e in &all.entities {
+            let Some(d) = defs.get(&vfs, &e.def).filter(|d| d.creature.is_some()) else { continue };
+            if let (Some(id), Some(m)) = (e.id, areas::placed(e, &d, &map_ground)) {
+                map_creatures.insert(id as Id, (e.def.clone(), creatures::to12(&m)));
+            }
+        }
         // The synced generator: the level-load draws come first, from a
         // counter of 0 (missions.md §8.2): the grass clearing of the map's
         // buildings and the path network's BSP [O]; their order here [I].
@@ -1425,7 +1451,12 @@ impl World {
             grass,
             rng_std: Lcg::new(seed.rotate_left(13) ^ 0x9e37_79b9),
             task_rng: Lcg::new(seed.rotate_left(7) ^ 0x7f4a_7c15),
-            load_tail: LoadTail { triggers: trigger_node.as_ref().map_or(0, |n| n.children().filter(|c| c.name != "##").count() as u32), entities, units_from: (max_id as Id).saturating_add(1) },
+            load_tail: LoadTail {
+                triggers: trigger_node.as_ref().map_or(0, |n| n.children().filter(|c| c.name != "##").count() as u32),
+                creatures: map_creatures.clone(),
+                entities,
+                units_from: (max_id as Id).saturating_add(1),
+            },
             tag_rank: tag_order.iter().enumerate().map(|(i, id)| (*id as Id, i as u32)).collect(),
             ents,
             // Behaviour ports carry 16-bit object ids, as the game's do.
@@ -1490,12 +1521,15 @@ impl World {
             permits,
             trees,
             static_areas,
+            map_creatures: map_creatures.clone(),
             tree_z,
             drag_props,
             tree_kind,
             felled: Default::default(),
             fades: BTreeMap::new(),
             sensors: Vec::new(),
+            poses: BTreeMap::new(),
+            creatures: BTreeMap::new(),
             markers: tp_markers,
         };
         // Each map building ran WoodCutter as it entered the world (notify 7).
@@ -2089,11 +2123,22 @@ impl World {
         let think: Vec<Id> = ids.iter().copied().filter(|id| !early.contains(id)).collect();
         // Guard towers' behaviours quant with them, in id (load) order [I];
         // so do the first quants of entities made since the last quant.
+        // So do the creatures (`creatures_anim`), in the quant list's order.
         let towers: Vec<Id> = self.ents.iter().filter(|(i, e)| **i < new_from && e.alive && (e.quanted && tower_behaviour(&e.def).is_some() || !e.quanted && e.unit.is_none()) && !early.contains(i)).map(|(i, _)| *i).collect();
-        let mut all: Vec<Id> = think.iter().chain(&towers).copied().collect();
+        let mut all: Vec<Id> = think.iter().chain(&towers).chain(self.creatures.keys().filter(|i| !early.contains(i))).copied().collect();
         all.sort_unstable();
         let mut firsts = Vec::new();
         for id in all {
+            if let Some(mut c) = self.creatures.remove(&id) {
+                // A map creature (no entity of the port's).
+                if let Some(d) = self.defs.get(&self.vfs, &c.def).and_then(|d| d.creature.clone()) {
+                    let mut rng = std::mem::replace(&mut self.rng, Lcg::new(0));
+                    creatures::quant(&d, &mut c, &CreatureGround(self), &mut rng, delta);
+                    self.rng = rng;
+                }
+                self.creatures.insert(id, c);
+                continue;
+            }
             let Some(e) = self.ents.get(&id) else { continue };
             if !e.quanted {
                 self.first_quant(id, now, delta, &hits);
@@ -2103,7 +2148,14 @@ impl World {
                 // extender order, as in `first_quant`), on the legs the last
                 // quant left [R storage13b-29400: the taxer's idle pick at
                 // 5114 ms comes before the spawned peasants' first quants].
+                // The animation system has quanted the bones before the
+                // entity's extenders; a zones extender ahead of the FSM
+                // makes its box before the FSM's requests (`PoseState::pre`)
+                // [R anim13-13568: 'aq' comes before 'an', and the 'bn'
+                // boxes at a request are those of the poses before it].
                 self.idle_anims(id, delta);
+                self.pose_animate(id, delta);
+                self.zone_quant(id, now);
                 ai::walk_timer(self, id);
                 self.unit_think(id, now, &hits);
                 // The game quants each entity whole, its behaviour and then
@@ -2385,14 +2437,62 @@ impl World {
     /// ones it walks into step out of the way.
     /// A unit's area box (areas.rs): its model's bind-pose boundary points
     /// through its place and facing [I: the game's follow the animation].
-    fn unit_area(o: &Ent) -> [f32; 4] {
+    fn unit_area(&self, o: &Ent) -> [f32; 4] {
         let f = o.fwd;
         let m = m2_world::Matrix34 { rows: [[f.x, f.y, 0.0], [-f.y, f.x, 0.0], [0.0, 0.0, 1.0]], pos: [o.pos.x, o.pos.y, o.z] };
-        areas::bounds(&o.def.boundary, &m)
+        match self.poses.get(&o.id).and_then(|p| p.local) {
+            Some(b) => areas::bounds(&[[b[0], b[1], b[2]], [b[3], b[4], b[5]]], &m),
+            None => areas::bounds(&o.def.boundary, &m),
+        }
+    }
+
+    /// One quant of the unit's eZones timer (0x10097d70): when it fires and
+    /// the bones changed, the box is made again [O].
+    fn zone_quant(&mut self, id: Id, now: i64) {
+        let Some(st) = self.poses.get_mut(&id) else { return };
+        let pre = st.pre.take();
+        if st.zone.deadline == 0 || !st.zone.poll(now, ZONE_PERIOD, &mut self.rng) || !st.dirty {
+            return;
+        }
+        let Some(m) = self.ents.get(&id).and_then(|e| e.def.pose.clone().filter(|_| e.def.zones_first)) else {
+            self.zone_rebuild(id);
+            return;
+        };
+        if let (Some(pre), Some(st)) = (pre, self.poses.get_mut(&id)) {
+            st.local = Some(m.local_box(&pre));
+            // The FSM's change of this quant shows at the next fire.
+            st.dirty = st.pose.as_ref() != Some(&pre);
+        }
+    }
+
+    fn zone_rebuild(&mut self, id: Id) {
+        let Some(m) = self.ents.get(&id).and_then(|e| e.def.pose.clone()) else { return };
+        let Some(st) = self.poses.get_mut(&id) else { return };
+        let pose = st.pose.clone().unwrap_or_else(|| m.bind());
+        st.local = Some(m.local_box(&pose));
+        st.dirty = false;
+    }
+
+    /// One quant of the unit's animation ([`pose::animate`]).
+    fn pose_animate(&mut self, id: Id, delta: f32) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let Some(m) = e.def.pose.clone() else { return };
+        let idles = e.def.idle.clone();
+        let idle = e.unit.as_ref().and_then(|u| u.idle.clone());
+        let st = self.poses.entry(id).or_default();
+        pose::animate(&m, st, idle.as_ref(), idles.as_ref(), delta);
     }
 
     /// The main storage's leaf boxes: the map's static areas and the units'
     /// (alive and outside buildings [I]).
+    /// A map entity's area as it stands: a creature's moves as it hops.
+    fn static_area(&self, a: &areas::StaticArea) -> [f32; 4] {
+        match self.creatures.get(&(a.id as Id)) {
+            Some(c) => self.defs.peek(&c.def).map_or(a.b, |d| areas::bounds(&d.boundary, &creatures::of12(&c.m))),
+            None => a.b,
+        }
+    }
+
     fn storage_leaves(&self) -> m2_sim::storage::Leaves {
         let mut l = m2_sim::storage::Leaves::new(self.clip_world);
         // Map entities kept as world entities (buildings) are taken from
@@ -2404,7 +2504,7 @@ impl World {
             if a.owner.is_some_and(|o| !self.ents.get(&(o as Id)).is_some_and(|e| e.alive)) {
                 continue;
             }
-            l.add(a.b);
+            l.add(self.static_area(a));
         }
         let map_box: HashMap<i64, [f32; 4]> = self.static_areas.iter().map(|a| (a.id, a.b)).collect();
         for o in self.ents.values().filter(|o| o.alive && o.unit.is_none() && o.def.has_zones) {
@@ -2416,7 +2516,7 @@ impl World {
             l.add(b);
         }
         for o in self.ents.values().filter(|o| o.alive && o.inside.is_none() && o.unit.is_some()) {
-            l.add(Self::unit_area(o));
+            l.add(self.unit_area(o));
         }
         l
     }
@@ -2437,7 +2537,7 @@ impl World {
             // The query (radius 2) returns every area of each storage leaf
             // whose box meets its square (m2_sim::storage) [O; R
             // avareas13-47088, storage13-22816].
-            .filter(|o| o.unit.is_some() && leaves.returns((new.x, new.y), 2.0, Self::unit_area(o)))
+            .filter(|o| o.unit.is_some() && leaves.returns((new.x, new.y), 2.0, self.unit_area(o)))
             .filter_map(|o| o.unit.as_ref().map(|u| (o.id, Neighbour { pos: o.pos, radius: u.motion.radius, moving: u.motion.is_moving() })))
             .collect();
         let ns: Vec<Neighbour> = near.iter().map(|n| n.1).collect();
@@ -2620,6 +2720,8 @@ impl World {
                 self.ents.remove(&id);
             }
         }
+        let ents = &self.ents;
+        self.poses.retain(|id, _| ents.get(id).is_some_and(|e| e.alive));
     }
 
     /// Hash of everything the tick owns, for the lockstep desync check.
@@ -2811,6 +2913,9 @@ pub struct LoadTail {
     /// idle-time draw, bit 1 a zone timer start, bit 2 a guard tower's
     /// behaviour after them).
     pub entities: Vec<(Id, u8)>,
+    /// The def of each map entity with a `creatures_anim` (the port keeps
+    /// no entity for them; [`creatures`]).
+    pub creatures: BTreeMap<Id, (String, [f32; 12])>,
     /// Entities from this id on were spawned after the load.
     pub units_from: Id,
 }
@@ -2866,6 +2971,20 @@ impl LoadTail {
     }
 }
 
+/// The land and the world's clipper as a hopping creature meets them.
+struct CreatureGround<'a>(&'a World);
+
+impl creatures::Ground for CreatureGround<'_> {
+    fn altitude(&self, x: f32, y: f32) -> f32 {
+        self.0.heightmap.ground(x, y)
+    }
+
+    fn ends_hop(&self, p: [f32; 3], hydrophobia: bool) -> bool {
+        let r = self.0.clip_world;
+        p[0] < r[0] || p[1] < r[1] || p[0] > r[2] || p[1] > r[3] || hydrophobia && p[2] < self.0.water
+    }
+}
+
 impl World {
     /// The first quant's draws left after the triggers (see [`LoadTail`]);
     /// the units the triggers spawned quant whole at their place in the
@@ -2886,7 +3005,18 @@ impl World {
         quest::quant(self, now);
         let mut done = Vec::new();
         for (id, f) in t.entities {
-            for _ in 0..(f & !LoadTail::TOWER).count_ones() {
+            // A creature's extender quant from state 4 (its idle time).
+            let creature = t.creatures.get(&id).and_then(|n| self.defs.get(&self.vfs, &n.0)).and_then(|d| d.creature.clone()).filter(|_| f & LoadTail::ANIM != 0);
+            if let Some(d) = &creature {
+                let (name, m) = &t.creatures[&id];
+                let mut c = creatures::Creature::new(name, *m);
+                let mut rng = std::mem::replace(&mut self.rng, Lcg::new(0));
+                creatures::quant(d, &mut c, &CreatureGround(self), &mut rng, delta);
+                self.rng = rng;
+                self.creatures.insert(id, c);
+                done.push(id);
+            }
+            for _ in 0..(f & !LoadTail::TOWER & if creature.is_some() { !LoadTail::ANIM } else { !0 }).count_ones() {
                 self.rng.next_raw();
             }
             // tower_magic: its zones, then its behaviour, then its pieces [R].
@@ -2922,11 +3052,22 @@ impl World {
         }
         for slot in self.defs.quant_slots(&vfs, &name) {
             match slot {
+                // The timer's start draws its random phase and fires: the
+                // first box (0x10097d70) [O].
+                defs::QuantSlot::Zones if f & LoadTail::ZONES != 0 && unit => {
+                    let st = self.poses.entry(id).or_default();
+                    st.zone.poll(now, ZONE_PERIOD, &mut self.rng);
+                    st.dirty = true;
+                    self.zone_rebuild(id);
+                }
                 defs::QuantSlot::Zones if f & LoadTail::ZONES != 0 => {
                     self.rng.next_raw();
                 }
                 defs::QuantSlot::Zones => {}
-                defs::QuantSlot::Anims if unit => self.idle_anims(id, delta),
+                defs::QuantSlot::Anims if unit => {
+                    self.idle_anims(id, delta);
+                    self.pose_animate(id, delta);
+                }
                 defs::QuantSlot::Behaviour if unit => self.unit_think(id, now, hits),
                 defs::QuantSlot::Behaviour if tower_behaviour(&self.ents[&id].def).is_some() => self.tower_think(id, now),
                 _ => {}
