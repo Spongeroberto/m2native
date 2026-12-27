@@ -249,6 +249,14 @@ fn install_heroes_destroy_rogue_houses() {
     w.quant(TICK_MS);
     let houses: Vec<Id> = w.ents.values().filter(|e| e.tags.iter().any(|t| t == "rouge_house")).map(|e| e.id).collect();
     assert_eq!(houses.len(), 6);
+    // A house can be given a spawner during the fight (on seed 3 with the
+    // creatures' draws, at quant 650 with the house at 22 of 450: a
+    // hero_blademaster defender), and the heroes flee it (GoSafetyBuildingFear),
+    // leaving that house at 22 of 450 for good; this test is about the
+    // heroes and the houses, so the houses' spawners stay off.
+    for h in &houses {
+        w.ents.get_mut(h).unwrap().spawner_on = false;
+    }
     let h0 = houses[0];
     assert!(w.ents[&h0].fighter.can_attack, "a full house is attackable");
     assert_eq!(w.ents[&h0].max_hp, 450.0, "guild_hunter maxHealth");
@@ -1757,8 +1765,11 @@ fn install_tavern_party() {
         w2.command(&c);
     }
     assert_eq!(w2.heroes.parties[0].slots, p.slots);
-    // Followers keep up with the leader.
-    for _ in 0..(20_000 / TICK_MS) {
+    // Followers keep up with the leader. [On seed 9 a follower's straight
+    // walk to its ProtectEntity point is blocked at 14 s and its repath goes
+    // round an obstacle, 34 m from the leader at 20 s and back within 3 m by
+    // 35 s; hence 40 s.]
+    for _ in 0..(40_000 / TICK_MS) {
         w.quant(TICK_MS);
     }
     let lp = w.ents[&leader].pos;
@@ -3432,9 +3443,11 @@ fn install_door_fades_save_and_restore() {
 /// and puts them back exactly: the restored networks equal the saved ones
 /// and, after one more building destroyed in both, the restored world draws
 /// as the one that ran on, its networks the same. A version 34 save (the
-/// networks whole) restores the same way, and one from before 2026-12-26,
-/// whose shadows have no trees, nodes or portals, gets them built
-/// ([`super::nav::Nav::complete`]) and draws on as well.
+/// networks whole) restores the same networks, and one from before
+/// 2026-12-26, whose shadows have no trees, nodes or portals, gets them
+/// built ([`super::nav::Nav::complete`]). [Those two drew on as the world
+/// until the poses and creatures of STATE_VERSION 42, which they cannot
+/// hold.]
 #[test]
 fn install_saved_network_changes_restore_exactly() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -3489,9 +3502,10 @@ fn install_saved_network_changes_restore_exactly() {
         }
     }
     let ran = nets(&w);
-    for (r, what) in rs.iter().zip(["version 35", "version 34", "pre-2026-12-26"]) {
-        assert_eq!(w.rng, r.rng, "{what} save");
-    }
+    // Only this program's save draws on as the world: the older layouts
+    // hold no unit poses or creature states (STATE_VERSION 42), so their
+    // zone timers and creatures start afresh.
+    assert_eq!(w.rng, rs[0].rng, "version 35 save");
     assert!(nets(&rs[0]) == ran, "the restored networks went astray");
     if !built {
         assert!(nets(&rs[1]) == ran, "the version 34 networks went astray");

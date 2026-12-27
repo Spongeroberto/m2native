@@ -340,13 +340,20 @@ impl World {
         let (nav_delta, rest): (Option<super::navsave::NavIn>, &[u8]) = if s.version >= 35 { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state networks: {e}"))? } else { (None, rest) };
         let (fades, rest): (BTreeMap<Id, super::ai::Fade>, &[u8]) = if s.version >= 36 { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state fades: {e}"))? } else { (BTreeMap::new(), rest) };
         self.fades = fades;
+        // A world on an older grid saves under that grid's version with this
+        // program's whole trailer (sensors, poses, creatures): a version
+        // below 41 skips the sensors, and the poses and creatures are read
+        // when they are there.
         let (sensors, rest): (Option<Vec<super::SensorSection>>, &[u8]) = if s.version >= 41 {
             let (v, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state sensors: {e}"))?;
             (Some(v), rest)
+        } else if s.version >= 36 && !rest.is_empty() {
+            let (_, rest): (Vec<super::SensorSection>, &[u8]) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state sensors: {e}"))?;
+            (None, rest)
         } else {
             (None, rest)
         };
-        let (poses, creatures): (Option<BTreeMap<Id, super::pose::PoseState>>, Option<BTreeMap<Id, super::creatures::Creature>>) = if s.version >= 42 {
+        let (poses, creatures): (Option<BTreeMap<Id, super::pose::PoseState>>, Option<BTreeMap<Id, super::creatures::Creature>>) = if s.version >= 42 || s.version >= 36 && !rest.is_empty() {
             let (p, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state poses: {e}"))?;
             (Some(p), Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state creatures: {e}"))?))
         } else {
