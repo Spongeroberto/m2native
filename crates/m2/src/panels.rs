@@ -310,7 +310,12 @@ impl Panels {
                     Some(true) => ("#ui_Log_questcomp", "ICON_QUEST_STATUS_COMPLETE"),
                     Some(false) => ("#ui_Log_QuestFailed", "ICON_QUEST_STATUS_FAILED"),
                 };
-                entry(format!("quest{name}"), block(key, gui.loc.resolve(title)), Some(icon.into()), None, None)
+                // The quest's name without its markup: 13_giant_ogre's
+                // `#13_Quest1_name` is `<font …>Eliminate the Threat</font>`
+                // and the row carries `Eliminate the Threat` [R run
+                // r15-42292, 0x5cbd00]; where the game drops the tags is
+                // not located [U].
+                entry(format!("quest{name}"), block(key, &crate::missions::plain(gui.loc.resolve(title))), Some(icon.into()), None, None)
             }
             Event::Invented { name, building } => {
                 let Some(x) = w.ents.get(building) else { return };
@@ -1076,6 +1081,32 @@ mod tests {
         assert_eq!(Tab::Stats.title(), "#uiCardSats");
     }
 
+    /// The new-quest row of 13_giant_ogre [R run r15-42292, campaign map,
+    /// record_bldrows.js on the row base ctor 0x5cbd00]: text
+    /// `#ui_Log_newquest<block>Eliminate the Threat</block>` (the quest's
+    /// title), image `icon_quest_status_active` (units are looked up
+    /// without case), advisor `#NewQuest_Adviser_text1`; the event is
+    /// 0x6ad19e from the quest step 0x669310 [O, REA].
+    #[test]
+    fn install_quest_row_matches_run_15() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/campaign_01/13_giant_ogre", 0.0, 1).unwrap();
+        let mut p = Panels::new();
+        for _ in 0..40 {
+            w.quant(crate::world::TICK_MS);
+            for ev in std::mem::take(&mut w.events) {
+                if matches!(ev, Event::Quest { .. }) {
+                    p.log_event(&gui, &w, &ev);
+                }
+            }
+        }
+        let rows: Vec<(String, Option<String>)> = p.log.iter().map(|e| (e.text.clone(), e.image.clone())).collect();
+        let want = format!("{}<block>Eliminate the Threat</block>", gui.loc.resolve("#ui_Log_newquest"));
+        assert_eq!(rows, [(want, Some("ICON_QUEST_STATUS_ACTIVE".to_string()))]);
+    }
+
     #[test]
     fn install_panels_fill_from_a_mission() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -1160,6 +1191,16 @@ mod tests {
         assert_eq!((row.image.as_deref(), row.target), (Some("IMG_SELL_SWORDS_1"), Some(smithy)));
         p.log_event(&gui, &w, &Event::Invented { name: "magic_call_to_arms".into(), building: guild });
         assert_eq!(p.log.last().unwrap().image.as_deref(), Some("IMG_ORDER_CALL_TO_ARMS"));
+        // The smithy's build and upgrade rows show the building's image,
+        // IMG_smithy, with it in focus [R run r15-42292, record_guitree.js
+        // on EVENT_LOG_LIST item0 `event_image`].
+        p.log_event(&gui, &w, &Event::Built(smithy));
+        assert_eq!((p.log.last().unwrap().image.as_deref(), p.log.last().unwrap().target), (Some("IMG_smithy"), Some(smithy)));
+        w.ents.get_mut(&smithy).unwrap().upgrade = Some(1);
+        p.log_event(&gui, &w, &Event::Built(smithy));
+        let row = p.log.last().unwrap();
+        assert_eq!(row.text, format!("{up}<block> {} {lv} <font face=\"minion_med_caption_c\">2</font></block>", gui.loc.resolve("#smithy_name")));
+        assert_eq!((row.image.as_deref(), row.target), (Some("IMG_smithy"), Some(smithy)));
         let n = p.log.len();
         p.log_event(&gui, &w, &Event::Spawned(hero));
         assert_eq!(p.log.len(), n, "a hired hero gets no row [R run 35128]");
