@@ -87,7 +87,6 @@ function currentControl() {
   if (c.isNull()) return 'null';
   try { return c.readPointer().sub(4).readPointer().add(0xc).readPointer().add(8).readCString(); } catch (e) { return c.toString(); }
 }
-let stwExp = null, stwOn = false;
 const castle = new NativeFunction(ptr(0x63e810), 'pointer', [], 'mscdecl', { exceptions: 'propagate' });
 const setHp = new NativeFunction(ptr(0x56d260), 'void', ['pointer', 'float', 'uint8'], 'thiscall', { exceptions: 'propagate' });
 const addExp = new NativeFunction(ptr(0x56a460), 'void', ['pointer', 'float'], 'thiscall', { exceptions: 'propagate' });
@@ -609,44 +608,50 @@ function special(cmd) {
   // `clicksel castle|NAME [i]`: a left click on the entity, run through the
   // scene control's own click branch of its mouse-up handler 0x576220
   // (mode ctl+0x38 == 1) [O, REA assembly 0x5762ef..0x576481]:
-  // (ctl+0x120)->vfunc +8 (ECX ctl+0x120); 0x574cc0 (ECX ctl, out box) picks
-  // the box under the cursor from xSceneControl::ScreenToWorld, which is made
-  // to return the entity's position here instead of the cursor's ground point;
-  // 0x5764c0 (ECX 0xacb86c) stores the box; 0x575c80 (ECX ctl; out, 1,
-  // 0xacb86c) refreshes the hovered item at 0xacb8c0 (+4 type, +8 flag,
-  // +0x10 entity); ctl+0x134 = item present; OnSelect 0x5752c0 (ECX
+  // (ctl+0x120)->vfunc +8 (ECX ctl+0x120); 0x574cc0 (ECX ctl, out box)
+  // makes the box under the cursor (xUi::MousePosition, ScreenToWorld,
+  // camera Xform); 0x5764c0 (ECX 0xacb86c) stores it; 0x575c80 (ECX ctl;
+  // out, 1, 0xacb86c) picks the item under it into 0xacb8c0 (+4 type, +8
+  // flag, +0x10 entity); ctl+0x134 = item present; OnSelect 0x5752c0 (ECX
   // ctl+0x108; 0xacb8c0, present); then, if the card list ctl+0x138 is not
-  // empty (0x43b2f0 false), 0x576690 sends 0x6ad0e2. Also logs the
-  // extender 0x415590 returns, which 0x43d120 reads for own units (+0x20).
+  // empty, 0x576690 sends 0x6ad0e2. The cursor is the desktop's
+  // MousePosition override (as `uimouse`), moved over a grid of the client
+  // area until the pick returns the entity. Also logs the extender
+  // 0x415590 returns, which 0x43d120 reads for own units (+0x20).
   if ((m = /^clicksel\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
     const e = m[1] === 'castle' ? castle() : living(m[1])[parseInt(m[2] || '0', 10)];
     if (!e || e.isNull()) return 'clicksel ' + m[1] + ': none of ' + units.size + ' units seen';
     const ctl = selCtl(); if (ctl.isNull()) return 'clicksel: current control is ' + currentControl();
-    if (!stwExp) { for (const mod of Process.enumerateModules()) { try { stwExp = mod.enumerateExports().find((x) => x.name.indexOf('ScreenToWorld@xSceneControl') >= 0 && x.type === 'function'); } catch (x) {} if (stwExp) break; } }
-    if (!stwExp) return 'clicksel: no xSceneControl::ScreenToWorld export';
-    const p = [e.add(0x54).readFloat(), e.add(0x58).readFloat(), e.add(0x5c).readFloat()];
-    const hook = Interceptor.attach(stwExp.address, { onLeave(r) { if (stwOn) { const v = ptr(r); v.writeFloat(p[0]); v.add(4).writeFloat(p[1]); v.add(8).writeFloat(p[2]); } } });
-    const tc = (a, args) => new NativeFunction(ptr(a), 'pointer', ['pointer'].concat(args.map(() => 'pointer')), 'thiscall', { exceptions: 'propagate' });
-    let out = 'clicksel ' + nameOf(e) + ' ' + e + ' at ' + p.map((v) => v.toFixed(1));
+    hookMousePos();
+    const hw = findWin(Memory.allocUtf16String('GEM_MainWindow'), ptr(0)); const r = Memory.alloc(16); clientRect(hw, r);
+    const sw = r.add(8).readS32(), sh = r.add(12).readS32();
+    const box = Memory.alloc(0x18), tmp = Memory.alloc(0x18), it = ptr(0xacb8c0);
+    const pick = new NativeFunction(ptr(0x574cc0), 'pointer', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+    const store = new NativeFunction(ptr(0x5764c0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+    const hover = new NativeFunction(ptr(0x575c80), 'pointer', ['pointer', 'pointer', 'uint32', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+    let out = 'clicksel ' + nameOf(e) + ' ' + e, hit = null, tries = 0;
     try {
+      const old = mousePos;
+      for (let gy = 1; gy < 36 && !hit; gy++) for (let gx = 1; gx < 64 && !hit; gx++) {
+        mousePos = [Math.round(sw * gx / 64), Math.round(sh * gy / 36)]; tries++;
+        pick(ctl, box); store(ptr(0xacb86c), box); hover(ctl, tmp, 1, ptr(0xacb86c));
+        if (it.add(0x10).readPointer().equals(e)) hit = mousePos;
+      }
+      if (!hit) { mousePos = old; return out + ': not under any of ' + tries + ' grid points'; }
       const sub = ctl.add(0x120);
       new NativeFunction(sub.readPointer().add(8).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(sub);
-      const box = Memory.alloc(0x18);
-      stwOn = true; try { tc(0x574cc0, [0])(ctl, box); } finally { stwOn = false; }
-      tc(0x5764c0, [0])(ptr(0xacb86c), box);
-      const tmp = Memory.alloc(0x18);
-      new NativeFunction(ptr(0x575c80), 'pointer', ['pointer', 'pointer', 'uint32', 'pointer'], 'thiscall', { exceptions: 'propagate' })(ctl, tmp, 1, ptr(0xacb86c));
-      const it = ptr(0xacb8c0); const he = it.add(0x10).readPointer();
+      pick(ctl, box); store(ptr(0xacb86c), box); hover(ctl, tmp, 1, ptr(0xacb86c));
+      const he = it.add(0x10).readPointer();
       const present = (!he.isNull() || it.add(0xc).readU32() !== 0) ? 1 : 0;
-      out += '; box ' + [0, 1, 3, 4].map((i) => box.add(4 * i).readFloat().toFixed(3)) + '; item type 0x' + it.add(4).readU32().toString(16) + ' flag ' + it.add(8).readU8() + ' entity ' + he + (he.equals(e) ? ' (it)' : ' (NOT it: ' + (he.isNull() ? '-' : nameOf(he)) + ')');
+      out += ' at screen ' + hit + ' of ' + sw + 'x' + sh + '; item type 0x' + it.add(4).readU32().toString(16) + ' flag ' + it.add(8).readU8() + ' b9 ' + it.add(9).readU8() + ' bb ' + it.add(0xb).readU8() + (he.equals(e) ? ' (it)' : ' (NOT it)');
       ctl.add(0x134).writeU8(present);
       new NativeFunction(ptr(0x5752c0), 'void', ['pointer', 'pointer', 'uint32'], 'thiscall', { exceptions: 'propagate' })(ctl.add(0x108), it, present);
       const x = new NativeFunction(ptr(0x415590), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(e);
       let xn = null; if (!x.isNull()) { try { xn = x.readPointer().sub(4).readPointer().add(0xc).readPointer().add(8).readCString(); } catch (y) {} }
       out += '; ext415590 ' + x + (x.isNull() ? '' : ' ' + xn + ' +0x20=' + x.add(0x20).readU8());
       out += '; ' + openCard(ctl);
+      mousePos = old;
     } catch (y) { out += '; error ' + y; }
-    hook.detach();
     return out;
   }
   // `selcastle`: select the castle (opens its build menu).
