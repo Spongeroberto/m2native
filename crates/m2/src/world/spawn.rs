@@ -260,11 +260,19 @@ impl SpawnWorld for SpawnAdapter<'_> {
     fn spawn_unit(&mut self, req: &UnitSpawn<'_>) -> Option<EntityId> {
         let kingdom = self.resolve(req.owner, req.relation)?;
         let owner = self.w.ents.get(&req.owner)?;
+        let (door, origin) = (owner.door, owner.pos);
         let at = match req.at {
             SpawnAt::Door => owner.approach.or(owner.door).unwrap_or(owner.pos),
             SpawnAt::Pos(p) => V2::new(p[0], p[1]),
         };
         let id = self.w.spawn_unit_at(req.raw, at, kingdom, Some(req.owner))?;
+        // At a door bone: the game's placement 0x421ac0(unit, door, the
+        // building's position), pushed out along the door's direction in
+        // steps of the walker's network radius [O; R q15-13-33936: the
+        // castle's taxer, guard and peasant one 0.8 m step out].
+        if let (SpawnAt::Door, Some(door)) = (&req.at, door) {
+            self.w.place_unit(id, door, origin);
+        }
         self.w.set_level(id, req.level);
         let e = self.w.ents.get_mut(&id)?;
         if !req.tag.is_empty() {
