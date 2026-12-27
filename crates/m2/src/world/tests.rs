@@ -4659,3 +4659,79 @@ fn install_pocket_save_and_restore_mid_way() {
     }
     panic!("saved {saved} times");
 }
+
+/// The tutorial's terms fire on the first trigger poll (0.25 s,
+/// `POLL_MS`) after their condition holds, as run 45 [R r45-2460,
+/// 11_tutorial at speed 4, record_quests.js / record_spells.js]: the heal
+/// cast at 1869.299 s won "Heal a Hero or a Citizen with the Spell" at
+/// 1869.543 s (the next quant); the explore flag (reward 100, placed
+/// between 823.165 and 825.637 s) won "Set an Explore Flag" at 824.681 s and
+/// the next quest launched one poll later (824.929 s).
+#[test]
+fn install_tutorial_terms_fire_on_the_next_poll_as_run_45() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/11_tutorial", 0.0, 1).unwrap();
+    w.script.auto_close = true;
+    for _ in 0..(2_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    let quest = |w: &World, name: &str| w.mission.script.quests.iter().position(|q| q.name.contains(name)).unwrap_or_else(|| panic!("quest {name}"));
+    let state = |w: &World, name: &str| w.mission.quests[quest(w, name)].state;
+    use m2_game::mission::QuestState as Q;
+    // The chain before the quest under test, won (file order: the quests
+    // before `flag` and `cast_spell`).
+    let names: Vec<String> = w.mission.script.quests.iter().map(|q| q.name.clone()).collect();
+    let win = |w: &mut World, upto: &str| {
+        for n in &names {
+            if n.contains(upto) {
+                break;
+            }
+            let i = w.mission.script.quests.iter().position(|q| &q.name == n).unwrap();
+            w.mission.quests[i].state = Q::Victory;
+        }
+    };
+    win(&mut w, "flag");
+    for _ in 0..(1_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    let fq = quest(&w, "flag");
+    assert!(w.mission.quests[fq].launched, "the flag quest launched");
+    let castle = w.ents.values().find(|e| e.alive && e.def.name == "castle" && e.kingdom == w.player).map(|e| (e.id, e.pos)).expect("castle");
+    let t0 = w.now();
+    w.command(&Command::Flag { kind: 3, x: castle.1.x + 25.0, y: castle.1.y - 25.0, target: None, reward: 100.0 });
+    let mut won = None;
+    for _ in 0..(2_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if won.is_none() && state(&w, "flag") == Q::Victory {
+            won = Some(w.now() - t0);
+        }
+    }
+    let won = won.expect("the flag quest won");
+    assert!(won <= 300, "flag quest won {won} ms after the flag");
+    // The heal: a cleric guild that invented magic_heal and a hunter.
+    win(&mut w, "cast_spell");
+    let g = w.spawn_building_at("guild_cleric", V2::new(castle.1.x - 20.0, castle.1.y - 20.0), V2::new(1.0, 0.0), w.player).expect("a cleric guild");
+    w.command(&Command::Invent { building: g, invention: "magic_heal".into() });
+    for _ in 0..(60_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if w.spell_book(w.player.unwrap()).iter().any(|s| s == "magic_heal") && w.mission.quests[quest(&w, "cast_spell")].launched {
+            break;
+        }
+    }
+    assert!(w.mission.quests[quest(&w, "cast_spell")].launched, "the heal quest launched");
+    let hunter = w.spawn_unit_at("hero_hunter", V2::new(castle.1.x + 10.0, castle.1.y - 10.0), w.player, None).expect("a hunter");
+    let at = w.ents[&hunter].pos;
+    let k = w.player.unwrap() as u8;
+    let t0 = w.now();
+    w.command(&Command::Cast { kingdom: k, spell: "magic_heal".into(), x: at.x, y: at.y, target: Some(hunter) });
+    assert!(w.events.iter().any(|e| matches!(e, Event::SpellCast { .. })), "the heal cast");
+    let mut won = None;
+    for _ in 0..(2_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if won.is_none() && state(&w, "cast_spell") == Q::Victory {
+            won = Some(w.now() - t0);
+        }
+    }
+    let won = won.expect("the heal quest won");
+    assert!(won <= 300, "heal quest won {won} ms after the cast");
+}
