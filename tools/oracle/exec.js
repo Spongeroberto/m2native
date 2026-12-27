@@ -318,18 +318,34 @@ function special(cmd) {
     new NativeFunction(ptr(0x5c5010), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(g.add(0x98).readPointer(), ptr(m[1]));
     return 'hintpanel ' + m[1] + ' ' + stdString(ptr(m[1]).add(4));
   }
-  // `hintrect 0xHINT 0xCTL TEXT`: where the tool tip for TEXT over CTL
-  // goes: 0x7ee6a0 (thiscall, RET 0x10: out, text, the HINT layout
-  // control, the hovered control; `this` gets the screen size from the
-  // render device, 0x7ede10 wraps TEXT at a third of the screen width in
-  // HINT's hint_text font, 0x7bcb50 reads CTL's rect and 0x7edbe0 places
-  // the tip beside it) [O, REA]; `this` is a scratch buffer, HINT and CTL
-  // addresses from a gtree dump (HintWindow@GUI, the control).
+  // `hintrect 0xHW 0xCTL TEXT`: where the tool tip for TEXT over CTL goes.
+  // GUI::HintWindow::OnMouseEnter (0x7ecfd0, thiscall `this` = HW, the
+  // HintWindow sub-object whose +0x28 is the enabled flag; HW - 0x24 is
+  // its window base, both listed as HintWindow@GUI roots in a gtree dump)
+  // finds the HINT layout panel with 0x77a720(HW - 0x24) and calls 0x7ee6a0
+  // (thiscall on HW + 0x14, which receives the screen size; RET 0x10: out
+  // {x, y, w, h}, the text std::string, the HINT panel, the hovered
+  // control): 0x7ede10 wraps the text at a third of the screen width in
+  // HINT's hint_text font, 0x7bcb50 reads CTL's rect, 0x7edbe0 places the
+  // tip; OnMouseEnter then writes out to HINT's left/top/width/height
+  // [O, REA assembly 0x7ed374..0x7ed513]. Here `this` is a scratch buffer.
+  // `hinthover 0xHW 0xCTL`: OnMouseEnter itself (RET 4), as the hover
+  // does: CTL's own hint text, HINT shown and placed; dump HINT after it.
   if ((m = /^hintrect\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+(.+)$/i.exec(cmd))) {
-    const self = Memory.alloc(0x10), out = Memory.alloc(0x10), s = Memory.alloc(0x20);
+    const hw = ptr(m[1]);
+    const hint = new NativeFunction(ptr(0x77a720), 'pointer', ['pointer'], 'thiscall', { exceptions: 'propagate' })(hw.sub(0x24));
+    if (hint.isNull()) return 'hintrect: no HINT panel under ' + hw;
+    const self = Memory.alloc(0x20), out = Memory.alloc(0x10), s = Memory.alloc(0x20);
     strCtor(s, Memory.allocUtf8String(m[3]));
-    new NativeFunction(ptr(0x7ee6a0), 'pointer', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(self, out, s, ptr(m[1]), ptr(m[2]));
-    return 'hintrect ' + stdString(ptr(m[2]).add(4)) + ' screen=' + [0, 4, 8].map((o) => self.add(o).readS32()).join(',') + ' at=' + [0, 4].map((o) => out.add(o).readS32()).join(',');
+    new NativeFunction(ptr(0x7ee6a0), 'pointer', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(self, out, s, hint, ptr(m[2]));
+    return 'hintrect ' + stdString(ptr(m[2]).add(4)) + ' hint=' + hint + ' screen=' + [0, 4, 8].map((o) => self.add(o).readS32()).join(',') + ' rect=' + [0, 4, 8, 12].map((o) => out.add(o).readS32()).join(',');
+  }
+  if ((m = /^hinthover\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)$/i.exec(cmd))) {
+    const hw = ptr(m[1]);
+    const on = hw.add(0x28).readU8();
+    new NativeFunction(ptr(0x7ecfd0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(hw, ptr(m[2]));
+    const hint = new NativeFunction(ptr(0x77a720), 'pointer', ['pointer'], 'thiscall', { exceptions: 'propagate' })(hw.sub(0x24));
+    return 'hinthover ' + stdString(ptr(m[2]).add(4)) + ' enabled=' + on + ' hint=' + hint;
   }
   // `cardx`: the entity card's own state. EntityCard = *(GameWindow
   // 0x628860() + 0xa4): +0x2c the entity (soft link), +0x38 open (set by
