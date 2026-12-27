@@ -713,6 +713,10 @@ impl Body {
             // R storage13b-29400: the boss ogre at its waypoint at 2666 ms
             // walks on in the next quant's behaviour update, 2726 ms].
             Body::Scripted(super::orders::Run::Waypoint { walk, .. }) => walk.as_ref(),
+            // So is a ProtectEntity order's walk [R probe13-24868: hero elf
+            // 0x445d4540's walk ends at 5640 ms and its behaviour updates,
+            // forced, at 5710 ms, before its 5740 ms cadence].
+            Body::Scripted(super::orders::Run::Protect { walk, .. }) => walk.as_ref(),
             _ => None,
         }
     }

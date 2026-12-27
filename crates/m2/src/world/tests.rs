@@ -4415,3 +4415,38 @@ fn install_dragon_walk_starts_one_update_after_the_attack() {
     eprintln!("dragon: task {start} ms, walk {walk} ms, walk starts {starts:?}");
     assert_eq!(starts.len(), 1, "one walk start for the castle's force point: {starts:?}");
 }
+
+
+/// Run probe13-24868 on 13_giant_ogre (seed 3,193,498,688 at counter 2)
+/// draws as the game's quant for quant to 6.19 s [R]: the second sensor
+/// section's start at 5130 ms and, at 5710 ms, hero elf 0x445d4540's
+/// behaviour update forced by the end of its ProtectEntity walk at 5640
+/// ms. [Open: at 6250 ms a creatures_anim changes state (0x52e0b0: the
+/// clip pick 0x52dfcb and the turn 0x52e017), which the port does not
+/// model past the first idle time.]
+#[test]
+fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/probe13-24868/m2oracle-24868-loadsteps.jsonl") else { return };
+    let evs: Vec<serde_json::Value> = text.lines().filter(|l| l.starts_with("{\"ev\":\"nq\"") || l.starts_with("{\"ev\":\"b\"")).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let all: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
+    let from = (1..all.len()).rev().find(|&k| all[k] < all[k - 1]).unwrap_or(0);
+    let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 3_193_498_688).unwrap();
+    let (mut last, mut checked) = (0u32, 0);
+    for &t in &all[from..] {
+        if t > 6200 {
+            break;
+        }
+        w.quant(if last == 0 { t } else { t - last });
+        last = t;
+        if let Some(c) = counter.get(&t) {
+            assert_eq!(w.rng.counter as u64 + 2, *c, "counter after quant {t}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 70, "{checked} quants checked");
+}
