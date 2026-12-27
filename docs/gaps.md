@@ -295,13 +295,13 @@ marked [R] below).
 ## Totals
 
 There are 169 rows. A row with two statuses (such as "done-verified /
-partial") counts under both (13 rows), so the statuses add up to 182.
+partial") counts under both (14 rows), so the statuses add up to 183.
 "Not applicable" rows describe something the original does not have; they
 are counted apart.
 
 | Status | Rows |
 |---|---|
-| done-verified | 89 |
+| done-verified | 90 |
 | done-unverified | 80 |
 | partial | 3 |
 | missing | 3 |
