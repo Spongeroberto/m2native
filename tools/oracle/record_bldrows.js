@@ -25,6 +25,7 @@
 //   {ev:"row", fn:"5cf9e0", text, ent} the research row (0x6ad168): its
 //       EventFocusEntity ctor 0x5cf9e0 takes the text as a std::string by
 //       value at esp+8 and the focus entity at esp+0x24 [O REA 0x5cf9e0]
+//   {ev:"logrow", text, image, advisor, id} every row's base ctor 0x5cbd00
 //   {ev:"findhome", unit, found}      FindHome 0x7172c0 (unit = Owner(this+8))
 //   {ev:"sethome", unit, home}         0x716fc0(unit, home)
 'use strict';
@@ -106,6 +107,15 @@ for (const [va, fn] of [[0x5cf930, '5cf930'], [0x5cfb10, '5cfb10']]) {
 }
 
 attach(0x5cf9e0, { onEnter() { if (!inLog) return; const sp = this.context.esp; let e = null; try { e = sp.add(0x24).readPointer(); } catch (x) {} log({ ev: 'row', t: now(), fn: '5cf9e0', ecx: hex(this.context.ecx), text: stdString(sp.add(8)), a1: (() => { try { return stdString(sp.add(4).readPointer()); } catch (x) { return null; } })(), words: words(sp, 12), ent: e ? hex(e) : null, name: e ? nameOf(e) : null }); } });
+
+// Every row's base: IEventLogAction ctor 0x5cbd00 (thiscall: text,
+// image, advisor as std::string*, id; copies them to +4, +0x20, +0x3c and
+// the id to +0x58) [O REA 0x5cbd00]. Quest rows (0x6ad19e / 0x6ad1a0)
+// call it directly; the focus rows through 0x5cf930 / 0x5cf9e0 / 0x5cfb10.
+attach(0x5cbd00, {
+  onEnter() { this.o = inLog ? this.context.ecx : null; },
+  onLeave() { const o = this.o; if (!o) return; const r = (k) => { try { return stdString(o.add(k)); } catch (e) { return null; } }; log({ ev: 'logrow', t: now(), ecx: hex(o), text: r(4), image: r(0x20), advisor: r(0x3c), id: o.add(0x58).readS32() }); },
+});
 
 // row 107
 attach(0x7172c0, {

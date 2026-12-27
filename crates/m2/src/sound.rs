@@ -743,6 +743,21 @@ impl WorldSound {
         now - (((t + period) as f64) * -1000.0).round_ties_even() as i64
     }
 
+    /// VoiceNotifier (0x49cdc0 -> 0x49c630; an event-log row's advisor line
+    /// through 0x49cfa0 -> 0x49ce20): a `#id` key of two or more characters
+    /// has a voice line music/voice/#id.mp3 on the message channel.
+    pub fn voice(&mut self, eng: &mut Engine, key: &str) {
+        if key.len() >= 2 && key.starts_with('#') {
+            let path = format!("music/voice/{key}.mp3");
+            if self.vfs.exists(&path) {
+                if let Err(err) = eng.play_message(&path) {
+                    eprintln!("advisor voice {path}: {err}");
+                }
+                self.played("voice", &path, None, INVALID);
+            }
+        }
+    }
+
     /// One presentation frame: entity sounds, then the world's events.
     /// Effects started on units (actions, hits, level-ups, spell targets):
     /// an effect listed in snd_effect.xml plays its playlist where it
@@ -978,19 +993,7 @@ impl WorldSound {
                 }
             }
             Event::LevelUp(id, _) => self.ask(eng, v, *id, "level_up", now),
-            Event::Message(key) | Event::MessageBox { message: key, .. } => {
-                // VoiceNotifier (0x49cdc0 -> 0x49c630): a `#id` message has
-                // a voice line music/voice/#id.mp3.
-                if key.len() >= 2 && key.starts_with('#') {
-                    let path = format!("music/voice/{key}.mp3");
-                    if self.vfs.exists(&path) {
-                        if let Err(err) = eng.play_message(&path) {
-                            eprintln!("advisor voice {path}: {err}");
-                        }
-                        self.played("voice", &path, None, INVALID);
-                    }
-                }
-            }
+            Event::Message(key) | Event::MessageBox { message: key, .. } => self.voice(eng, key),
             Event::CastAt { spell, at } => {
                 let fx = w.spells.get(spell).map(|s| s.player_spell_gfx.clone()).unwrap_or_default();
                 if let Some(p) = eng.defs().effects.playlist(&fx).map(str::to_owned) {

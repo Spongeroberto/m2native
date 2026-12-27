@@ -251,6 +251,20 @@ fn set_visible(win: &mut Window, name: &str, on: bool) {
 
 /// A top-level panel by name (names repeat deeper in the tree: the party
 /// manager has its own `panel_hint`).
+/// The selection panel shown or hidden, and the magic panel kept above
+/// it. The game slides `panel_sel_obj` (its `bottom` +0x38 from 0 to minus
+/// its height +0x40) and sets `PANEL_magic.bottom` to that bottom + 15 +
+/// the height every step (0x5d49f0, 0x5d5000) [O, REA]; the port shows the
+/// end states only: bottom 15 + height when shown, 15 when hidden (with
+/// nothing selected PANEL_magic is at 2160 - 15 - 60 [R run r15-42292]).
+fn set_selection_visible(win: &mut Window, on: bool) {
+    set_panel_visible(win, "panel_sel_obj", on);
+    let h = win.root.find("panel_sel_obj").map_or(0, |c| c.props.int("height"));
+    if let Some(m) = win.root.find_mut("PANEL_magic") {
+        m.props.set("bottom", Value::Int(if on { 15 + h } else { 15 }));
+    }
+}
+
 fn set_panel_visible(win: &mut Window, name: &str, on: bool) {
     match win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case(name)) {
         Some(c) => c.props.set("visible", Value::Bool(on)),
@@ -394,7 +408,7 @@ impl Hud {
         for n in HIDDEN {
             set_panel_visible(&mut win, n, false);
         }
-        set_panel_visible(&mut win, "panel_sel_obj", false);
+        set_selection_visible(&mut win, false);
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         // The switcher's set-up (0x5cb540 via 0x63dcf0) puts the speed
@@ -1391,7 +1405,7 @@ impl Hud {
 fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     let flag = sel.and_then(|id| w.flags.iter().find(|f| f.id == id));
     let e = sel.and_then(|id| w.ents.get(&id));
-    set_panel_visible(win, "panel_sel_obj", e.is_some() || flag.is_some());
+    set_selection_visible(win, e.is_some() || flag.is_some());
     let v = |win: &mut Window, k: &str, x: Value| {
         win.set_var(k, x);
     };
@@ -2195,6 +2209,39 @@ mod unit_upgrade_tests {
     /// first, then (second appearance) buys the temporary action; the
     /// magic tower's button buys its own; neither can be bought again
     /// while its timer runs.
+    /// The magic panel at the start of 13_giant_ogre with no spell [R run
+    /// r15-42292, 3840x2160, record_guitree.js "start"]: PANEL_magic
+    /// (1690,2085,460,60) and LIST_magic (1692,2094,460,48) shown, the
+    /// `spellpanel` backdrop hidden and 0 wide (fill 0x5beeb0 [O]).
+    #[test]
+    fn install_magic_panel_matches_run_15() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/campaign_01/13_giant_ogre", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        assert!(w.spell_list(w.player.unwrap()).is_empty());
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        hud.fill_magic(&gui, &vfs, &w);
+        let c = |n: &str| hud.win.root.find(n).unwrap_or_else(|| panic!("{n}"));
+        let rect = |c: &m2_ui::Component| (c.client.x, c.client.y, c.client.w, c.client.h);
+        assert!(c("PANEL_magic").visible() && c("LIST_magic").visible());
+        assert_eq!((rect(c("PANEL_magic")), rect(c("LIST_magic"))), ((1690, 2085, 460, 60), (1692, 2094, 460, 48)));
+        assert!(!c("spellpanel").visible());
+        assert_eq!(c("spellpanel").props.int("width"), 0);
+        // A selection shows panel_sel_obj and lifts PANEL_magic above it
+        // (0x5d5000: its bottom + 15 + its height 174) [O]: bottom 189,
+        // not the layout's 187, which the game overwrites.
+        let castle = w.player_castle().unwrap();
+        hud.update(&w, Some(castle));
+        hud.win.layout(3840, 2160);
+        let y = |hud: &Hud| hud.win.root.find("PANEL_magic").unwrap().client.y;
+        assert_eq!(y(&hud), 2160 - 189 - 60);
+        hud.update(&w, None);
+        hud.win.layout(3840, 2160);
+        assert_eq!(y(&hud), 2085);
+    }
+
     #[test]
     fn install_spell_and_tower_actions() {
         let Some(vfs) = m2_game::install::vfs() else { return };

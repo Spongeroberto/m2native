@@ -96,6 +96,10 @@ pub struct LogEntry {
 
 #[derive(Default)]
 pub struct Panels {
+    /// Advisor lines of rows just added, for the voice (a row's +0x3c
+    /// played by its vfunc +8, 0x5cf8b0 -> 0x49cfa0, when 0x5cc3c0 adds
+    /// it) [O, REA]; the game loop drains it.
+    pub voices: Vec<String>,
     /// The hero list's entities, in row order, and when it was rebuilt.
     pub heroes: Vec<Id>,
     heroes_at: Option<i64>,
@@ -250,7 +254,6 @@ impl Panels {
                 if !mine(x.kingdom) {
                     return;
                 }
-                let name = entity_name(gui, &x.def.name);
                 // The build row's name (0x5cbe30): the NameExtender name
                 // (empty for most buildings), a space, then `#<raw>_name`,
                 // which renders empty when the text has no such key [O];
@@ -310,7 +313,12 @@ impl Panels {
                     Some(true) => ("#ui_Log_questcomp", "ICON_QUEST_STATUS_COMPLETE"),
                     Some(false) => ("#ui_Log_QuestFailed", "ICON_QUEST_STATUS_FAILED"),
                 };
-                entry(format!("quest{name}"), block(key, gui.loc.resolve(title)), Some(icon.into()), None, None)
+                // The quest's name without its markup: 13_giant_ogre's
+                // `#13_Quest1_name` is `<font …>Eliminate the Threat</font>`
+                // and the row carries `Eliminate the Threat` [R run
+                // r15-42292, 0x5cbd00]; where the game drops the tags is
+                // not located [U].
+                entry(format!("quest{name}"), block(key, &crate::missions::plain(gui.loc.resolve(title))), Some(icon.into()), None, None)
             }
             Event::Invented { name, building } => {
                 let Some(x) = w.ents.get(building) else { return };
@@ -355,6 +363,30 @@ impl Panels {
             }
             _ => return,
         };
+        // The advisor line 0x5ccca0 gives the row [R run r14-47288 and
+        // r15-42292, record_bldrows.js on 0x5cbd00; O for the rest]:
+        // builds `#NewBuilding_Adviser_ask`, upgrades `#UpPalace_Adviser_ask`
+        // (castle) or `#UpBuilding_Adviser_ask`, a new quest
+        // `#NewQuest_Adviser_text1`, a finished one `#QuestComp_Adviser_text1`
+        // (0x8a1c8c), a failed one none (an empty string, 0x751e50), the
+        // castle under attack `#PalaceSiege_Adviser_ask` [R run 35128], a
+        // lord `#LordCame_Adviser_ask`. Deaths, research, gold and the
+        // treasury's random line are left out [I].
+        let advisor = match ev {
+            Event::Built(id) => w.ents.get(id).map(|x| match x.upgrade {
+                Some(u) if u > 0 && x.has_class("castle") => "#UpPalace_Adviser_ask",
+                Some(u) if u > 0 => "#UpBuilding_Adviser_ask",
+                _ => "#NewBuilding_Adviser_ask",
+            }),
+            Event::Quest { state: None, .. } => Some("#NewQuest_Adviser_text1"),
+            Event::Quest { state: Some(true), .. } => Some("#QuestComp_Adviser_text1"),
+            Event::Hit { .. } => Some("#PalaceSiege_Adviser_ask"),
+            Event::LordCame(_) => Some("#LordCame_Adviser_ask"),
+            _ => None,
+        };
+        if let Some(a) = advisor {
+            self.voices.push(a.to_owned());
+        }
         self.log_add(e);
     }
 
@@ -1076,6 +1108,36 @@ mod tests {
         assert_eq!(Tab::Stats.title(), "#uiCardSats");
     }
 
+    /// The new-quest row of 13_giant_ogre [R run r15-42292, campaign map,
+    /// record_bldrows.js on the row base ctor 0x5cbd00]: text
+    /// `#ui_Log_newquest<block>Eliminate the Threat</block>` (the quest's
+    /// title), image `icon_quest_status_active` (units are looked up
+    /// without case), advisor `#NewQuest_Adviser_text1`; the event is
+    /// 0x6ad19e from the quest step 0x669310 [O, REA].
+    #[test]
+    fn install_quest_row_matches_run_15() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/campaign_01/13_giant_ogre", 0.0, 1).unwrap();
+        let mut p = Panels::new();
+        for _ in 0..40 {
+            w.quant(crate::world::TICK_MS);
+            for ev in std::mem::take(&mut w.events) {
+                if matches!(ev, Event::Quest { .. }) {
+                    p.log_event(&gui, &w, &ev);
+                }
+            }
+        }
+        let rows: Vec<(String, Option<String>)> = p.log.iter().map(|e| (e.text.clone(), e.image.clone())).collect();
+        let want = format!("{}<block>Eliminate the Threat</block>", gui.loc.resolve("#ui_Log_newquest"));
+        assert_eq!(rows, [(want, Some("ICON_QUEST_STATUS_ACTIVE".to_string()))]);
+        // Its advisor line is spoken (0x5cf8b0 -> 0x49cfa0) [O], a voice
+        // file of the install.
+        assert_eq!(p.voices, ["#NewQuest_Adviser_text1"]);
+        assert!(vfs.exists("music/voice/#NewQuest_Adviser_text1.mp3"));
+    }
+
     #[test]
     fn install_panels_fill_from_a_mission() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -1160,6 +1222,19 @@ mod tests {
         assert_eq!((row.image.as_deref(), row.target), (Some("IMG_SELL_SWORDS_1"), Some(smithy)));
         p.log_event(&gui, &w, &Event::Invented { name: "magic_call_to_arms".into(), building: guild });
         assert_eq!(p.log.last().unwrap().image.as_deref(), Some("IMG_ORDER_CALL_TO_ARMS"));
+        // The smithy's build and upgrade rows show the building's image,
+        // IMG_smithy, with it in focus [R run r15-42292, record_guitree.js
+        // on EVENT_LOG_LIST item0 `event_image`].
+        p.log_event(&gui, &w, &Event::Built(smithy));
+        assert_eq!((p.log.last().unwrap().image.as_deref(), p.log.last().unwrap().target), (Some("IMG_smithy"), Some(smithy)));
+        w.ents.get_mut(&smithy).unwrap().upgrade = Some(1);
+        p.log_event(&gui, &w, &Event::Built(smithy));
+        let row = p.log.last().unwrap();
+        assert_eq!(row.text, format!("{up}<block> {} {lv} <font face=\"minion_med_caption_c\">2</font></block>", gui.loc.resolve("#smithy_name")));
+        assert_eq!((row.image.as_deref(), row.target), (Some("IMG_smithy"), Some(smithy)));
+        // Advisor lines [R runs r14-47288 / r15-42292]: the build, then the
+        // upgrade of a building that is not the castle.
+        assert_eq!(p.voices[p.voices.len() - 2..], ["#NewBuilding_Adviser_ask", "#UpBuilding_Adviser_ask"]);
         let n = p.log.len();
         p.log_event(&gui, &w, &Event::Spawned(hero));
         assert_eq!(p.log.len(), n, "a hired hero gets no row [R run 35128]");
