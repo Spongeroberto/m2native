@@ -43,7 +43,7 @@
 //      +0x54..+0x5c, its facing +0x30/+0x34 after the tick; speed +0x74,
 //      mode +0x78, moving +0x90 after the tick)
 //      up to game time MV_UNTIL ms (record_movement.js's hook).
-//   {ev:"av", t, o, new, off0, off1, nb:[[mover, owner, moving]]}  each
+//   {ev:"av", t, o, new, off0, off1, nb:[[mover, owner, moving]], qb, ar}  each
 //      avoidance call (0x41f760, cdecl: entity, profile, old*, new*,
 //      offset*): the path offset before and after, and every neighbour
 //      whose mover it asked IsMoving (0x4ed620, vt+0x74) in the call.
@@ -324,6 +324,35 @@ Interceptor.attach(ptr(0x4ed620), {
     try { inAvoid.nb.push([this.m.toString(), this.m.add(0x14).readPointer().toString(), ret.toInt32() & 0xff]); } catch (e) {}
   },
 });
+// The areas the avoidance query returns (scene.dll eArea::Intersect, this
+// = the query area, arg 0 = std::vector<eArea const*>): for each, the
+// area's entity (+8), category (+0xc), mask (+0x10), flags (+0x14) and its
+// bounding object (+4): vtable and the first 12 dwords as floats.
+// Written into the 'av' line as `ar`, with the query's bound as `qb`.
+try {
+  const isect = Process.getModuleByName('scene.dll').getExportByName('?Intersect@eArea@xSpatial@@QAEXAAV?$vector@PBUeArea@xSpatial@@V?$allocator@PBUeArea@xSpatial@@@std@@@std@@H@Z');
+  const bound = (b) => {
+    const f = [];
+    for (let k = 1; k <= 12; k++) f.push(b.add(4 * k).readFloat());
+    return [b.readPointer().toString(), f];
+  };
+  Interceptor.attach(isect, {
+    onEnter(args) { this.v = inAvoid ? args[0] : null; this.q = this.context.ecx; },
+    onLeave() {
+      if (!this.v || !inAvoid) return;
+      try {
+        inAvoid.qb = bound(this.q.add(4).readPointer());
+        const b = this.v.add(4).readPointer(), e = this.v.add(8).readPointer();
+        const ar = [];
+        for (let p = b; p.compare(e) < 0 && ar.length < 32; p = p.add(4)) {
+          const a = p.readPointer();
+          ar.push([a.toString(), a.add(8).readPointer().toString(), a.add(0xc).readU32(), a.add(0x10).readU32(), a.add(0x14).readU32(), bound(a.add(4).readPointer())]);
+        }
+        inAvoid.ar = ar;
+      } catch (e) { inAvoid.arerr = String(e); }
+    },
+  });
+} catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'eArea::Intersect', e: String(e) }) + '\n'); }
 Interceptor.attach(ptr(0x4baa50), {
   onEnter(args) {
     this.h = null;
