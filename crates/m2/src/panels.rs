@@ -258,8 +258,14 @@ impl Panels {
                 // tavern's `<block><font …>The Keghouse Pub</font> </block>`.
                 let personal = w.heroes.names.get(id).cloned().unwrap_or_default();
                 let ty = gui.loc.get(&format!("#{}_name", x.def.name)).unwrap_or("");
+                // The upgrade row names the building the same way, then
+                // ` #uiLevel ` and the new level counted from 1 [R run
+                // r14-47288, record_bldrows.js on 0x5cf930]: `<block>
+                // #castle_name #uiLevel <font …>2</font></block>` for the
+                // castle's first upgrade, and two spaces after a tavern's
+                // personal name.
                 let text = match x.upgrade {
-                    Some(u) if u > 0 => format!("{}<block>{name} {} <font face=\"minion_med_caption_c\">{}</font></block>", gui.loc.resolve("#ui_Log_upgrade"), gui.loc.resolve("#uiLevel"), u + 1),
+                    Some(u) if u > 0 => format!("{}<block>{personal} {ty} {} <font face=\"minion_med_caption_c\">{}</font></block>", gui.loc.resolve("#ui_Log_upgrade"), gui.loc.resolve("#uiLevel"), u + 1),
                     _ => block("#ui_Log_build", &format!("{personal} {ty}")),
                 };
                 entry(format!("build{id}"), text, image_of(gui, &x.def.name), Some(*id), None)
@@ -374,7 +380,9 @@ impl Panels {
             ("unit_state_RIP_vis".to_owned(), Value::Bool(!e.alive)),
             ("panel_obj_hp_vis".to_owned(), Value::Bool(true)),
             ("panel_lord_status_vis".to_owned(), Value::Bool(false)),
-            ("panel_leader_status_vis".to_owned(), Value::Bool(false)),
+            // 0x46c300: the leader mark for a party's leader [O names; R
+            // run r14-47288 on the parties page].
+            ("panel_leader_status_vis".to_owned(), Value::Bool(w.heroes.parties.iter().any(|p| p.slots.iter().any(|s| s.leader && s.hero == Some(id))))),
             ("panel_party_selection".to_owned(), Value::Bool(false)),
             ("tag".to_owned(), Value::Str(id.to_string())),
             ("hint".to_owned(), Value::Str(entity_name(gui, &e.def.name))),
@@ -447,7 +455,10 @@ impl Panels {
     /// `party_member_<n>` panels filled like hero rows and the unused ones
     /// hidden [O].
     pub fn fill_parties(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World) {
-        let parties: Vec<_> = w.heroes.parties.iter().filter(|p| Some(p.kingdom) == w.player && p.members().next().is_some()).collect();
+        // Every party of the kingdom's list gets a row, an empty one too
+        // (0x5d0640 → 0x46dc80 per entry of 0x4f21c0's list) [O]; run
+        // r14-47288 showed an empty row above the gathered party's [R].
+        let parties: Vec<_> = w.heroes.parties.iter().filter(|p| Some(p.kingdom) == w.player).collect();
         self.party_members = parties.iter().map(|p| p.members().filter(|m| w.ents.contains_key(m)).collect()).collect();
         let rows: Vec<(u32, Vec<ListItem>)> = parties.iter().map(|p| (p.id, p.members().filter(|m| w.ents.contains_key(m)).map(|m| Panels::hero_row(gui, w, m)).collect())).collect();
         if rows == self.parties_shown {
@@ -465,6 +476,15 @@ impl Panels {
                             slot.props.set("visible", Value::Bool(true));
                             for (k, v) in &m.vars {
                                 slot.set_var(k, v.clone());
+                            }
+                            // The leader's slot shows the leader mark and its
+                            // task; the followers' task markers are empty [R
+                            // run r14-47288: IMG_LEADER_MARK and
+                            // IMG_SearchAdventureTask on party_member_0, ''
+                            // on 1 and 2; 0x46c300 takes the marker from the
+                            // hero's task object, I: followers have none].
+                            if !m.vars.iter().any(|(k, v)| k == "panel_leader_status_vis" && *v == Value::Bool(true)) {
+                                slot.set_var("unit_marker_task", Value::Str(String::new()));
                             }
                         }
                         None => slot.props.set("visible", Value::Bool(false)),
@@ -1119,6 +1139,16 @@ mod tests {
         assert!(pub_name.starts_with("<font face=\"minion_med_caption_c\" color = \"hname\">"), "{pub_name}");
         let ty = gui.loc.get("#tavern_name").unwrap_or("");
         assert_eq!(p.log.last().unwrap().text, format!("{}<block>{pub_name} {ty}</block>", gui.loc.resolve("#ui_Log_build")));
+        // Upgrade rows [R run r14-47288]: `#ui_Log_upgrade<block> #smithy_name
+        // #uiLevel <font …>2</font></block>`, a tavern's with its personal
+        // name and two spaces.
+        let (up, lv) = (gui.loc.resolve("#ui_Log_upgrade").to_owned(), gui.loc.resolve("#uiLevel").to_owned());
+        w.ents.get_mut(&guild).unwrap().upgrade = Some(1);
+        p.log_event(&gui, &w, &Event::Built(guild));
+        assert_eq!(p.log.last().unwrap().text, format!("{up}<block> {} {lv} <font face=\"minion_med_caption_c\">2</font></block>", gui.loc.resolve("#guild_warrior_name")));
+        w.ents.get_mut(&tavern).unwrap().upgrade = Some(1);
+        p.log_event(&gui, &w, &Event::Built(tavern));
+        assert_eq!(p.log.last().unwrap().text, format!("{up}<block>{pub_name} {ty} {lv} <font face=\"minion_med_caption_c\">2</font></block>"));
         // Research rows [R run lords13-6436, record_bldrows.js on 0x5cf9e0
         // and record_guitree.js on `event_text`]: no space before the
         // invention's name, the menu entry's icon, the building in focus.
@@ -1185,6 +1215,16 @@ mod tests {
         assert!(rows[0].find("party_member_0").unwrap().visible());
         assert!(!rows[0].find("party_member_1").unwrap().visible());
         assert_eq!(p.party_members, vec![vec![hero]], "the members behind the party_member_<n> clicks");
+        // The leader's slot shows the leader mark [R run r14-47288]; an
+        // empty party still gets a row (0x5d0640) [O, R run r14-47288].
+        let lead = rows[0].find("party_member_0").unwrap().find("panel_leader_status").unwrap();
+        assert!(lead.visible(), "leader mark");
+        w.heroes.parties.push(crate::world::heroes::Party { id: 8, kingdom: k, slots: Default::default(), in_building: false, need_destroy: false, building: None, timer: 0 });
+        p.fill_heroes(&mut win, &gui, &vfs, &w);
+        let pl = win.root.find("party_LIST").unwrap();
+        assert_eq!(pl.children.iter().filter(|c| c.name == "item0" || c.name == "item1").count(), 2);
+        assert!(!pl.find("item1").unwrap().find("party_member_0").unwrap().visible());
+        w.heroes.parties.pop();
         p.index_mode = 0;
         p.card = Some((hero, Tab::Backpack));
         p.fill_card(&mut win, &gui, &vfs, &w);
