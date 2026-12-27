@@ -877,7 +877,8 @@ impl Game {
         // The scene control's mouse-up click branch (0x576220): the picked
         // item goes to the card list when its flag is set (0x574f40), and a
         // non-empty list sends 0x6ad0e2 (0x576690), on which the interface
-        // opens the card (0x625060 -> 0x623b10) [O, REA].
+        // fills the selection panel (0x625060 -> 0x623b10) and an open card
+        // follows a hero, taxer or building (0x5d78b0 / 0x5d7c30) [O, REA].
         if let Some(id) = self.sel {
             self.hud.panels.click_card(&self.world, id);
         }

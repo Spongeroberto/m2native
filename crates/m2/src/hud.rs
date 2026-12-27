@@ -994,15 +994,18 @@ impl Hud {
 
     /// Start the hero list's slide (EntityListPanel 0x5d1300 / 0x5d0c10):
     /// `ENTITY_INDEX`'s `right` heads for 0 (in) or minus its width (out);
-    /// going out hides `entity_index_container` at once, going in shows it
-    /// at once [O].
+    /// going out hides `entity_index_container` at once and clears +0x32;
+    /// going in shows it only if +0x32 is set (0x5d0f80) [O] [R run 22972].
     fn slide_index(&mut self, open: bool) {
         self.panels.index_open = open;
         let Some(c) = self.win.root.find("ENTITY_INDEX") else { return };
         let width = c.props.int("width");
         let from = self.panels.index_slide.map_or(c.props.int("right") as f32, |(cur, _)| cur);
         self.panels.index_slide = Some((from, if open { 0 } else { -width }));
-        set_visible(&mut self.win, "entity_index_container", open);
+        if !open {
+            self.panels.index_rows = false;
+        }
+        set_visible(&mut self.win, "entity_index_container", open && self.panels.index_rows);
         self.win.layout(self.size.0, self.size.1);
     }
 
@@ -1857,8 +1860,9 @@ mod tests {
     }
 
     /// but_entity_index_open slides the hero list's `right` out by its
-    /// width at 800 px/s and back, the rows hidden while out (0x5d1300,
-    /// 0x5d0c10, 0x5d1be0).
+    /// width at 800 px/s and back, the rows hidden while out and still
+    /// hidden once back (0x5d1300, 0x5d0c10, 0x5d1be0, 0x5d0f80; the real
+    /// game after Show then ShowParty: container hidden [R run 22972]).
     #[test]
     fn install_hero_list_slides() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -1882,7 +1886,8 @@ mod tests {
         hud.action(&show);
         hud.tick_index(1.0);
         assert_eq!(hud.win.root.find("ENTITY_INDEX").unwrap().props.int("right"), 0);
-        assert!(hud.win.root.find("entity_index_container").unwrap().visible());
+        assert!(!hud.win.root.find("entity_index_container").unwrap().visible());
+        assert!(!hud.panels.index_rows);
     }
 
     /// The hint panel stacks its sections by their text and sizes itself

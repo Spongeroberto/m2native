@@ -122,6 +122,10 @@ function dump(label) {
     // std::string at +0x1870 and its alignment at +0x1834 [R run 17976:
     // the quest log's "Quest Log", "Eliminate the Threat", "Active"].
     if (c && /Label@GUI@@$/.test(c)) { n.text = sstr(o.add(0x1870)); n.align = sstr(o.add(0x1834)); }
+    // UpdateRect 0x7bd220 caches the absolute frame (left - left_border,
+    // top - top_border, width, height) at +0x1784 and the client origin at
+    // +0x1794: what is drawn, where `left` (the property) may differ.
+    if (c && /@GUI@@$/.test(c)) { try { n.r = [0, 1, 2, 3].map((i) => o.add(0x1784 + 4 * i).readS32()); n.rc = [0, 1].map((i) => o.add(0x1794 + 4 * i).readS32()); } catch (e) {} }
     if (RAW) raw[n.a] = { self: hex(o, 0xa0) };
     if (d < 40 && nodes < 8000) { const k = kids(o); if (k.length) n.kids = k.map((x) => walk(x, d + 1)); }
     return n;

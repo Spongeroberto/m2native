@@ -102,6 +102,12 @@ pub struct Panels {
     heroes_shown: Vec<ListItem>,
     /// The hero list is slid in (but_entity_index_open toggles it).
     pub index_open: bool,
+    /// `entity_index_container` shown when the list is in (EntityListPanel
+    /// +0x32): sliding out clears it (0x5d0c10), a new hero of the
+    /// player's on the all-heroes page sets it (0x5d07b0, event 0x6ad12b);
+    /// opening again leaves it as it is (0x5d1300 → 0x5d0f80) [O], so the
+    /// list comes back empty until a hero is added [R run 22972].
+    pub index_rows: bool,
     /// Its slide under way: `ENTITY_INDEX` `right` now and the target.
     pub index_slide: Option<(f32, i32)>,
     /// The list shown: 0 every hero (`allheroes_LIST`), 1 the parties
@@ -161,7 +167,7 @@ pub fn exp_percent(level: u32, exp: f32) -> i32 {
 
 impl Panels {
     pub fn new() -> Panels {
-        Panels { index_open: true, cursor: (-1, -1), ..Default::default() }
+        Panels { index_open: true, index_rows: true, cursor: (-1, -1), ..Default::default() }
     }
 
     /// Add a row (0x5cc3c0): replace the same key, drop the oldest past
@@ -348,6 +354,14 @@ impl Panels {
 
     /// Rebuild the hero list when due.
     pub fn fill_heroes(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World) {
+        // While in or sliding, events and the once-a-second refresh set the
+        // rows' container to +0x32 (0x5d1d60, 0x5d1be0 → 0x5d0f80).
+        let listening = self.index_open || self.index_slide.is_some();
+        if listening {
+            if let Some(c) = win.root.find_mut("entity_index_container") {
+                c.props.set("visible", Value::Bool(self.index_rows));
+            }
+        }
         // 0x5d0f80: one list visible by the mode.
         for (i, l) in ["allheroes_LIST", "party_LIST"].iter().enumerate() {
             if let Some(c) = win.root.find_mut(l) {
@@ -362,8 +376,18 @@ impl Panels {
         if self.heroes_at.is_some_and(|t| now >= t && now - t < HEROES_EVERY_MS) {
             return;
         }
+        let ids = Panels::hero_ids(w);
+        // 0x5d07b0: a hero added while the list listens brings its rows
+        // back (+0x32 = 1) [I: the port sees the new hero at the next
+        // rebuild rather than on the event].
+        if listening && self.heroes_at.is_some() && ids.iter().any(|i| !self.heroes.contains(i)) {
+            self.index_rows = true;
+            if let Some(c) = win.root.find_mut("entity_index_container") {
+                c.props.set("visible", Value::Bool(true));
+            }
+        }
         self.heroes_at = Some(now);
-        self.heroes = Panels::hero_ids(w);
+        self.heroes = ids;
         let items: Vec<ListItem> = self.heroes.iter().map(|&id| Panels::hero_row(gui, w, id)).collect();
         if items != self.heroes_shown {
             win.fill_list(gui, vfs, "allheroes_LIST", &items, None, None);
@@ -471,11 +495,24 @@ impl Panels {
         }
     }
 
-    /// A left click picked `id`: open its card on the default page
-    /// (0x6ad0e2 -> 0x623b10 -> 0x5dd790) when the flag is set; else the
-    /// card list stays empty and nothing is sent, the card unchanged.
+    /// A left click picked `id`. A click fills the selection panel
+    /// (0x6ad0e2 -> 0x623b10 -> 0x5d8690), not the card: the card only
+    /// follows the click when it is already open (EntityCard +0x38) and
+    /// the pick is a hero or a taxer (0x5d78b0) or a `building`
+    /// (0x5d7c30), then 0x5dd790 puts it on that entity's default page
+    /// [O, REA]. Both also need the item kind 3 [O]; the port takes that
+    /// as the player's own [I]. A closed card stays closed (the run 22972
+    /// dumps: ENTITY_CARD hidden after every click [R]).
     pub fn click_card(&mut self, w: &World, id: Id) {
-        if Panels::click_opens_card(w, id) {
+        if self.card.is_none() || !Panels::click_opens_card(w, id) {
+            return;
+        }
+        let e = &w.ents[&id];
+        let follows = match e.kind {
+            Kind::Unit => e.has_class("hero") || e.has_class("taxer"),
+            Kind::Building => e.has_class("building"),
+        };
+        if follows && e.kingdom.is_some() && e.kingdom == w.player {
             self.open_card(w, id);
         }
     }
@@ -939,6 +976,21 @@ mod tests {
         slots[0].hero = Some(hero);
         slots[0].leader = true;
         w.heroes.parties.push(crate::world::heroes::Party { id: 7, kingdom: k, slots, in_building: false, need_destroy: false, building: None, timer: 0 });
+        // Slid out and in again the rows stay hidden (+0x32 clear) until a
+        // new hero of the player's is listed (0x5d07b0).
+        p.index_rows = false;
+        p.heroes.clear();
+        p.heroes_at = Some(w.now() - HEROES_EVERY_MS);
+        win.root.find_mut("entity_index_container").unwrap().props.set("visible", Value::Bool(false));
+        p.index_open = false;
+        p.fill_heroes(&mut win, &gui, &vfs, &w);
+        assert!(!p.index_rows, "not listening while out");
+        p.index_open = true;
+        p.heroes.clear();
+        p.heroes_at = Some(w.now() - HEROES_EVERY_MS);
+        p.fill_heroes(&mut win, &gui, &vfs, &w);
+        assert!(p.index_rows);
+        assert!(win.root.find("entity_index_container").unwrap().props.bool("visible"));
         p.index_mode = 1;
         p.fill_heroes(&mut win, &gui, &vfs, &w);
         assert!(!win.root.find("allheroes_LIST").unwrap().props.bool("visible"));
@@ -1004,21 +1056,28 @@ mod tests {
                 let n = win.root.find(l).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
                 assert_eq!(n > 0, hero, "{raw} {l}");
             }
-            // A left click on it opens the card (0x43d120 flag: a Unit
-            // extender), on the same page.
+            // A click never opens a closed card (0x623b10 fills the
+            // selection panel); an open card follows a hero or a taxer
+            // (0x5d78b0), on its default page, not a peasant.
             p.card = None;
             p.click_card(&w, id);
-            assert_eq!(p.card, Some((id, tab)), "{raw} click");
+            assert_eq!(p.card, None, "{raw} closed");
+            p.card = Some((castle, Tab::Text));
+            p.click_card(&w, id);
+            let follows = raw != "peasant_male";
+            assert_eq!(p.card, Some(if follows { (id, tab) } else { (castle, Tab::Text) }), "{raw} click");
             // Inside a building (Unit +0x20 = 1, 0x716a60) the flag is 0.
             w.ents.get_mut(&id).unwrap().inside = Some(castle);
-            p.card = None;
+            p.card = Some((castle, Tab::Text));
             p.click_card(&w, id);
-            assert_eq!(p.card, None, "{raw} inside");
+            assert_eq!(p.card, Some((castle, Tab::Text)), "{raw} inside");
             w.ents.get_mut(&id).unwrap().inside = None;
         }
-        // The castle (a `building`) opens; something neither unit nor
-        // building (a tree, a chest) leaves the card as it was.
-        p.card = None;
+        // An open card follows the castle (a `building`, 0x5d7c30);
+        // something neither unit nor building (a tree, a chest) leaves the
+        // card as it was.
+        let hero = w.ents.values().find(|e| e.has_class("hero") && e.kingdom == w.player).unwrap().id;
+        p.open_card(&w, hero);
         p.click_card(&w, castle);
         assert_eq!(p.card.map(|c| c.0), Some(castle));
         let other = w.ents.values().find(|e| e.kind == Kind::Building && !e.has_class("building")).map(|e| e.id);

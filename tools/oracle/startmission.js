@@ -17,9 +17,9 @@
 // `single_missions/single_02:single_02` or a campaign level such as
 // `campaign_01/12_trade_posts:12_tradepost`. A campaign level started this
 // way runs as a single mission (its script, map and kingdoms; no campaign
-// state such as carried lords or the briefing): the campaign menus go
-// through GameStateBriefing (0x4587d0, its own eLocation at +0x24), which
-// this script does not drive.
+// state such as carried lords): the campaign menus' own path is not driven
+// here. (GameStateBriefing 0x4587d0 is never constructed: no callers, its
+// vftable only in its ctor and dtor [O, REA].)
 'use strict';
 const tmp = Process.getTmpDir ? Process.getTmpDir() : '.';
 let LOCATION = 'single_missions/single_01:single_01';
