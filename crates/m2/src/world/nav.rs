@@ -581,7 +581,6 @@ fn straight_ok(nav: &Nav, p: &Passage<'_>, from: V2, to: V2, radius: f32) -> boo
 /// then `(5, 5)` the same way [O, 0x4bc0c0]. A fresh walk whose normal
 /// search gives no path runs `(5, 5)` alone (`ks` = [5]).
 fn escape_path(nav: &Nav, p: &mut Passage<'_>, pos: V2, dest: V2, radius: f32, ks: &[u32]) -> Option<Vec<V2>> {
-    let net = p.net;
     for &k in ks {
         let from = escape_point(nav, p, pos, radius, k, 5);
         let tail = normal_search(nav, p, from.unwrap_or(pos), dest, radius);

@@ -38,7 +38,8 @@
 //   'place' / 'protect' lines: see the hooks below.
 //   'st' / 'su' / 'gone' (main storage), 'ps' (path storage), 'tk' (castle
 //   units' and peasants' task starts and stops), 'rs' (Periodic random
-//   starts), 'bn' (unit boundary rebuilds): see their blocks below.
+//   starts), 'sub' (infrequent quant subscriptions), 'bn' (unit boundary
+//   rebuilds): see their blocks below.
 //   {ev:"nq", t}   every quant's end up to game time MV_UNTIL ms, drawn or
 //      not, so the port can replay the game's frames.
 //   {ev:"mv", t, o, dt, before, after, fwd, moving, speed, mode}  each FootMover
@@ -519,6 +520,45 @@ try {
     out.write(JSON.stringify({ ev: 'tk', at: 'stop', t: tn, c: count(), e: e.toString(), n: nm, p: tkPos(e), task: task.toString(), id: tkId(task), status: task.add(0x38).readU32() }) + '\n');
   });
 } catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'tasks', e: String(e) }) + '\n'); }
+// InfrequentQuantManager subscriptions (Subscribe 0x48f450, thiscall: the
+// manager, then the subscriber, its interval (f32) and the real-time flag
+// [O, REA decompile]) to 15 s ('sub'): the time, the subscriber, its
+// vtable, the interval, the flag and the section count of its kind before
+// and after (a new section's Periodic draws its random start, 0x48f6da,
+// at its first tick).
+try {
+  const SUB_UNTIL = 15000;
+  const nsec = (m, rt) => { try { const v = m.add(rt ? 0x18 : 8); const b = v.add(4).readPointer(), e = v.add(8).readPointer(); return b.isNull() ? 0 : e.sub(b).toInt32() >> 2; } catch (x) { return -1; } };
+  Interceptor.attach(ptr(0x48f450), {
+    onEnter() {
+      const tn = now();
+      this.on = tn <= SUB_UNTIL;
+      if (!this.on) return;
+      const sp = this.context.esp, sub = sp.add(4).readPointer();
+      this.m = this.context.ecx;
+      this.rt = sp.add(12).readU8() !== 0;
+      let vt = null;
+      try { vt = sub.readPointer().toString(); } catch (x) { /* none */ }
+      this.rec = { ev: 'sub', t: tn, c: count(), sub: sub.toString(), vt, iv: sp.add(8).readFloat(), rt: this.rt, before: nsec(this.m, this.rt) };
+    },
+    onLeave() {
+      if (!this.on) return;
+      this.rec.after = nsec(this.m, this.rt);
+      out.write(JSON.stringify(this.rec) + '\n');
+    },
+  });
+  // Unsubscribe 0x48f100 (thiscall: the manager, then the subscriber).
+  Interceptor.attach(ptr(0x48f100), {
+    onEnter() {
+      const tn = now();
+      if (tn > SUB_UNTIL) return;
+      const sub = this.context.esp.add(4).readPointer();
+      let vt = null;
+      try { vt = sub.readPointer().toString(); } catch (x) { /* none */ }
+      out.write(JSON.stringify({ ev: 'unsub', t: tn, c: count(), sub: sub.toString(), vt }) + '\n');
+    },
+  });
+} catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'subscribe', e: String(e) }) + '\n'); }
 const ST_UNTIL2 = 40000;
 // Each boundary rebuild of a named unit to 40 s ('bn', scene.dll
 // eZones::ConstructBoundary(box) 0x100978f0): the time, the entity, its name

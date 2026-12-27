@@ -97,6 +97,10 @@ pub struct DefData {
     /// The def has a `Knockback` extender (start 0x70a9c0, end 0x70b100):
     /// knockback effects can throw it.
     pub knockback: bool,
+    /// The def has an `m2sensor` extender (Game::AI::Vision::Sensor), which
+    /// joins the infrequent quant manager's 0.5 s game-time sections on
+    /// notify 7 (0x52a9b0) [O].
+    pub sensor: bool,
     /// The def has a `Sewers` extender (sewers, sewers_collector, laystalls,
     /// graveyards): it joins the Sewers scene list 0xacae30.
     pub sewers: bool,
@@ -900,6 +904,7 @@ impl Defs {
             mana: def.component("Mana").is_some(),
             emotions: def.nodes.iter().any(|n| n.name.eq_ignore_ascii_case(".emotiocons")),
             knockback: def.component("Knockback").is_some(),
+            sensor: def.component("m2sensor").is_some(),
             sewers: def.component("Sewers").is_some(),
             action_manager: def.component("ActionManager").is_some(),
             default_perks: {

@@ -4279,21 +4279,21 @@ fn static_areas_are_the_game_boxes_13() {
 
 /// The castle's units, the boss ogre and the towers on 13_giant_ogre draw
 /// as the game's, quant for quant on the game's frame times, from run
-/// storage13b-29400's seed (3,007,191,958 at counter 2) to 5.05 s, and
-/// through the houses' spawn wave in the quant of 5.11 s [R]. Covered here
-/// and not by the 13b test: the boss ogre at its waypoint (2666 ms) walks
-/// on in the next quant's behaviour update, its WalkTask's end waking the
-/// behaviour as a castle unit's does (0x524f70, 0x5244e0) [O]; the ten
-/// peasants let out at their houses' doors walk to those doors, whose
-/// normal search from the destination itself gives no path, so each runs
-/// the escape search (5, 5) and comes back the straight line or the
-/// network's way (0x4bc0c0, 0x4bef60) [O]. [Open: in the game that quant
-/// opens with a Periodic random start (0x48f6da, owner not known) and the
-/// taxer's idle clip pick, before the peasants' first quants; the port
-/// has no random start there and picks the taxer's clip at the quant's
-/// end, so its first peasant draws one more escape candidate (from the
-/// same values) and the quant ends one draw high. Later divergences (the
-/// repath escape at 5826 ms) follow from that offset.]
+/// storage13b-29400's seed (3,007,191,958 at counter 2) to 5.05 s,
+/// through the houses' spawn wave in the quant of 5.11 s and on to 6.7 s
+/// [R]. Covered here and not by the 13b test: the boss ogre at its
+/// waypoint (2666 ms) walks on in the next quant's behaviour update, its
+/// WalkTask's end waking the behaviour as a castle unit's does (0x524f70,
+/// 0x5244e0) [O]; the ten peasants let out at their houses' doors walk to
+/// those doors, whose normal search from the destination itself gives no
+/// path, so each runs the escape search (5, 5) and comes back the straight
+/// line or the network's way (0x4bc0c0, 0x4bef60) [O]; the wave's fifth
+/// m2sensor opens a second infrequent quant section, whose first tick
+/// opens the 5114 quant with its random start (0x48f6da) [O, R
+/// probe13-27064]; the taxer's idle pick comes in its own entity quant,
+/// before the peasants' first quants [R]. [Open: at 6736 ms a repath's
+/// escape candidates cost 13 draws of 0x100ef90f in the port, 6 in the
+/// game.]
 #[test]
 fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -4309,16 +4309,16 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
     let mut w = World::load(vfs, dir, water, 3_007_191_958).unwrap();
     let (mut last, mut checked) = (0u32, 0);
     for &t in &all[from..] {
-        if t > 5114 {
+        if t > 6700 {
             break;
         }
         w.quant(if last == 0 { t } else { t - last });
         last = t;
         if let Some(c) = counter.get(&t) {
-            let extra = u64::from(t == 5114);
-            assert_eq!(w.rng.counter as u64 + 2, *c + extra, "counter after quant {t}");
+            assert_eq!(w.rng.counter as u64 + 2, *c, "counter after quant {t}");
             checked += 1;
         }
     }
     assert!(checked > 70, "{checked} quants checked");
 }
+

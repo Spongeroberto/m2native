@@ -820,10 +820,37 @@ pub struct World {
     pub felled: BTreeMap<i64, Fall>,
     /// Units fading at a building's door, going in or out ([`ai::Fade`]).
     pub fades: BTreeMap<Id, ai::Fade>,
+    /// The m2sensors' InfrequentQuantManager game-time sections
+    /// ([`SensorSection`], saved from STATE_VERSION 41).
+    pub sensors: Vec<SensorSection>,
     /// Trade-post markers (`place_tradepost`): taken by a building put on
     /// one (0x430b90), put back when a trade post dies (0x670430) (saved).
     pub markers: Vec<markers::Marker>,
 }
+
+/// One of `Game::InfrequentQuantManager`'s game-time sections the
+/// m2sensors (Game::AI::Vision::Sensor) share (0.5 s, the only game-time
+/// subscribers on map 13 to 15 s [R probe13-27064]): its subscribers in
+/// subscription order, and whether its Periodic (+8) has had its first
+/// poll, the random start (0x48f6d0, site 0x48f6da) a new section draws
+/// at its first tick (0x48f190) [O, R probe13-27064: the wave's fifth
+/// peasant opens a second section at 5061 and it draws at 5131].
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct SensorSection {
+    pub subs: Vec<Id>,
+    pub started: bool,
+}
+
+/// A unit the AnimationsFSM idles: alive, outside, on the ground, legs
+/// idle (300 ms after a move ended, FootAnimFoot 0x420320/0x420540 [O]),
+/// not swinging or repairing.
+fn idle_standing(e: &Ent, u: &Unit, repairing: bool) -> bool {
+    e.alive && e.inside.is_none() && u.flight.is_none() && !u.motion.moving && !u.motion.is_moving() && u.motion.legs_idle() && e.fighter.swing.is_none() && !repairing
+}
+
+/// Subscribe (0x48f450) joins a section of the same interval with
+/// `0 < count < 16` [O].
+pub const SENSOR_SECTION_MAX: usize = 16;
 
 /// A felled map tree (0x65d850): when, and the spin its body got.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -1468,6 +1495,7 @@ impl World {
             tree_kind,
             felled: Default::default(),
             fades: BTreeMap::new(),
+            sensors: Vec::new(),
             markers: tp_markers,
         };
         // Each map building ran WoodCutter as it entered the world (notify 7).
@@ -1481,6 +1509,14 @@ impl World {
         }
         // The visors' first explore (their first NC_Quant).
         w.update_fog();
+        // The map's m2sensors joined the infrequent quant manager as they
+        // entered the world (notify 7) [R probe13-27064: 5 on 13 at load];
+        // the first section's first tick is among the first quant's draws
+        // above [I: a map with more than 16 needs a second].
+        w.sensor_sync();
+        for s in &mut w.sensors {
+            s.started = true;
+        }
         // What a save's network changes are made against.
         w.nav.keep_base();
         Ok(w)
@@ -1854,6 +1890,10 @@ impl World {
         let now = self.now();
         let delta = self.clock.delta;
         let new_from = self.next_id;
+        // The infrequent quant manager ticks first (event 0x3308) [R
+        // probe13-27064: section 2's start opens the 5131 quant].
+        self.sensor_sync();
+        self.sensor_tick();
         // Blocks queued by buildings raised or destroyed are rebuilt before
         // this quant's path queries (the game does it at the next query,
         // 0x100faa90, drawing from the synced randomizer).
@@ -1884,7 +1924,45 @@ impl World {
         self.building_pieces();
         self.construction();
         self.reap(now);
+        // The sensors this quant made subscribed as they started (notify 7)
+        // and those it removed left, so a save between quants holds them.
+        self.sensor_sync();
         self.update_fog();
+    }
+
+    /// The m2sensors' subscriptions brought up to date with the entities:
+    /// those gone leave their section (0x48f100 from the sensor's dtor
+    /// 0x52a4a0), new ones subscribe in id (spawn) order (0x48f450 on
+    /// notify 7, 0x52a9b0) [O; I: made in the quant after the one that
+    /// spawned them, before the manager's tick, as the game's come before
+    /// its next tick].
+    pub(crate) fn sensor_sync(&mut self) {
+        let mut had: std::collections::BTreeSet<Id> = std::collections::BTreeSet::new();
+        for s in &mut self.sensors {
+            s.subs.retain(|id| self.ents.get(id).is_some_and(|e| e.def.sensor));
+            had.extend(s.subs.iter().copied());
+        }
+        let new: Vec<Id> = self.ents.iter().filter(|(i, e)| e.def.sensor && !had.contains(i)).map(|(i, _)| *i).collect();
+        for id in new {
+            match self.sensors.iter_mut().find(|s| !s.subs.is_empty() && s.subs.len() < SENSOR_SECTION_MAX) {
+                Some(s) => s.subs.push(id),
+                None => self.sensors.push(SensorSection { subs: vec![id], started: false }),
+            }
+        }
+    }
+
+    /// The manager's game-time tick (0x48f190): empty sections go, and a
+    /// section's first tick draws its Periodic's random start (0x48f6da)
+    /// [O]. The sensors' updates draw nothing [I].
+    fn sensor_tick(&mut self) {
+        self.sensors.retain(|s| !s.subs.is_empty());
+        let now = self.now();
+        for s in &mut self.sensors {
+            if !s.started {
+                s.started = true;
+                m2_sim::timers::random_start(now, 0.5, &mut self.rng);
+            }
+        }
     }
 
     /// The FogVisors of entities that appeared or moved explore.
@@ -2021,6 +2099,11 @@ impl World {
                 self.first_quant(id, now, delta, &hits);
                 firsts.push(id);
             } else if e.unit.is_some() {
+                // Its AnimationsFSM quants before its behaviour (the def's
+                // extender order, as in `first_quant`), on the legs the last
+                // quant left [R storage13b-29400: the taxer's idle pick at
+                // 5114 ms comes before the spawned peasants' first quants].
+                self.idle_anims(id, delta);
                 ai::walk_timer(self, id);
                 self.unit_think(id, now, &hits);
                 // The game quants each entity whole, its behaviour and then
@@ -2069,10 +2152,10 @@ impl World {
                 self.avoid(id, radius, pos, p, offset, delta);
             }
         }
-        // AnimationsFSM's idle loop, after the legs moved.
+        // The legs' idle requests, after the legs moved.
         for &id in &think {
             if !firsts.contains(&id) {
-                self.idle_anims(id, delta);
+                self.idle_request(id);
             }
         }
     }
@@ -2222,6 +2305,23 @@ impl World {
     /// [O]. When the unit moves on, the state is left. Which actions
     /// leave idle, and that a new unit enters through the blend, are the
     /// port's reading of the FSM's requests [I].
+    /// The legs' 'idle' request reaching the AnimationsFSM after the mover's
+    /// quant (FootAnimFoot 0x420540): a standing unit with no idle state
+    /// starts the pose blend, which its next FSM quant advances [R
+    /// storage13b-29400: the taxer, standing since its escape, picks its
+    /// clip at 5114 ms, first in its own entity's quant].
+    fn idle_request(&mut self, id: Id) {
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        let Some(u) = e.unit.as_ref() else { return };
+        if e.def.idle.is_none() || u.idle.is_some() || u.fsm_new {
+            return;
+        }
+        let repairing = u.task.as_ref().is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::RepairBuilding);
+        if idle_standing(e, u, repairing) {
+            e.unit.as_mut().unwrap().idle = Some(IdleAnim { pose: Some(0.0), clip: None, frame: 0.0 });
+        }
+    }
+
     pub(crate) fn idle_anims(&mut self, id: Id, delta: f32) {
         let Some(e) = self.ents.get(&id) else { return };
         let Some(anims) = e.def.idle.clone() else { return };
@@ -2231,7 +2331,7 @@ impl World {
         // (FootAnimFoot 0x420320/0x420540) [O]; the FSM blends in from then
         // [R walkpos13b-42268: the taxer, at its escape point at 4455 ms,
         // picks its idle clip at 5072 ms, not 300 ms earlier].
-        let standing = e.alive && e.inside.is_none() && u.flight.is_none() && !u.motion.moving && !u.motion.is_moving() && u.motion.legs_idle() && e.fighter.swing.is_none() && !repairing;
+        let standing = idle_standing(e, u, repairing);
         let fresh = u.fsm_new;
         let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
         u.fsm_new = false;
