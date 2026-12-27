@@ -3849,8 +3849,17 @@ fn install_load_quant_protect_walks_follow_the_game_13k() {
 #[test]
 fn install_single_01_land_matches_the_game() {
     let Some(vfs) = m2_game::install::vfs() else { return };
-    let Ok(b) = std::fs::read("D:/m2native/target/oracle-recordings/obs-29344/m2oracle-29344-land-10s-dest.bin") else { return };
     let w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+    let Some((heights, types, slopes)) = land_diffs(&w, "D:/m2native/target/oracle-recordings/obs-29344/m2oracle-29344-land-10s-dest.bin") else { return };
+    assert_eq!((heights, types), (0, 0));
+    assert!(slopes <= 2, "{slopes}");
+}
+
+/// The working map's samples that differ from a `record_land.js` dump
+/// (24-byte header, then per cell an i16 height in cm and u16 bits):
+/// heights, pass-ability types, slope levels; None without the file.
+fn land_diffs(w: &World, path: &str) -> Option<(usize, usize, usize)> {
+    let b = std::fs::read(path).ok()?;
     let wd = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
     assert_eq!(wd, w.terrain.w);
     let cell = |i: usize| (i16::from_le_bytes(b[24 + 4 * i..26 + 4 * i].try_into().unwrap()), u16::from_le_bytes(b[26 + 4 * i..28 + 4 * i].try_into().unwrap()));
@@ -3861,8 +3870,35 @@ fn install_single_01_land_matches_the_game() {
         types += usize::from(c.bits & 0xf != bits & 0xf);
         slopes += usize::from((c.bits >> 11) & 0xf != (bits >> 11) & 0xf);
     }
-    assert_eq!((heights, types), (0, 0));
-    assert!(slopes <= 2, "{slopes}");
+    Some((heights, types, slopes))
+}
+
+/// Row 108, a building put down in play [R flatplay13-45840,
+/// `record_flatten.js` + `record_land.js`]: the game's city put a
+/// peasant_house1 down at (53.42, 5.25) facing (0.827, 0.562) between 30 s
+/// and 60 s (0x546e00 -> 0x54e8b0 [O], the only flatten after the load).
+/// With the load's land equal (3 s), the port's flattening of that house
+/// at that place gives the game's 60 s map sample for sample: heights,
+/// types and slopes. (Where the city puts the house still differs: the
+/// synced draws part in the first quant, docs/gaps.md row 105.)
+#[test]
+fn install_house_put_down_in_play_flattens_as_the_game_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    const REC: &str = "D:/m2native/target/oracle-recordings/flatplay13-45840/m2oracle-45840-land-";
+    if !std::path::Path::new(&format!("{REC}60s-dest.bin")).exists() {
+        return;
+    }
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 401_382_555).unwrap();
+    let l = super::LOAD_DRAWS.with(|c| c.get());
+    assert_eq!((l.3 + 2, l.4), (162_559, 1_975_263_140));
+    assert_eq!(land_diffs(&w, &format!("{REC}3s-dest.bin")), Some((0, 0, 0)));
+    w.quant(TICK_MS);
+    let k = w.player;
+    w.spawn_building_at("peasant_house1", m2_sim::loco::V2::new(53.42, 5.25), m2_sim::loco::V2::new(0.827_043_35, 0.562_138_1), k).unwrap();
+    assert_eq!(land_diffs(&w, &format!("{REC}60s-dest.bin")), Some((0, 0, 0)));
 }
 
 /// A hero whose guild falls (0x4e6890: FindHome fails) goes to the castle
@@ -3938,3 +3974,19 @@ fn install_homeless_hero_retires_in_the_castle() {
     assert!((450_000..=450_000 + 2 * TICK_MS as i64).contains(&stay), "the stay lasted {stay} ms");
 }
 
+
+
+#[test]
+fn tmp_q1seq() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 401_382_555).unwrap();
+    m2_sim::num::draw_sites::enable(true);
+    let _ = m2_sim::num::draw_sites::take_seq();
+    let mut c = w.rng.counter + 2;
+    w.quant(TICK_MS);
+    for (s, n) in m2_sim::num::draw_sites::take_seq() { eprintln!("Q {} {} {}", c + 1, s, n); c += n as u32; }
+    eprintln!("Q end {}", w.rng.counter + 2);
+}
