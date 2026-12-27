@@ -838,6 +838,8 @@ mod tests {
         p.log_event(&gui, &w, &Event::Hit { target: castle, attacker: castle });
         p.log_event(&gui, &w, &Event::Hit { target: castle, attacker: castle });
         assert_eq!(p.log.iter().filter(|e| e.key == "castle").count(), 1);
+        // The real row's text [R run 17976, record_guitree.js on `event_text`].
+        assert_eq!(p.log.iter().find(|e| e.key == "castle").unwrap().text, "<font face=\"minion_med_caption_c\">Your palace is under attack!</font>");
         assert!(p.log.len() > n || p.log.len() == LOG_MAX);
         let low = w.treasury(w.player) <= LOG_MIN_CASTLE_MONEY;
         p.log_event(&gui, &w, &Event::NewDay(6));

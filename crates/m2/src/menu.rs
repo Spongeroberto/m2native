@@ -10,6 +10,9 @@ use crate::saves::{SaveEntry, SaveStore};
 use m2_video::{Pacing, Player, PlayerOptions};
 use m2_vfs::Vfs;
 
+/// The build string MainMenuWindow shows in `version_text` (0x727c60).
+const GAME_VERSION: &str = "1.5.356 en (paradox) 2010-04-21";
+
 /// What to start.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Launch {
@@ -111,6 +114,15 @@ impl Menu {
             }
         };
         match name.to_ascii_uppercase().as_str() {
+            // MainMenuWindow activate (0x6172b0) sets `version_text` to the
+            // build string 0x727c60 makes: "%s %s (%s) %s" of the version, the
+            // static language "en" (0xa0ba58), "paradox" and "2010-04-21"; the
+            // shown text "1.5.356 en (paradox) 2010-04-21" [R run 33668].
+            "MENU_MAIN" => {
+                if let Some(c) = d.win.root.find_mut("version_text") {
+                    c.props.set("caption", m2_ui::Value::Str(GAME_VERSION.into()));
+                }
+            }
             // 0x609130: Load needs a single save, Continue the last one too.
             "MENU_SINGLE" => {
                 let any = !self.store.list_all(false).is_empty();
@@ -683,6 +695,8 @@ mod tests {
         let store = temp_store("flow");
         let mut m = Menu::new(&mut gui, &vfs, "MENU_MAIN", 1280, 720, store.clone()).unwrap();
         assert!(m.advance(0.04), "the menu movie shows a picture");
+        // MainMenuWindow 0x6172b0: the build string, not `#uiGameVersion` [R run 33668].
+        assert_eq!(m.dlg.win.root.find("version_text").unwrap().props.str("caption"), "1.5.356 en (paradox) 2010-04-21");
         let (evs, acts) = click(&mut m, &mut gui, &vfs, "but_single");
         assert!(acts.is_empty());
         assert!(evs.iter().any(|e| matches!(e, UiEvent::Sound(_))), "{evs:?}");

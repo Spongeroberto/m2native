@@ -217,6 +217,50 @@ mod tests {
         assert_eq!(status(QuestState::Victory).2, "ICON_QUEST_STATUS_COMPLETE");
     }
 
+    /// The texts of the real quest log in 13_giant_ogre on day 4 [R run
+    /// 17976, record_guitree.js]: one main quest, no additional ones.
+    #[test]
+    fn install_quest_log_texts_match_giant_ogre() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/campaign_01/13_giant_ogre", 0.0, 1).unwrap();
+        for _ in 0..40 {
+            w.quant(crate::world::TICK_MS);
+        }
+        // The game's Label keeps the text with its markup parsed away
+        // (+0x1870); the port keeps the tags for its renderer.
+        let plain = |t: &str| {
+            let mut o = String::new();
+            let mut tag = false;
+            for ch in t.chars() {
+                match ch {
+                    '<' => tag = true,
+                    '>' => tag = false,
+                    c if !tag => o.push(c),
+                    _ => {}
+                }
+            }
+            o
+        };
+        let q = QuestLog::new(&w);
+        let main: Vec<String> = q.rows.iter().filter(|r| r.main).map(|r| plain(gui.loc.resolve(&r.title))).collect();
+        let add: Vec<String> = q.rows.iter().filter(|r| !r.main).map(|r| plain(gui.loc.resolve(&r.title))).collect();
+        assert_eq!(main, ["Eliminate the Threat"], "{add:?}");
+        assert!(add.is_empty(), "{add:?}");
+        let mut win = gui.window(&vfs, "QUEST_LOG").unwrap();
+        win.layout(1024, 768);
+        q.fill(&mut win, &gui, &vfs);
+        win.layout(1024, 768);
+        let cap = |n: &str| plain(&win.root.find(n).unwrap().props.str("caption"));
+        assert_eq!(cap("select_quest_name"), "Eliminate the Threat");
+        assert_eq!(cap("quest_status"), "Active");
+        assert_eq!(
+            cap("select_quest_description"),
+            "You must deal with an ogre ravaging the local villages and towns. To give yourself time to prepare for battle, do not wake the monster while it still slumbers."
+        );
+    }
+
     #[test]
     fn install_quest_counters_count_down() {
         let Some(vfs) = m2_game::install::vfs() else { return };
