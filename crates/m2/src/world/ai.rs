@@ -1383,13 +1383,34 @@ fn cast(w: &mut World, id: Id, target: Id, buff: bool, c: &mut bool, walk: &mut 
     let reach = melee.max(ranged);
     let d = (dist(me.pos, tp) - t_radius - my_radius).max(0.0);
     if !swinging && d > reach {
-        if walk.is_none() || now >= *repath {
-            stop(w, walk);
-            let mut wk = WalkTask::new(WalkParams { point: p2(tp), distance: (reach * 0.8 + t_radius + my_radius).max(0.5), stop_at_end: true });
-            with_mover(w, id, |mv, _| wk.on_start(mv));
-            *walk = Some(wk);
-            *repath = now + 700;
+        // As AttackEntity (`fight`): Heal / Buff Process (0x5091a0 /
+        // 0x50de60) start their PursueTask sub-task (+0x3c, params
+        // 0x504ed0 / 0x504f40) only after the last sub-task ended (+0x185 /
+        // +0x17c set again when it returns 2), and PursueTask re-plans its
+        // walk only when the goal moved more than 0.2 × (attacker to the
+        // walk's goal) + 0.5 (0x5080e0 → 0x507fe0) [O].
+        let me_pos = w.ents[&id].pos;
+        let goal = p2(tp);
+        let replan = match walk.as_ref() {
+            None => true,
+            Some(wk) => {
+                let g = wk.params.point;
+                let moved = ((goal.0 - g.0).powi(2) + (goal.1 - g.1).powi(2)).sqrt();
+                let to_goal = ((g.0 - me_pos.x).powi(2) + (g.1 - me_pos.y).powi(2)).sqrt();
+                moved > to_goal * 0.2 + 0.5
+            }
+        };
+        if !replan {
+            if walk.as_ref().is_some_and(|wk| walk_status(w, id, wk) != Status::Working) {
+                stop(w, walk);
+            }
+            return Status::Working;
         }
+        stop(w, walk);
+        let mut wk = WalkTask::new(WalkParams { point: goal, distance: (reach * 0.8 + t_radius + my_radius).max(0.5), stop_at_end: true });
+        with_mover(w, id, |mv, _| wk.on_start(mv));
+        *walk = Some(wk);
+        *repath = now.max(1);
         return Status::Working;
     }
     if walk.is_some() {
