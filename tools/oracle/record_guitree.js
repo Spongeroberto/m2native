@@ -8,10 +8,9 @@
 // parent at +0x58 and its children as a std::vector<Control*> at +0x60.
 // Roots are the controls named in ROOTS found from the window on top of the
 // window stack (*(*(0xb43ce8+0x1c)+0x44), 0x787b10) by a pointer crawl.
-// raw keeps the first 0x180 bytes of every text-bearing control (Label,
-// ButtonWithText, Counter, Edit, ScrollText, ...) and 0x40 bytes behind
-// each of its pointer fields, so text, bounds and visibility can be read
-// later. Reads memory only.
+// Each control carries `p`, its property values by name (caption, text,
+// visible, left, top, width, height, ...; see props()). Reads memory and
+// calls only the property-name lookup 0x77bff0 for names it already has.
 'use strict';
 const DIR = Process.getTmpDir();
 const cls = (o) => { try { const vt = o.readPointer(); if (vt.compare(ptr(0x400000)) < 0 || vt.compare(ptr(0xb00000)) > 0) return null; return vt.sub(4).readPointer().add(0xc).readPointer().add(8).readCString(); } catch (e) { return null; } };
@@ -32,7 +31,69 @@ function kids(o) {
     const r = []; for (let i = 0; i < n; i++) r.push(b.add(4 * i).readPointer()); return r;
   } catch (e) { return []; }
 }
+
+// Property values [O, REA]: 0x5e0100 reads a component's "width" as
+// *(*(comp+0x1720) + 4*id) + 4, the id coming from the property-name
+// registry 0xb43c44 (FUN_0077df30) through 0x77bff0 (thiscall, a
+// std::string name; returns the id, registering unknown names). Each
+// property object's RTTI names its value type.
+const RAW = false;
+const NAMES = ['caption', 'text', 'visible', 'enabled', 'left', 'top', 'width', 'height', 'value', 'max_value', 'checked', 'active', 'hint', 'texture', 'font', 'font_color', 'align', 'name', 'state', 'selected', 'count', 'progress', 'tabOrder'];
+const msvcp = Process.getModuleByName('MSVCP80.dll');
+const strCtor = new NativeFunction(msvcp.getExportByName('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
+const propId = new NativeFunction(ptr(0x77bff0), 'int', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+let ids = null; // id -> name
+function loadIds() {
+  ids = {};
+  for (const nm of NAMES) {
+    try { const s = Memory.alloc(0x20); strCtor(s, Memory.allocUtf8String(nm)); ids[propId(ptr(0xb43c44), s)] = nm; } catch (e) {}
+  }
+}
+function pval(po) {
+  const c = cls(po) || '';
+  try {
+    if (/basic_string|string/.test(c)) return sstr(po.add(4));
+    if (/_N@|bool/.test(c)) return !!po.add(4).readU8();
+    if (/M@|float/.test(c)) return po.add(4).readFloat();
+    if (/H@|int/.test(c)) return po.add(4).readS32();
+    return { t: c.replace(/^\.\?AV/, ''), raw: po.add(4).readS32() };
+  } catch (e) { return null; }
+}
+function props(o) {
+  const r = {};
+  try {
+    const t = o.add(0x1720).readPointer();
+    if (t.isNull()) return r;
+    for (const id in ids) {
+      const po = t.add(4 * id).readPointer();
+      if (!po.isNull()) r[ids[id]] = pval(po);
+    }
+  } catch (e) { r.err = String(e); }
+  return r;
+}
+// Roots: a breadth-first crawl over pointers and pointer vectors from the
+// top window (3000 objects), each GUI:: object climbed to its root.
+let cachedRoots = null;
+function deepRoots(top) {
+  const seen = new Set([top.toString()]), q = [top], roots = new Map();
+  let n = 0;
+  const want = (c) => c && /GUI@@|@Ui@Game@@|@Game@@/.test(c);
+  const push = (v) => { const c = cls(v); if (!want(c)) return; if (/@GUI@@$/.test(c)) { let r = v; for (let i = 0; i < 40; i++) { const p = r.add(0x58).readPointer(); const pc = cls(p); if (!pc || !/@GUI@@$/.test(pc)) break; r = p; } roots.set(r.toString(), r); } if (!seen.has(v.toString())) { seen.add(v.toString()); q.push(v); } };
+  while (q.length && n++ < 3000) {
+    const o = q.shift();
+    for (let off = 4; off < 0x300; off += 4) {
+      let v; try { v = o.add(off).readPointer(); } catch (e) { break; }
+      push(v);
+      try {
+        const e = o.add(off + 4).readPointer(), cp = o.add(off + 8).readPointer(), len = e.sub(v).toInt32();
+        if (!v.isNull() && len > 0 && len <= 1600 && len % 4 === 0 && cp.compare(e) >= 0 && cp.sub(v).toInt32() < 0x10000) for (let i = 0; i < len / 4; i++) push(v.add(4 * i).readPointer());
+      } catch (e) {}
+    }
+  }
+  return [...roots.values()];
+}
 function dump(label) {
+  if (!ids) loadIds();
   const top = ptr(0xb43ce8).add(0x1c).readPointer().add(0x44).readPointer();
   // Crawl from the top window to GUI:: controls without a GUI parent.
   const roots = new Map(), seen = new Set(), q = [[top, 0]];
@@ -54,12 +115,8 @@ function dump(label) {
   function walk(o, d) {
     nodes++;
     const c = cls(o);
-    const n = { a: o.toString(), cls: c ? c.replace(/^\.\?AV|@@$/g, '') : null, name: sstr(o.add(4)) };
-    if (c && TEXTY.test(c)) {
-      const r = { self: hex(o, 0x180), ptrs: {} };
-      for (let off = 0; off < 0x180; off += 4) { const v = o.add(off).readPointer(); if (v.compare(ptr(0x1000000)) > 0 && v.compare(ptr(0x7fff0000)) < 0) { const h = hex(v, 0x40); if (h) r.ptrs[off] = h; } }
-      raw[n.a] = r;
-    } else raw[n.a] = { self: hex(o, 0xa0) };
+    const n = { a: o.toString(), cls: c ? c.replace(/^\.\?AV|@@$/g, '') : null, name: sstr(o.add(4)), p: c && /@GUI@@$/.test(c) ? props(o) : undefined };
+    if (RAW) raw[n.a] = { self: hex(o, 0xa0) };
     if (d < 40 && nodes < 8000) { const k = kids(o); if (k.length) n.kids = k.map((x) => walk(x, d + 1)); }
     return n;
   }
@@ -67,16 +124,30 @@ function dump(label) {
   // crawl): GAME_WINDOW is not reached through the top window's fields.
   const m = /\sroots=(\S+)/.exec(label);
   if (m) for (const x of m[1].split(',')) roots.set(ptr(x).toString(), ptr(x));
+  if (!cachedRoots) cachedRoots = deepRoots(top);
+  for (const r of cachedRoots) roots.set(r.toString(), r);
   const out = [...roots.values()].map((r) => walk(r, 0));
   const f = new File(DIR + '/m2oracle-' + Process.id + '-gtree.jsonl', 'a');
   f.write(JSON.stringify({ label, now: Date.now(), top: cls(top), nodes, roots: out, raw }) + '\n'); f.close();
   return nodes;
 }
 const req = DIR + '/m2oracle-' + Process.id + '-gtreq.txt';
-let seenReq = 0;
+let seenReq = 0; const pending = [];
 setInterval(() => {
   let t = ''; try { t = File.readAllText(req); } catch (e) { return; }
   const L = t.split(/\r?\n/).filter((x) => x);
-  for (; seenReq < L.length; seenReq++) { try { send({ gtree: L[seenReq], nodes: dump(L[seenReq]) }); } catch (e) { send({ gtree_err: String(e) }); } }
+  for (; seenReq < L.length; seenReq++) pending.push(L[seenReq]);
 }, 300);
+// Dumps run on the game's main thread (they call 0x77bff0): in its quant
+// step, else in its message pump.
+let busy = false;
+function service() {
+  if (busy || !pending.length) return;
+  busy = true;
+  const l = pending.shift();
+  try { send({ gtree: l, nodes: dump(l) }); } catch (e) { send({ gtree_err: String(e) }); }
+  busy = false;
+}
+try { Interceptor.attach(Process.getModuleByName('scene.dll').getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH@Z'), { onEnter() { service(); } }); } catch (e) {}
+for (const nm of ['PeekMessageA', 'PeekMessageW']) { try { Interceptor.attach(Process.getModuleByName('user32.dll').getExportByName(nm), { onEnter() { service(); } }); } catch (e) {} }
 send({ gtree_recorder: req });

@@ -57,6 +57,7 @@ const select = (ctl, e) => selectRaw(ctl.add(0x108), e);
 // the card on that event: FUN_00623b10(first item, item type) unless the
 // type is 0x100. 0x6287a0 -> 0x575520 sends 0x6ad0e5 instead, which that
 // handler does not open the card for, so `select` alone showed nothing [R].
+const itemOf = new NativeFunction(ptr(0x43d120), 'void', ['pointer', 'pointer'], 'mscdecl', { exceptions: 'propagate' });
 const selChanged = new NativeFunction(ptr(0x576690), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
 function openCard(ctl) {
   const list = ctl.add(0x138);
@@ -185,7 +186,12 @@ function special(cmd) {
     // GameEntitySelectionControl: null while another control is current
     // (round 5 failed so). Name that control from its RTTI.
     if (ctl.isNull()) return 'select: current control is ' + currentControl() + ', not the selection control';
-    select(ctl, e); return 'selected ' + nameOf(e) + ' ' + e + '; ' + openCard(ctl);
+    // The selection item 0x43d120 builds for it (what 0x574f40 checks):
+    // +4 type (0x10, 1, 0x80 refused, 0x100, 2, 4), +8 flag byte (0 = not
+    // added to the list) [O, REA 0x43d120/0x574f40].
+    let item = '';
+    try { const it = Memory.alloc(16); itemOf(it, e); item = ' item type 0x' + it.add(4).readU32().toString(16) + ' flag ' + it.add(8).readU8(); } catch (x) { item = ' item ?' + x; }
+    select(ctl, e); return 'selected ' + nameOf(e) + ' ' + e + item + '; ' + openCard(ctl);
   }
   // `selev castle|NAME [i]`: send the selection event 0x6ad0e5 with the
   // entity (what 0x575520 sends after selecting), without the control.
