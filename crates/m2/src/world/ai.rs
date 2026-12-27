@@ -1269,21 +1269,55 @@ fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
                 }
             }
         }
-        if f.walk.is_none() || now >= f.repath {
-            if let Some(mut wk) = f.walk.take() {
-                stop_walk(w, id, &mut wk);
+        // The Attacker's activation (0x52b9a0, from AttackEntityTask's
+        // start 0x50c600) sets status 4, so the first Process, in the
+        // update that starts the task, starts no sub-task; the Attacker's
+        // quant (0x52c680 → 0x52c170) sets status 2 after it and the walk
+        // starts at the next update (0x50c790) [O]. Here the task's body
+        // makes the fight in its own update and `fight` first runs in the
+        // next, which starts the walk. [R r19-11452: the dragon's
+        // AttackEntityTask set at 20,359 ms with status 4 and no sub-task,
+        // PursueTask and its walk at 20,867 ms: one behaviour update, 0.4 s
+        // at the recording's game speed 4 (m2AIFix1 scales the period).]
+        // A building is approached at the attacker's force point
+        // (0x50c790 state 2 → 0x52c5b0) [O].
+        let (point, distance) = match w.approach_point(id, f.target, m2_game::combat::Alignment::Harm) {
+            Some((pt, r)) => (p2(pt), r.max(0.5)),
+            None => (p2(tp), (reach * 0.8 + t_radius + my_radius).max(0.5)),
+        };
+        // A new sub-task only when the last one ended (0x50c790 sets +0x17e
+        // again when the sub-task returns 2); PursueTask (0x5080e0)
+        // re-plans its walk only when the goal has moved more than
+        // 0.2 × (attacker to the walk's goal) + 0.5 from the walk's goal
+        // (0x507fe0) [O]. [R r19-11452: the pursuit's walk restarted at
+        // 32.7, 35.5 and 37.3 s, not on a timer.]
+        let me_pos = w.ents[&id].pos;
+        let replan = match &f.walk {
+            None => true,
+            Some(wk) => {
+                let g = wk.params.point;
+                let moved = ((point.0 - g.0).powi(2) + (point.1 - g.1).powi(2)).sqrt();
+                let to_goal = ((g.0 - me_pos.x).powi(2) + (g.1 - me_pos.y).powi(2)).sqrt();
+                moved > to_goal * 0.2 + 0.5
             }
-            // A building is approached at the attacker's force point
-            // (0x50c790 state 2 → 0x52c5b0) [O].
-            let (point, distance) = match w.approach_point(id, f.target, m2_game::combat::Alignment::Harm) {
-                Some((pt, r)) => (p2(pt), r.max(0.5)),
-                None => (p2(tp), (reach * 0.8 + t_radius + my_radius).max(0.5)),
-            };
-            let mut wk = WalkTask::new(WalkParams { point, distance, stop_at_end: true });
-            with_mover(w, id, |mv, _| wk.on_start(mv));
-            f.walk = Some(wk);
-            f.repath = now + 700;
+        };
+        if !replan {
+            if let Some(wk) = &f.walk {
+                if walk_status(w, id, wk) != Status::Working {
+                    if let Some(mut wk) = f.walk.take() {
+                        stop_walk(w, id, &mut wk);
+                    }
+                }
+            }
+            return Status::Working;
         }
+        if let Some(mut wk) = f.walk.take() {
+            stop_walk(w, id, &mut wk);
+        }
+        let mut wk = WalkTask::new(WalkParams { point, distance, stop_at_end: true });
+        with_mover(w, id, |mv, _| wk.on_start(mv));
+        f.walk = Some(wk);
+        f.repath = now.max(1);
         return Status::Working;
     }
     if f.pursue_until != UNLIMITED {

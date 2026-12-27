@@ -1138,6 +1138,56 @@ mod tests {
         assert!(vfs.exists("music/voice/#NewQuest_Adviser_text1.mp3"));
     }
 
+    /// A quest finished by the script [R run r16-27144, 23_nervous_dragon
+    /// from the campaign map, record_bldrows.js `logrow` on 0x5cbd00]:
+    /// find_witch ("Consult with the Witch") launches when the dragon
+    /// reaches the castle (34.5 s there); one warrior put in zone
+    /// around_witch wins it and launches minotaur_village in the same
+    /// tick, the new row (`Destroy the Minotaurs' Lairs`) before the
+    /// complete row (`#ui_Log_questcomp<block>Consult with the
+    /// Witch</block>`, `icon_quest_status_complete`,
+    /// `#QuestComp_Adviser_text1`).
+    #[test]
+    fn install_quest_complete_row_matches_run_16() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/campaign_01/23_nervous_dragon", 0.0, 1).unwrap();
+        let k = w.player;
+        let mut p = Panels::new();
+        let mut spawned = false;
+        for _ in 0..30_000 {
+            w.quant(crate::world::TICK_MS);
+            for ev in std::mem::take(&mut w.events) {
+                if let Event::Quest { name, state: None, .. } = &ev {
+                    if name == "find_witch" && !spawned {
+                        let z = w.zones["around_witch"].center;
+                        w.spawn_unit_at("hero_warrior", m2_sim::loco::V2::new(z.x, z.y), k, None).unwrap();
+                        spawned = true;
+                    }
+                }
+                if matches!(ev, Event::Quest { .. }) {
+                    p.log_event(&gui, &w, &ev);
+                }
+            }
+            if p.log.iter().any(|e| e.text.contains(gui.loc.resolve("#ui_Log_questcomp"))) {
+                break;
+            }
+        }
+        assert!(spawned, "find_witch never launched");
+        let rows: Vec<(String, Option<String>)> = p.log.iter().map(|e| (e.text.clone(), e.image.clone())).collect();
+        let n = rows.len();
+        assert!(n >= 2, "{rows:?}");
+        assert_eq!(
+            rows[n - 2..],
+            [
+                (format!("{}<block>Destroy the Minotaurs' Lairs</block>", gui.loc.resolve("#ui_Log_newquest")), Some("ICON_QUEST_STATUS_ACTIVE".to_string())),
+                (format!("{}<block>Consult with the Witch</block>", gui.loc.resolve("#ui_Log_questcomp")), Some("ICON_QUEST_STATUS_COMPLETE".to_string())),
+            ]
+        );
+        assert_eq!(p.voices[p.voices.len() - 2..], ["#NewQuest_Adviser_text1", "#QuestComp_Adviser_text1"]);
+    }
+
     #[test]
     fn install_panels_fill_from_a_mission() {
         let Some(vfs) = m2_game::install::vfs() else { return };
