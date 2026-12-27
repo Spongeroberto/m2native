@@ -388,8 +388,10 @@ fn sel_volumes(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32) -> Vec<SelVolu
 ///   k = 9 down to 0 (eCylinder 0x1000a990: +0x3c and +0x38) [I: R the
 ///   radius and h = H / 2, as the trees' `position` z is H / 2];
 /// - `sphere R`: [I] the six points ±R on the axes (eSphere 0x10006b70 takes
-///   a geosphere's vertices);
-/// - `{polyhedron "hex"}`: its vertices [I].
+///   the vertices of the geosphere `SelectGS(R)` picks, scaled by R; only 4
+///   of the shipped models' 8,370 volumes are spheres);
+/// - `{polyhedron "hex"}`: its vertices (ePolyhedron 0x10008390 walks the
+///   vertex vector at +0x50) [O; I: that vector is the `VERT` chunk].
 pub fn boundary_points(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32) -> Vec<[f32; 3]> {
     let world = sk.world();
     let k = m2_world::Matrix34 { rows: [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]], pos: [0.0; 3] };

@@ -9,10 +9,18 @@
 //! A building piece's matrix is its owner's bone frame (render `Placement`,
 //! eLinker::UpdatePosition 0x1008b9f0).
 //!
-//! [I] The map's entities other than units are taken as they load and kept
-//! for the whole game (a destroyed or a new building does not change them);
-//! a unit's box is its bind-pose points through its current place and
-//! facing, where the game's follow its animation.
+//! The map's scenery is taken as it loads. A building piece of the map
+//! stays while its owning building is alive; a building's own area follows
+//! the building (a destroyed one leaves, one put down in play joins) [I: the
+//! pieces of a building put down in play are not added]. A unit's box is its
+//! bind-pose points through its current place and facing [I: the game's
+//! follow its animation].
+//!
+//! Categories: every area widens its leaf's box whatever its category
+//! (FUN_1010a5d0 unites all of a leaf's areas); the query's mask (1) only
+//! picks which areas of a kept leaf come back, and every unit's area has
+//! bit 1 (category 3) [O; R storage13-22816], so the categories do not
+//! change which units the avoidance gets.
 
 use std::collections::HashMap;
 
@@ -42,8 +50,19 @@ pub fn bounds(pts: &[[f32; 3]], m: &Matrix34) -> [f32; 4] {
     b
 }
 
+/// One area of a map entity that is not a unit.
+#[derive(Debug, Clone, Copy)]
+pub struct StaticArea {
+    /// The map id of the entity itself.
+    pub id: i64,
+    /// The building a piece belongs to (the top of its links), if any.
+    pub owner: Option<i64>,
+    /// min x, min y, max x, max y.
+    pub b: [f32; 4],
+}
+
 /// The areas of the map's entities that are not units.
-pub fn static_areas(all: &Instances, defs: &mut Defs, vfs: &m2_vfs::Vfs, ground: &dyn Fn(f32, f32, Option<&str>) -> f32) -> Vec<[f32; 4]> {
+pub fn static_areas(all: &Instances, defs: &mut Defs, vfs: &m2_vfs::Vfs, ground: &dyn Fn(f32, f32, Option<&str>) -> f32) -> Vec<StaticArea> {
     let by_id: HashMap<i64, usize> = all.entities.iter().enumerate().filter_map(|(i, e)| e.id.map(|id| (id, i))).collect();
     let link_of: HashMap<i64, &m2_world::Link> = all.links.iter().map(|l| (l.child, l)).collect();
     let mut world: Vec<Option<Option<Matrix34>>> = vec![None; all.entities.len()];
@@ -90,7 +109,15 @@ pub fn static_areas(all: &Instances, defs: &mut Defs, vfs: &m2_vfs::Vfs, ground:
             continue;
         }
         if let Some(m) = resolve(i, 0, all, defs, vfs, &by_id, &link_of, &mut world, ground) {
-            out.push(bounds(&d.boundary, &m));
+            let id = all.entities[i].id.unwrap_or(-1);
+            let mut owner = None;
+            let mut at = id;
+            for _ in 0..16 {
+                let Some(l) = link_of.get(&at) else { break };
+                owner = Some(l.parent);
+                at = l.parent;
+            }
+            out.push(StaticArea { id, owner, b: bounds(&d.boundary, &m) });
         }
     }
     out

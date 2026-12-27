@@ -805,7 +805,7 @@ pub struct World {
     pub trees: Vec<(i64, V2)>,
     /// The map's entities' own areas in the scene storage, units left out
     /// (`areas::static_areas`; map data, not saved).
-    pub static_areas: Vec<[f32; 4]>,
+    pub static_areas: Vec<areas::StaticArea>,
     /// The trees' map heights (0x41b6d0 measures in 3-D; not saved).
     pub tree_z: HashMap<i64, f32>,
     /// Map scenery (not kept as entities) of the raws the zone randomizer
@@ -2295,8 +2295,25 @@ impl World {
     /// (alive and outside buildings [I]).
     fn storage_leaves(&self) -> m2_sim::storage::Leaves {
         let mut l = m2_sim::storage::Leaves::new(self.clip_world);
-        for b in &self.static_areas {
-            l.add(*b);
+        // Map entities kept as world entities (buildings) are taken from
+        // the world below; a piece leaves with its building.
+        for a in &self.static_areas {
+            if self.ents.contains_key(&(a.id as Id)) {
+                continue;
+            }
+            if a.owner.is_some_and(|o| !self.ents.get(&(o as Id)).is_some_and(|e| e.alive)) {
+                continue;
+            }
+            l.add(a.b);
+        }
+        let map_box: HashMap<i64, [f32; 4]> = self.static_areas.iter().map(|a| (a.id, a.b)).collect();
+        for o in self.ents.values().filter(|o| o.alive && o.unit.is_none() && o.def.has_zones) {
+            let b = map_box.get(&(o.id as i64)).copied().unwrap_or_else(|| {
+                let f = o.fwd;
+                let m = m2_world::Matrix34 { rows: [[f.x, f.y, 0.0], [-f.y, f.x, 0.0], [0.0, 0.0, 1.0]], pos: [o.pos.x, o.pos.y, o.z] };
+                areas::bounds(&o.def.boundary, &m)
+            });
+            l.add(b);
         }
         for o in self.ents.values().filter(|o| o.alive && o.inside.is_none() && o.unit.is_some()) {
             l.add(Self::unit_area(o));

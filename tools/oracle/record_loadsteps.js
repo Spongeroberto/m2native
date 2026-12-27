@@ -277,7 +277,7 @@ Interceptor.attach(nq, {
     }
   },
 });
-const MV_UNTIL = 5200;
+const MV_UNTIL = 15000;
 const v3 = (p) => [p.readFloat(), p.add(4).readFloat(), p.add(8).readFloat()];
 const qdelta = gem.getExportByName('?delta@eQuantImpl@@1MA');
 Interceptor.attach(ptr(0x4ebb90), {
@@ -374,15 +374,21 @@ Interceptor.attach(ptr(0x4baa50), {
 // (+4 begin, +8 end) of (mask, eArea*) pairs [O, REA decompiles of
 // 0x1010b060 / 0x1010ac80]). After the first quant every stored area is
 // written once ('st': leaf, area, entity, entity name, category, mask,
-// bound, the entity's matrix +0x30..+0x5c); after each quant to MV_UNTIL
-// the areas of category bit 2 (units) again ('su').
+// bound, the entity's matrix +0x30..+0x5c); after each quant to ST_UNTIL
+// the areas of category bit 2 (units) whose box or leaf changed since the
+// last dump, with their entity's name ('su'), and the areas that left
+// ('gone').
 try {
   const ms = new NativeFunction(Process.getModuleByName('scene.dll').getExportByName('?MainStorage@xSpatial@@YAAAVeStorage@1@XZ'), 'pointer', []);
   const bnd = (b) => { const f = []; for (let k = 1; k <= 6; k++) f.push(b.add(4 * k).readFloat()); return [b.readPointer().toString(), f]; };
   const ename = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
   const mat = (e) => { const f = []; for (let k = 0; k < 12; k++) f.push(e.add(0x30 + 4 * k).readFloat()); return f; };
   let dumped = false;
+  const ST_UNTIL = 15000;
+  const seen = new Map();
+  let now_ = new Set();
   const walk = (units) => {
+    now_ = new Set();
     const t = ms().add(4);
     const lvl = t.add(0x14).readS32(), n = 1 << lvl, leaves = t.add(0x20).readPointer();
     const rows = [];
@@ -392,7 +398,15 @@ try {
         const a = p.add(4).readPointer(), cat = a.add(0xc).readU32();
         if (units && !(cat & 2)) continue;
         const ent = a.add(8).readPointer();
-        rows.push([x, y, a.toString(), ent.toString(), units ? null : ename(ent), cat, a.add(0x10).readU32(), bnd(a.add(4).readPointer()), ent.isNull() ? null : mat(ent)]);
+        const row = [x, y, a.toString(), ent.toString(), null, cat, a.add(0x10).readU32(), bnd(a.add(4).readPointer()), ent.isNull() ? null : mat(ent)];
+        if (units) {
+          const key = JSON.stringify([x, y, row[7][1]]);
+          now_.add(row[2]);
+          if (seen.get(row[2]) === key) continue;
+          seen.set(row[2], key);
+        }
+        row[4] = ename(ent);
+        rows.push(row);
       }
     }
     return { root: [t.add(4).readFloat(), t.add(8).readFloat(), t.add(0xc).readFloat(), t.add(0x10).readFloat()], lvl, rows };
@@ -400,11 +414,17 @@ try {
   Interceptor.attach(nq, {
     onLeave() {
       const tn = now();
-      if (tn < 0 || tn > MV_UNTIL) return;
+      if (tn < 0 || tn > ST_UNTIL) return;
       try {
         // The first quant with a filled storage (the menu's quants come first).
         if (!dumped) { const w = walk(false); if (w.rows.length) { dumped = true; out.write(JSON.stringify(Object.assign({ ev: 'st', t: tn }, w)) + '\n'); } }
-        else out.write(JSON.stringify(Object.assign({ ev: 'su', t: tn }, walk(true))) + '\n');
+        else {
+          const w = walk(true);
+          const gone = [...seen.keys()].filter((k) => !now_.has(k));
+          for (const k of gone) seen.delete(k);
+          if (gone.length) w.gone = gone;
+          out.write(JSON.stringify(Object.assign({ ev: 'su', t: tn }, w)) + '\n');
+        }
       } catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'storage', e: String(e) }) + '\n'); }
     },
   });

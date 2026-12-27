@@ -4244,6 +4244,6 @@ fn static_areas_are_the_game_boxes_single_01() {
     let water = crate::mprun::water(&vfs, dir).unwrap();
     let w = World::load(vfs, dir, water, 1).unwrap();
     for g in &game {
-        assert!(w.static_areas.iter().any(|p| (0..4).all(|k| (p[k] - g[k]).abs() < 1e-3)), "no port area for {g:?}");
+        assert!(w.static_areas.iter().any(|p| (0..4).all(|k| (p.b[k] - g[k]).abs() < 1e-3)), "no port area for {g:?}");
     }
 }
