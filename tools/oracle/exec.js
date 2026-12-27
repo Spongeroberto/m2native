@@ -858,7 +858,15 @@ function special(cmd) {
   // 1): 0x7289a0 (thiscall on GameWindow +0xac, FlagListPanel; the flag)
   // toggles it, 0x728760 filling FLAG_LIST, +0x2c visible [O, REA
   // decompile-all 0x5dd930, 0x7289a0, 0x728760].
-  if ((m = /^(graveyard|flaglist)\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
+  // `gather NAME [i]`: the tavern's GatherPartyUserAction for the i-th
+  // entity whose name holds NAME (found the same way): ctor 0x5b5d30
+  // (thiscall: this, &u16 object id; RET 4) opens the party manager when
+  // the entity is the player's (PartyControl singleton 0x5b41b0() =
+  // 0xacc968, open 0x5b5ad0 with the tavern), then Game::ApplyUserAction
+  // runs Execute 0x5b5dc0, which opens it again and starts the tavern's
+  // casting (0x4f62c0) [O, REA instructions 0x5b5d30, decompile-all
+  // 0x5b5dc0, 0x5b5ad0]. Prints PartyControl +8 (the tavern link).
+  if ((m = /^(graveyard|flaglist|gather)\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
     const gw = new NativeFunction(ptr(0x628860), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
     const want = parseInt(m[3] || '0', 10); const found = [];
     {
@@ -868,6 +876,19 @@ function special(cmd) {
     }
     const e = found[want]; if (!e) return m[1] + ': ' + found.length + ' entities match ' + m[2];
     const where = nameOf(e) + ' ' + e.add(0xa8).readU16() + ' at ' + [e.add(0x54).readFloat().toFixed(1), e.add(0x58).readFloat().toFixed(1)];
+    if (m[1] === 'gather') {
+      let stage = 'ctor';
+      try {
+        const id = Memory.alloc(4); id.writeU16(e.add(0xa8).readU16());
+        const act = Memory.alloc(0x40);
+        new NativeFunction(ptr(0x5b5d30), 'pointer', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(act, id);
+        stage = 'apply';
+        new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(act);
+        stage = 'dtor';
+        new NativeFunction(ptr(0x87c8b4).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(act);
+        return 'gather ' + where + ' party control tavern ' + ptr(0xacc968).add(8).readPointer();
+      } catch (x) { return 'gather failed at ' + stage + ': ' + x; }
+    }
     if (m[1] === 'graveyard') {
       const panel = gw.add(0xa8).readPointer();
       new NativeFunction(ptr(0x5c9c40), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(panel, e);
