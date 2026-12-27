@@ -1604,6 +1604,30 @@ impl World {
         id
     }
 
+    /// Placement 0x421ac0(unit, `p`, `origin`) [O, REA decompile]: the
+    /// facing is the unit vector from `origin` to `p` (two draws for a
+    /// random one when they are within 0.01), then the push-out 0x421a40:
+    /// while the spot is blocked in the unit's network (0x421570), up to 21
+    /// steps of facing x the network's radius (the profile's +4), doubled
+    /// from the 11th.
+    pub fn place_unit(&mut self, id: Id, p: V2, origin: V2) {
+        use m2_game::buildings::hire::production::place;
+        let Some(net) = self.ents.get(&id).filter(|e| e.unit.is_some()).map(|e| e.def.path_net) else { return };
+        let size = nav::Nav::radius(net);
+        let nav = &self.nav;
+        let Some(pl) = place([p.x, p.y, 0.0], [origin.x, origin.y, 0.0], Some(Some(size)), &mut self.rng, |q| nav.blocked_in(net, V2::new(q[0], q[1]))) else { return };
+        let q = V2::new(pl.pos[0], pl.pos[1]);
+        let z = self.ground(q);
+        if let Some(e) = self.ents.get_mut(&id) {
+            e.pos = q;
+            e.z = z;
+            let l = (pl.dir[0] * pl.dir[0] + pl.dir[1] * pl.dir[1]).sqrt();
+            if l > 0.0 {
+                e.fwd = V2::new(pl.dir[0] / l, pl.dir[1] / l);
+            }
+        }
+    }
+
     /// Create a unit of def `raw` at `pos` for `kingdom`.
     pub fn spawn_unit_at(&mut self, raw: &str, pos: V2, kingdom: Option<usize>, home: Option<Id>) -> Option<Id> {
         let vfs = self.vfs.clone();

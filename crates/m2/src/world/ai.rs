@@ -539,7 +539,10 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
             t.body = Body::Search(s);
         }
         K::Patrol => {
-            let post = home.unwrap_or(pos);
+            // The patrol points go round the post's own position (0x56e280;
+            // [R q15-13-33936]: the castle guard's first point is 19 m from
+            // the castle at 240 degrees, not from its door).
+            let post = w.ents[&id].home.and_then(|h| w.ents.get(&h)).map_or(pos, |h| h.pos);
             // The post's GuardPoint radii (its def's `guard_point`); the
             // phase stays with the unit [I].
             if let Some(gp) = w.ents[&id].home.and_then(|h| w.ents.get(&h)).and_then(|h| h.def.guard_point) {
@@ -605,7 +608,9 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 K::PayDuty => Purpose::Pay,
                 _ => Purpose::Safety,
             };
-            let at = t.target.and_then(|b| w.ents.get(&b)).map(|b| b.approach.or(b.door).unwrap_or(b.pos));
+            // To the door bone itself, within 1 m [R q15-13-33936: the
+            // castle peasant's safety walk ends on the castle's door point].
+            let at = t.target.and_then(|b| w.ents.get(&b)).map(|b| b.door.or(b.approach).unwrap_or(b.pos));
             let walk = at.and_then(|at| {
                 let mut wk = WalkTask::new(WalkParams { point: p2(at), distance: 1.0, stop_at_end: true });
                 with_mover(w, id, |mv, _| wk.on_start(mv))?;
@@ -935,6 +940,31 @@ pub(super) fn repair_stop(w: &mut World, id: Id, b: Id) {
     }
     e.mood = br.mood.value;
     e.mood_factor = br.factor;
+}
+
+/// UseBuildingTask Process 0x522e40, walking stage: with an abort functor
+/// (+0xb0, UseBuildingDynamicParams +4, set by 0x522460) a Periodic at
+/// +0xac polls it every 0.2 s (0x48f760(0.2)) before the walk's own
+/// Process, and true ends the task (status 2) [O]. Only the peasant's
+/// {0, 0} stay (0x4e4830) passes one: GoSafetyBuidingBreakCondition at
+/// PeasantBehaviour +0xa0 (ctor 0x4e4980) = PeasantBreak 0x4e4dd0, a
+/// RepairBuilding candidate with a target, which the peasant adopts
+/// (0x4e50f0 / 0x56be80, no mood cheer) [O]. `until` holds the Periodic's
+/// deadline while walking; `visit_enter` overwrites it [R q15-13-33936:
+/// the first poll's 0x48f6da draw closes quant 2 after the walk start].
+fn break_poll(w: &mut World, id: Id, until: &mut i64) -> bool {
+    let now = w.now();
+    let mut p = m2_sim::timers::Periodic { deadline: *until };
+    let fire = p.poll(now, 0.2, &mut w.rng);
+    *until = p.deadline;
+    if !fire {
+        return false;
+    }
+    let Some(b) = evaluate(w, id, TaskKind::RepairBuilding, &TaskParams::Repair).flatten() else { return false };
+    if let Some(e) = w.ents.get_mut(&id) {
+        e.repair_claim = Some(b);
+    }
+    true
 }
 
 /// PeasantExit 0x4e4cf0 when it lets a peasant out: the RepairBuilding
@@ -1370,6 +1400,9 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
     }
     // GoSafetyBuildingStaticParams +4: the movement's +0x14 mode.
     let retire = t.kind == TaskKind::GoSafetyBuilding && matches!(t.params, TaskParams::GoSafety { homeless: true, .. });
+    // The peasant's {0, 0} stay (0x4e4830) is the only UseBuilding with an
+    // abort functor (see `break_poll`).
+    let brk = t.kind == TaskKind::GoSafetyBuilding && !retire && w.ents.get(&id).is_some_and(|e| e.has_class("peasant"));
     let mut body = std::mem::replace(&mut t.body, Body::Idle);
     let s = match &mut body {
         Body::Idle => Status::Failed,
@@ -1413,7 +1446,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 *zone = None;
                 let mut rng = w.rng;
                 let me = &w.ents[&id];
-                let p = p2(me.home.and_then(|h| w.ents.get(&h)).map(|h| h.approach.unwrap_or(h.pos)).unwrap_or(me.pos));
+                let p = p2(me.home.and_then(|h| w.ents.get(&h)).map_or(me.pos, |h| h.pos));
                 *route = guard_route(&mut w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap().guard_point, p, &mut rng);
                 w.rng = rng;
                 *i = 0;
@@ -1457,6 +1490,12 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             if !w.ents.get(&b).is_some_and(|b| b.alive) {
                 leave(w, id);
                 Status::Failed
+            } else if walk.is_some() && brk && break_poll(w, id, until) {
+                if let Some(wk) = walk {
+                    stop_walk(w, id, wk);
+                }
+                *walk = None;
+                Status::Done
             } else if let Some(wk) = walk {
                 match walk_status(w, id, wk) {
                     Status::Working => Status::Working,
