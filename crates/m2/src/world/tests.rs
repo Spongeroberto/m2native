@@ -3446,6 +3446,15 @@ fn install_saved_network_changes_restore_exactly() {
     for _ in 0..(10 * 1000 / TICK_MS) {
         w.quant(TICK_MS);
     }
+    // Saves before version 36 have no door fades: the save is made when no
+    // unit is fading at a door, so the old layouts run on as the world.
+    for _ in 0..(10 * 1000 / TICK_MS) {
+        if w.fades.is_empty() {
+            break;
+        }
+        w.quant(TICK_MS);
+    }
+    assert!(w.fades.is_empty(), "units fading at doors for 10 s");
     assert!(w.nav.edited);
     let nets = |x: &World| postcard::to_allocvec(&(&x.nav.net, &x.nav.shadow, &x.nav.areas)).unwrap();
     let saved = nets(&w);
