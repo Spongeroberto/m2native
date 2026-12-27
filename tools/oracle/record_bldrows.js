@@ -22,6 +22,9 @@
 //   {ev:"evlog", id, data}             EventLogPanel handler 0x5ccca0
 //   {ev:"row", fn, ecx, args}          a row added (0x5cf930 / 0x5cfb10)
 //                                      while the handler runs
+//   {ev:"row", fn:"5cf9e0", text, ent} the research row (0x6ad168): its
+//       EventFocusEntity ctor 0x5cf9e0 takes the text as a std::string by
+//       value at esp+8 and the focus entity at esp+0x24 [O REA 0x5cf9e0]
 //   {ev:"findhome", unit, found}      FindHome 0x7172c0 (unit = Owner(this+8))
 //   {ev:"sethome", unit, home}         0x716fc0(unit, home)
 'use strict';
@@ -101,6 +104,8 @@ attach(0x5ccca0, {
 for (const [va, fn] of [[0x5cf930, '5cf930'], [0x5cfb10, '5cfb10']]) {
   attach(va, { onEnter() { if (!inLog) return; const sp = this.context.esp; const args = words(sp, 4); const strs = args.map((x) => { try { return stdString(ptr(x)); } catch (e) { return null; } }); log({ ev: 'row', t: now(), fn, ecx: hex(this.context.ecx), args, strs }); } });
 }
+
+attach(0x5cf9e0, { onEnter() { if (!inLog) return; const sp = this.context.esp; let e = null; try { e = sp.add(0x24).readPointer(); } catch (x) {} log({ ev: 'row', t: now(), fn: '5cf9e0', ecx: hex(this.context.ecx), text: stdString(sp.add(8)), ent: e ? hex(e) : null, name: e ? nameOf(e) : null }); } });
 
 // row 107
 attach(0x7172c0, {
