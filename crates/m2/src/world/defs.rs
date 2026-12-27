@@ -54,6 +54,9 @@ pub struct DefData {
     pub hero: bool,
     /// Has a `"Name"` extender (NameExtender: personal names, `names`).
     pub name_ext: bool,
+    /// Has a `"Unit"` extender (Game::Unit, index 0x415170; the item
+    /// 0x43d120 reads it for a click's card flag).
+    pub unit_ext: bool,
     /// The `defaults` effects of its `FXAttachment` extender. Each takes one
     /// synced draw (its variant, 0x71bcc0 -> 0x71be88) when the extender
     /// starts on the entity's creation (0x71c000 notify 7) [O, R copyspawn
@@ -806,6 +809,7 @@ impl Defs {
             rpg: def.rpg.clone(),
             hero,
             name_ext: def.component("Name").is_some(),
+            unit_ext: def.component("Unit").is_some(),
             fall_cylinder: mdl.as_ref().and_then(|doc| {
                 doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()).find_map(|v| v.child("cylinder").map(floats).filter(|c| c.len() >= 2).map(|c| [c[0], c[1]]))
             }),

@@ -527,22 +527,15 @@ impl Menu {
                 MenuAction::None
             }
             Act::Briefing { campaign, level } => {
-                // StartSelectedCampaignMissionAction plays the level from
-                // the briefing; movie-only levels have none.
-                let all = self.campaigns(vfs);
-                // windows.xml does not register it: opened by its path.
-                match Dialog::open(gui, vfs, "interface/enguine/skins/general/windows/briefing.xml", Kind::Briefing { campaign, level }, self.size) {
-                    Ok(mut d) => {
-                        d.campaigns = all;
-                        d.refresh(gui, vfs);
-                        self.dlg = d;
-                        MenuAction::None
-                    }
-                    Err(e) => {
-                        eprintln!("BRIEFING: {e:#}");
-                        self.follow(gui, vfs, Act::PlayLevel { campaign, level })
-                    }
-                }
+                // The map button sends 0x6ddd16 with the level (0x604700) and
+                // the state tree goes on to the shop login / loading screen,
+                // which shows `#<level>_briefing`. The BRIEFING window opens
+                // only from GameStateBriefing (0x458720 -> 0x62c950), and that
+                // state is never built: its vftable 0x887ed8 is written only
+                // by its constructor 0x4587d0 (no callers) and destructor
+                // 0x458840 [O, REA]; run 44088 showed no briefing window [R].
+                // So no level, with or without a starting shop, gets one.
+                self.follow(gui, vfs, Act::PlayLevel { campaign, level })
             }
             Act::ShowMap(i) => {
                 if let Err(e) = self.open_map(gui, vfs, i) {
@@ -793,13 +786,10 @@ mod tests {
         let open: Vec<&str> = c.available(&p).iter().map(|&j| c.levels[j].name.as_str()).collect();
         assert_eq!(open, ["11_tutorial", "12_tradepost"]);
         let r = m.dlg.win.root.find("battle_1").unwrap().client;
+        // No briefing window (GameStateBriefing is never built): the level
+        // launches, its briefing on the loading screen.
         let (_, acts) = click_at(&mut m, &mut gui, &vfs, r.x + r.w / 2, r.y + r.h / 2);
-        assert!(acts.is_empty(), "{acts:?}");
-        // The level's briefing first (BriefingWindow 0x62c6c0).
-        assert!(matches!(m.dlg.kind, Kind::Briefing { .. }), "{}", m.dlg.name());
-        assert!(m.dlg.win.root.find("mission_description").is_some_and(|c| !c.props.get("caption").map(|v| format!("{v:?}")).unwrap_or_default().contains("Lorem")), "the level's description replaces the placeholder");
-        let r = m.dlg.win.root.find("but_start").unwrap().client;
-        let (_, acts) = click_at(&mut m, &mut gui, &vfs, r.x + r.w / 2, r.y + r.h / 2);
+        assert!(!matches!(m.dlg.kind, Kind::Briefing { .. }), "{}", m.dlg.name());
         assert_eq!(acts.len(), 1, "{acts:?}");
         let MenuAction::Launch(Launch::Map { map, campaign: Some((cn, _)) }) = &acts[0] else { panic!("{acts:?}") };
         assert_eq!(cn, "Campaign_01");

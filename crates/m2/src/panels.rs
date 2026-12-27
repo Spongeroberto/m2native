@@ -454,6 +454,31 @@ impl Panels {
         self.card = Some((id, tab));
     }
 
+    /// Whether a left click on `id` puts it in the card list, the item flag
+    /// of 0x43d120 [O, REA]: a unit (0x572040) only with a `Unit` extender
+    /// (0x415590) whose +0x20 is 0, of any kingdom (the item type is 2
+    /// either way); a `building` (0x572160) always; anything else (type
+    /// 0x100) never reaches the card (0x625060). Chests (0x10) and flags
+    /// (1) also set it; the port's card shows neither [I]. What writes the
+    /// extender's +0x20 is not found: the port takes it as 0 (the three
+    /// heroes read in run 44088 had 0 [R]).
+    pub fn click_opens_card(w: &World, id: Id) -> bool {
+        let Some(e) = w.ents.get(&id).filter(|e| e.alive) else { return false };
+        match e.kind {
+            Kind::Unit => e.def.unit_ext,
+            Kind::Building => e.has_class("building"),
+        }
+    }
+
+    /// A left click picked `id`: open its card on the default page
+    /// (0x6ad0e2 -> 0x623b10 -> 0x5dd790) when the flag is set; else the
+    /// card list stays empty and nothing is sent, the card unchanged.
+    pub fn click_card(&mut self, w: &World, id: Id) {
+        if Panels::click_opens_card(w, id) {
+            self.open_card(w, id);
+        }
+    }
+
     /// The card's description `#<raw>_text` (0x5da300 [O, REA]): empty when
     /// the key is missing (peasants, guards) or for a taxer (0x572080); the
     /// game clears it then, where the port showed the key itself.
@@ -625,7 +650,11 @@ impl Panels {
             }
         };
         let (mut ttx, mut atk, mut def) = (Vec::new(), Vec::new(), Vec::new());
-        if let Some(r) = &e.fighter.rpg {
+        // 0x5da300 sets the card's +0x42 to `RPG module (0x47f810) && hero
+        // (0x572060)` and fills rpg_ttx_LIST, rpg_atack_LIST and
+        // rpg_defence_LIST only under it [O, REA]: other units get no rows.
+        let rpg = e.fighter.rpg.as_ref().filter(|_| e.has_class("hero"));
+        if let Some(r) = rpg {
             for (i, (icon, name)) in [("IMG_TTX_str", "Strength"), ("IMG_TTX_agi", "Agility"), ("IMG_TTX_int", "Intellect"), ("IMG_TTX_sta", "Stamina")].iter().enumerate() {
                 let base = r.base.stat[i] + r.rnd.stat[i];
                 ttx.push(row(icon, colored(base + r.cache.stat[i], base), name));
@@ -962,6 +991,27 @@ mod tests {
             }
             assert!(!card.find("PANEL_building").unwrap().visible(), "{raw}");
             assert_eq!(!Panels::card_desc(&gui, &w.ents[&id]).is_empty(), desc, "{raw}");
+            // The stats lists only for a hero (+0x42).
+            Panels::fill_stats(&mut win, &gui, &vfs, &w, id);
+            for l in ["rpg_ttx_LIST", "rpg_atack_LIST", "rpg_defence_LIST"] {
+                let n = win.root.find(l).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
+                assert_eq!(n > 0, hero, "{raw} {l}");
+            }
+            // A left click on it opens the card (0x43d120 flag: a Unit
+            // extender), on the same page.
+            p.card = None;
+            p.click_card(&w, id);
+            assert_eq!(p.card, Some((id, tab)), "{raw} click");
+        }
+        // The castle (a `building`) opens; something neither unit nor
+        // building (a tree, a chest) leaves the card as it was.
+        p.card = None;
+        p.click_card(&w, castle);
+        assert_eq!(p.card.map(|c| c.0), Some(castle));
+        let other = w.ents.values().find(|e| e.kind == Kind::Building && !e.has_class("building")).map(|e| e.id);
+        if let Some(o) = other {
+            p.click_card(&w, o);
+            assert_eq!(p.card.map(|c| c.0), Some(castle));
         }
     }
 }

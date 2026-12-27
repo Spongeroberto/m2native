@@ -20,7 +20,10 @@ pub enum Kind {
     InGame,
     Campaigns,
     CampaignMap { campaign: usize },
-    /// BRIEFING (BriefingWindow 0x62c6c0) of a campaign level.
+    /// BRIEFING (BriefingWindow 0x62c6c0) of a campaign level. The game
+    /// never opens it (only GameStateBriefing does, which is never built);
+    /// kept for the window's fill.
+    #[allow(dead_code)]
     Briefing { campaign: usize, level: usize },
     /// QUEST_LOG over the game (`questlog`).
     QuestLog,
