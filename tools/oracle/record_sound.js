@@ -53,4 +53,23 @@ Interceptor.attach(ptr(0x680390), {
     out.flush();
   },
 });
+// Miles streams (music, briefing voice): AIL_open_stream(dig, filename,
+// stream_mem) with the file name, and the stream starts/closes.
+//   {ev:"stream", now, file, h}  {ev:"stream_start"|"stream_close", now, h}
+(() => {
+  const m = Process.findModuleByName('mss32.dll');
+  if (!m) return;
+  const f = (names) => names.map((x) => m.findExportByName(x)).find((p) => p);
+  const open = f(['_AIL_open_stream@12', 'AIL_open_stream']);
+  if (open) {
+    Interceptor.attach(open, {
+      onEnter(a) { try { this.file = a[1].readCString(); } catch (e) { this.file = null; } },
+      onLeave(rv) { if (n++ < MAX) { out.write(JSON.stringify({ ev: 'stream', now: now(), file: this.file, h: rv.toString() }) + '\n'); out.flush(); } },
+    });
+  }
+  for (const [ev, names] of [['stream_start', ['_AIL_start_stream@4', 'AIL_start_stream']], ['stream_close', ['_AIL_close_stream@4', 'AIL_close_stream']]]) {
+    const p = f(names);
+    if (p) Interceptor.attach(p, { onEnter(a) { if (n++ < MAX) { out.write(JSON.stringify({ ev, now: now(), h: a[0].toString() }) + '\n'); out.flush(); } } });
+  }
+})();
 send({ sound_recorder: dir + '/m2oracle-' + Process.id + '-sound.jsonl' });
