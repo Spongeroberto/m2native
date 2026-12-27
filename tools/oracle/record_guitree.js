@@ -73,7 +73,7 @@ function props(o) {
 }
 // Roots: a breadth-first crawl over pointers and pointer vectors from the
 // top window (3000 objects), each GUI:: object climbed to its root.
-let cachedRoots = null;
+let cachedRoots = null, cachedTop = null; // recrawled when the top window changes
 function deepRoots(top) {
   const seen = new Set([top.toString()]), q = [top], roots = new Map();
   let n = 0;
@@ -124,7 +124,7 @@ function dump(label) {
   // crawl): GAME_WINDOW is not reached through the top window's fields.
   const m = /\sroots=(\S+)/.exec(label);
   if (m) for (const x of m[1].split(',')) roots.set(ptr(x).toString(), ptr(x));
-  if (!cachedRoots) cachedRoots = deepRoots(top);
+  if (!cachedRoots || cachedTop !== top.toString()) { cachedRoots = deepRoots(top); cachedTop = top.toString(); }
   for (const r of cachedRoots) roots.set(r.toString(), r);
   const out = [...roots.values()].map((r) => walk(r, 0));
   const f = new File(DIR + '/m2oracle-' + Process.id + '-gtree.jsonl', 'a');
