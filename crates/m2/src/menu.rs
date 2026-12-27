@@ -785,7 +785,10 @@ mod tests {
         let c = &m.dlg.campaigns[0];
         let open: Vec<&str> = c.available(&p).iter().map(|&j| c.levels[j].name.as_str()).collect();
         assert_eq!(open, ["11_tutorial", "12_tradepost"]);
-        let r = m.dlg.win.root.find("battle_1").unwrap().client;
+        // battle_1 is the intro's (complete, not on the map); the open
+        // levels follow (0x604cc0).
+        assert!(!m.dlg.win.root.find("battle_1").unwrap().visible());
+        let r = m.dlg.win.root.find("battle_2").unwrap().client;
         // No briefing window (GameStateBriefing is never built): the level
         // launches, its briefing on the loading screen.
         let (_, acts) = click_at(&mut m, &mut gui, &vfs, r.x + r.w / 2, r.y + r.h / 2);
@@ -795,6 +798,75 @@ mod tests {
         assert_eq!(cn, "Campaign_01");
         assert!(map.starts_with("map/campaign_01/1"), "{map}");
         assert_eq!(store.last_campaign().as_deref(), Some("Campaign_01"));
+        let _ = std::fs::remove_dir_all(&store.profile);
+    }
+
+    /// The campaign map's battle_N slots against run lords13 [R cmap2 and
+    /// cmap3 at 1280x725]: intro, 12, 21, 22 won, then 24 too.
+    #[test]
+    fn install_campaign_map_matches_run_lords13() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let store = temp_store("cmap13");
+        let mut m = Menu::new(&mut gui, &vfs, "MENU_MAIN", 1280, 725, store.clone()).unwrap();
+        click(&mut m, &mut gui, &vfs, "but_campaign");
+        click(&mut m, &mut gui, &vfs, "but_new_campaign");
+        click(&mut m, &mut gui, &vfs, "but_start");
+        m.skip_intro(&vfs);
+        let c = m.dlg.campaigns[0].clone();
+        let mut p = c.start();
+        for w in ["intro", "12_tradepost", "21_gasterbaters", "22_attack"] {
+            c.complete(&mut p, c.level(w).unwrap(), 3, &|_| true);
+        }
+        // (slot, panel visible, active, ended/opened/hidden button shown, texture)
+        let check = |m: &Menu, want: &[(usize, bool, bool, &str, &str)]| {
+            for &(k, vis, act, which, tex) in want {
+                let b = m.dlg.win.root.find(&format!("battle_{k}")).unwrap();
+                assert_eq!((b.visible(), b.active()), (vis, act), "battle_{k}");
+                if !vis {
+                    continue;
+                }
+                for w in ["ended", "opened", "hidden"] {
+                    let x = b.find(&format!("but_{w}_battle")).unwrap();
+                    assert_eq!(x.visible(), w == which, "battle_{k} {w}");
+                    assert_eq!(x.active(), act, "battle_{k} {w}");
+                    if w != "hidden" {
+                        assert_eq!(x.props.str("texture"), tex, "battle_{k} {w}");
+                    }
+                }
+            }
+        };
+        m.dlg.progress = Some(p.clone());
+        m.dlg.refresh(&mut gui, &vfs);
+        check(&m, &[
+            (1, false, true, "", ""),
+            (2, true, true, "ended", "but_cmap_02_tradeposts_f"),
+            (3, true, true, "ended", "but_cmap_05_twotowers_f"),
+            (4, true, true, "ended", "but_cmap_06_baron_f"),
+            (5, true, true, "opened", "but_cmap_03_ogre_n"),
+            (6, true, true, "opened", "but_cmap_07_darkmage_n"),
+            (7, true, true, "opened", "but_cmap_01_tutorial_n"),
+            (8, true, false, "opened", "but_cmap_08_dragon_n"),
+            (9, true, false, "hidden", "but_cmap_04_ratking_n"),
+            (12, true, false, "hidden", "but_cmap_11_lich_n"),
+            (17, true, false, "hidden", "but_cmap_16_barlog_n"),
+            (18, false, true, "", ""),
+            (30, false, true, "", ""),
+        ]);
+        c.complete(&mut p, c.level("24_dark_mage").unwrap(), 3, &|_| true);
+        m.dlg.progress = Some(p);
+        m.dlg.refresh(&mut gui, &vfs);
+        check(&m, &[
+            (5, true, true, "ended", "but_cmap_07_darkmage_f"),
+            (6, true, true, "opened", "but_cmap_03_ogre_n"),
+            (7, true, true, "opened", "but_cmap_08_dragon_n"),
+            (8, true, true, "opened", "but_cmap_01_tutorial_n"),
+            (9, true, false, "hidden", "but_cmap_04_ratking_n"),
+        ]);
+        // Places: the window's 1280x725 times p2_location, truncated.
+        let at = |k: usize| { let b = m.dlg.win.root.find(&format!("battle_{k}")).unwrap(); (b.props.int("left"), b.props.int("top")) };
+        assert_eq!([at(2), at(3), at(4), at(5), at(6), at(7), at(8), at(9), at(10), at(11), at(12)],
+            [(604, 304), (895, 325), (988, 274), (1085, 344), (393, 229), (1004, 403), (733, 279), (306, 331), (458, 357), (345, 466), (529, 418)]);
         let _ = std::fs::remove_dir_all(&store.profile);
     }
 
