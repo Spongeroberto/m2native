@@ -1552,12 +1552,16 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
 /// name an icon return `IMG_<Type>Task` (0x50af60, 0x50d100, 0x50e8e0,
 /// 0x50f560, 0x510450, 0x529a70, 0x5131d0, 0x509a50, 0x516950, 0x519890,
 /// 0x51bff0, 0x51ddc0 and the Theft and UndergoTreatment ones) [O]; the
-/// others none [I]. SearchAdventure with a sub-task (+0x5b4) passes on the
+/// others none [I]. The flag quests return `IMG_<Type>` too (0x5068d0
+/// IMG_AttackQuest, 0x504de0 IMG_ExploreQuest, 0x5033f0 IMG_ProtectQuest)
+/// [O; R run 44072: IMG_ExploreQuest, IMG_GoSafetyBuildingTask in the hero
+/// list]. SearchAdventure with a sub-task (+0x5b4) passes on the
 /// sub-task's icon; the port keeps its own [I].
 pub fn task_icon(e: &crate::world::Ent) -> Option<String> {
-    const TASK_ICONS: [&str; 14] = [
+    const TASK_ICONS: [&str; 17] = [
         "AttackEntityInZoneTask", "AttackEntityTask", "BuffEntityTask", "CastingTask", "CollectDutyTask", "CollectLootTask", "GoSafetyBuildingTask",
         "HealEntityTask", "PayDutyTask", "PurchaseTask", "RepairBuildingTask", "SearchAdventureTask", "TheftTask", "UndergoTreatmentTask",
+        "AttackQuest", "ExploreQuest", "ProtectQuest",
     ];
     e.unit
         .as_ref()

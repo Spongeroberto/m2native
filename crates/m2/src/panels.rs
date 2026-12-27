@@ -861,9 +861,10 @@ impl Panels {
         rows
     }
 
-    /// The tool tip under the cursor (HintWindow): the `HINT` window with
-    /// the hovered component's hint, beside it (0x7edbe0).
-    pub fn fill_hint(&mut self, win: &Window, gui: &Gui, vfs: &Vfs, size: (i32, i32)) {
+    /// The tool tip under the cursor (HintWindow::OnMouseEnter 0x7ecfd0):
+    /// the `HINT` window with the hovered component's hint, sized to the
+    /// text (0x7ede10) and beside it (0x7edbe0).
+    pub fn fill_hint(&mut self, win: &Window, gui: &mut Gui, vfs: &Vfs, size: (i32, i32)) {
         let Some((text, r)) = win.hint_at(self.cursor.0, self.cursor.1) else {
             self.hint = None;
             self.hint_text.clear();
@@ -879,6 +880,14 @@ impl Panels {
         }
         let Ok(mut h) = gui.window(vfs, "HINT") else { return };
         h.set_var("hint_text", Value::Str(text.clone()));
+        if let Some(label) = h.root.find("hint_text").cloned() {
+            gui.font(vfs, &label.props.str("font"));
+            let (w, ht) = m2_ui::hint::hint_size(gui, &label, &text, size.0);
+            if w > 0 && ht > 0 {
+                h.root.props.set("width", Value::Int(w));
+                h.root.props.set("height", Value::Int(ht));
+            }
+        }
         h.layout(size.0, size.1);
         let hs = (h.root.props.int("width").max(1), h.root.props.int("height").max(1));
         let (x, y) = m2_ui::hint::place_hint(r, hs, size);
@@ -897,6 +906,90 @@ mod tests {
 
     fn entry(key: &str, t: i64) -> LogEntry {
         LogEntry { key: key.into(), text: key.into(), image: None, target: None, at: None, time: t }
+    }
+
+    /// The tool tip's size and place for the real game's hovers and hint
+    /// computations (HintWindow 0x7ecfd0 → 0x7ee6a0) [R run 44072, 1280x725].
+    #[test]
+    fn install_hint_sizes_and_places_like_the_game() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let h = gui.window(&vfs, "HINT").unwrap();
+        let label = h.root.find("hint_text").unwrap().clone();
+        gui.font(&vfs, "minion_paragraph_c");
+        gui.font(&vfs, "minion_med_caption_c");
+        let size = |t: &str| m2_ui::hint::hint_size(&gui, &label, t, 1280);
+        let got: Vec<(i32, i32)> = [
+            "Change the game speed",
+            "Pause the game",
+            "Toggle hero index",
+            "Quest Log",
+            "<font face=\"minion_med_caption_c\" color=\"white\">Open a Window with Additional Information</font>",
+            "A much longer tool tip text that has to wrap over more than one line because it is wider than a third of the screen width",
+        ]
+        .iter()
+        .map(|t| size(t))
+        .collect();
+        assert_eq!(got, [(195, 23), (132, 23), (155, 23), (90, 23), (372, 23), (416, 61)]);
+        // Placed beside the control: the speed counter (its rect starts
+        // at 830) and the hero list's toggle, both left of it and below.
+        let place = |x, y, w, h, s| m2_ui::hint::place_hint(Rect { x, y, w, h }, s, (1280, 725));
+        assert_eq!(place(830, 6, 100, 30, (195, 23)), (635, 35));
+        assert_eq!(place(1016, 6, 32, 32, (155, 23)), (861, 37));
+    }
+
+    /// What each card page shows: its title (win_title_text11), its
+    /// information panel and the page buttons, for a hero and the castle
+    /// [R run 44072: the real card driven page by page with 0x5d96f0].
+    #[test]
+    fn install_card_page_panels_match_the_game() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        let k = w.player.unwrap();
+        let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap().id;
+        let at = w.ents[&castle].pos;
+        let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        fn shown(c: &m2_ui::Component, name: &str) -> Option<bool> {
+            if c.name == name {
+                return Some(c.visible());
+            }
+            c.children.iter().find_map(|k| shown(k, name)).map(|v| v && c.visible())
+        }
+        let mut p = Panels::new();
+        let mut seen = Vec::new();
+        for (id, tab) in [(hero, Tab::Stats), (hero, Tab::Backpack), (hero, Tab::Actions), (hero, Tab::Text), (castle, Tab::Visitors), (castle, Tab::Tenants), (castle, Tab::Text)] {
+            p.card = Some((id, tab));
+            p.fill_card(&mut win, &gui, &vfs, &w);
+            win.layout(1280, 725);
+            let card = win.root.children.iter().find(|c| c.name == "ENTITY_CARD").unwrap();
+            let title = gui.loc.resolve(&card.find("win_title_text11").unwrap().props.str("caption")).to_owned();
+            let info: Vec<String> = card.find("PANEL_information").unwrap().children.iter().filter(|c| c.name.starts_with("PANEL_") && c.visible()).map(|c| c.name.clone()).collect();
+            let buts: Vec<String> = ["BUT_bag", "BUT_stats", "BUT_text", "BUT_actions", "BUT_visitors", "BUT_tenants", "BUT_merchandise", "BUT_text7"]
+                .iter()
+                .filter(|n| shown(card, n) == Some(true))
+                .map(|n| n.to_string())
+                .collect();
+            seen.push(format!("{tab:?} {title} {info:?} {buts:?}"));
+        }
+        let hero_buts = r#"["BUT_bag", "BUT_stats", "BUT_text", "BUT_actions"]"#;
+        let castle_buts = r#"["BUT_visitors", "BUT_tenants", "BUT_text7"]"#;
+        assert_eq!(
+            seen,
+            [
+                format!("Stats Statistics [\"PANEL_stats\"] {hero_buts}"),
+                format!("Backpack Inventory [\"PANEL_backpack\"] {hero_buts}"),
+                format!("Actions Actions [\"PANEL_actions\"] {hero_buts}"),
+                format!("Text Description [\"PANEL_about_text\"] {hero_buts}"),
+                format!("Visitors <font face=\"minion_med_caption_c\" color=\"white\">Visitors</font> [\"PANEL_visitors\"] {castle_buts}"),
+                format!("Tenants <font face=\"minion_med_caption_c\" color=\"white\">Residents</font> [\"PANEL_tenants\"] {castle_buts}"),
+                format!("Text Description [\"PANEL_about_text\"] {castle_buts}"),
+            ]
+        );
     }
 
     #[test]

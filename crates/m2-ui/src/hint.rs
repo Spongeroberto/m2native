@@ -53,6 +53,57 @@ pub fn place_hint(r: Rect, size: (i32, i32), screen: (i32, i32)) -> (i32, i32) {
     (x, y)
 }
 
+/// The hint window's size for `text` (HintWindow 0x7ede10, 0x7eda70) [O,
+/// REA]: the text is measured in the `hint_text` label's font plus the
+/// width of two spaces (0x8d1c6c); what is wider than a third of the
+/// screen is broken at the last space that fits, a line at a time, each
+/// line again with the two spaces; the width is the widest line, the
+/// height the label's for that many lines, (Font+0x28 + spacing) × lines
+/// − spacing (0x7c65d0) [R run 44072: 23 for one line, 61 for three of
+/// minion_paragraph_c at spacing −4]. Tags are dropped and the label's
+/// font measures everything. A word with
+/// no space that fits is cut by the font's mean glyph width (0x7e1aa0)
+/// [I: the port cuts at the last glyph that fits]. Fonts must be loaded.
+pub fn hint_size(gui: &crate::Gui, label: &Component, text: &str, screen_w: i32) -> (i32, i32) {
+    let font = label.props.str("font");
+    let kerning = label.props.int("kerning");
+    let tw = |s: &str| gui.text_width(s, &font, kerning) as i32;
+    let pad = tw("  ");
+    let max = screen_w / 3;
+    let mut rest = text.to_owned();
+    let mut w = 0;
+    let mut lines = 0;
+    while !rest.is_empty() && lines < 64 {
+        lines += 1;
+        let whole = tw(&rest) + pad;
+        if whole <= max {
+            w = w.max(whole);
+            break;
+        }
+        let mut cut = None;
+        let mut search = rest.len();
+        while let Some(p) = rest[..search].rfind(' ') {
+            if p > 0 && tw(&rest[..p]) + pad <= max {
+                cut = Some(p);
+                break;
+            }
+            search = p;
+        }
+        let p = cut.unwrap_or_else(|| {
+            let mut n = rest.char_indices().map(|(i, _)| i).skip(1).take_while(|&i| tw(&rest[..i]) + pad <= max).last().unwrap_or(0);
+            if n == 0 {
+                n = rest.char_indices().nth(1).map_or(rest.len(), |(i, _)| i);
+            }
+            n
+        });
+        w = w.max(tw(&rest[..p]) + pad);
+        rest = rest[p..].to_owned();
+    }
+    let lh = gui.font_max_height(&font).unwrap_or(0.0) as i32;
+    let sp = label.props.int("spacing");
+    (w, ((lh + sp) * lines - sp).max(0))
+}
+
 /// The fields of a hint tag: `name{#Strength_name}about{#Strength_desc}`
 /// (parsed at 0x5c4ad0: `name`, `hotkey`, `about`, `extra`, `state`).
 /// Braces nest; text between fields is ignored.
