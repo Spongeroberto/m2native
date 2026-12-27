@@ -709,6 +709,10 @@ impl Body {
             | Body::Theft { walk, .. }
             | Body::Loot { walk, .. }
             | Body::Casting { walk, .. } => walk.as_ref(),
+            // A scripted waypoint's leg is a WalkTask too (0x524f70) [O;
+            // R storage13b-29400: the boss ogre at its waypoint at 2666 ms
+            // walks on in the next quant's behaviour update, 2726 ms].
+            Body::Scripted(super::orders::Run::Waypoint { walk, .. }) => walk.as_ref(),
             _ => None,
         }
     }

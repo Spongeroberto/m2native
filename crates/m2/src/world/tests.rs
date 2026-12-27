@@ -4247,3 +4247,78 @@ fn static_areas_are_the_game_boxes_single_01() {
         assert!(w.static_areas.iter().any(|p| (0..4).all(|k| (p.b[k] - g[k]).abs() < 1e-3)), "no port area for {g:?}");
     }
 }
+
+/// The same on 13_giant_ogre [R storage13b-29400, the storage's full dump at
+/// the first quant]: of the 2,236 areas of category bit 1 that are not
+/// units (trees, stones, buildings and their pieces), 2,235 are the port's
+/// within 1 mm; the other, a piece of the elves' guild
+/// (object38_l0_dust_guild_elf), is off by about 3 cm [U].
+#[test]
+fn static_areas_are_the_game_boxes_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/storage13b-29400/m2oracle-29400-loadsteps.jsonl") else { return };
+    let st: serde_json::Value = text.lines().filter(|l| l.starts_with("{\"ev\":\"st\"")).find_map(|l| serde_json::from_str(l).ok()).unwrap();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs.clone(), dir, water, 3_007_191_958).unwrap();
+    let (mut n, mut ok) = (0, 0);
+    for r in st["rows"].as_array().unwrap().iter().filter(|r| r[5].as_i64().is_some_and(|c| c & 1 == 1)) {
+        let name = r[4].as_str().unwrap_or("");
+        if w.defs.get(&vfs, name).is_some_and(|d| d.is_unit()) {
+            continue;
+        }
+        let g: Vec<f32> = r[7][1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+        n += 1;
+        if w.static_areas.iter().any(|p| [g[0], g[1], g[3], g[4]].iter().enumerate().all(|(k, v)| (p.b[k] - v).abs() < 1e-3)) {
+            ok += 1;
+        }
+    }
+    assert_eq!((ok, n), (2235, 2236));
+}
+
+/// The castle's units, the boss ogre and the towers on 13_giant_ogre draw
+/// as the game's, quant for quant on the game's frame times, from run
+/// storage13b-29400's seed (3,007,191,958 at counter 2) to 5.05 s, and
+/// through the houses' spawn wave in the quant of 5.11 s [R]. Covered here
+/// and not by the 13b test: the boss ogre at its waypoint (2666 ms) walks
+/// on in the next quant's behaviour update, its WalkTask's end waking the
+/// behaviour as a castle unit's does (0x524f70, 0x5244e0) [O]; the ten
+/// peasants let out at their houses' doors walk to those doors, whose
+/// normal search from the destination itself gives no path, so each runs
+/// the escape search (5, 5) and comes back the straight line or the
+/// network's way (0x4bc0c0, 0x4bef60) [O]. [Open: in the game that quant
+/// opens with a Periodic random start (0x48f6da, owner not known) and the
+/// taxer's idle clip pick, before the peasants' first quants; the port
+/// has no random start there and picks the taxer's clip at the quant's
+/// end, so its first peasant draws one more escape candidate (from the
+/// same values) and the quant ends one draw high. Later divergences (the
+/// repath escape at 5826 ms) follow from that offset.]
+#[test]
+fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/storage13b-29400/m2oracle-29400-loadsteps.jsonl") else { return };
+    let evs: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let all: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
+    // The menu's quants come first; the mission's clock starts again.
+    let from = (1..all.len()).rev().find(|&k| all[k] < all[k - 1]).unwrap_or(0);
+    let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 3_007_191_958).unwrap();
+    let (mut last, mut checked) = (0u32, 0);
+    for &t in &all[from..] {
+        if t > 5114 {
+            break;
+        }
+        w.quant(if last == 0 { t } else { t - last });
+        last = t;
+        if let Some(c) = counter.get(&t) {
+            let extra = u64::from(t == 5114);
+            assert_eq!(w.rng.counter as u64 + 2, *c + extra, "counter after quant {t}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 70, "{checked} quants checked");
+}

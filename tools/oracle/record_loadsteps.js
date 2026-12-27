@@ -36,6 +36,9 @@
 //   's' on every 'b' line: the synced state then.
 //   'zq' on every 'b' line: the entities whose eZones::Quant timer starts.
 //   'place' / 'protect' lines: see the hooks below.
+//   'st' / 'su' / 'gone' (main storage), 'ps' (path storage), 'tk' (castle
+//   units' and peasants' task starts and stops), 'rs' (Periodic random
+//   starts), 'bn' (unit boundary rebuilds): see their blocks below.
 //   {ev:"nq", t}   every quant's end up to game time MV_UNTIL ms, drawn or
 //      not, so the port can replay the game's frames.
 //   {ev:"mv", t, o, dt, before, after, fwd, moving, speed, mode}  each FootMover
@@ -150,7 +153,24 @@ try { scanOnly = File.readAllText(dir + '/m2oracle-' + Process.id + '-loadsteps-
 for (const [at, site] of scanOnly ? [] : readers) {
   out.write(JSON.stringify({ ev: 'attach', site }) + '\n');
   out.flush();
-  try { Interceptor.attach(at, function () { settle(); last = site; }); } catch (e) { bad.push(site + ':' + e); }
+  // The Periodic random start's draw (0x48f6da in 0x48f6d0) also writes
+  // 'rs' to 15 s: the time, the counter before it, the timer (ecx) and a
+  // fuzzy backtrace (4 frames), to tell whose timer starts.
+  const rs = site === 'Majesty2:0x48f6da';
+  try {
+    Interceptor.attach(at, function () {
+      settle();
+      last = site;
+      if (rs) {
+        const tn = now();
+        if (tn >= 0 && tn <= 15000) {
+          let bt = [];
+          try { bt = Thread.backtrace(this.context, Backtracer.FUZZY).slice(0, 4).map((a) => a.toString()); } catch (x) { /* none */ }
+          out.write(JSON.stringify({ ev: 'rs', t: tn, c: count(), ecx: this.context.ecx.toString(), bt }) + '\n');
+        }
+      }
+    });
+  } catch (e) { bad.push(site + ':' + e); }
 }
 if (!scanOnly) {
   const sc = Process.getModuleByName('scene.dll');
@@ -384,7 +404,7 @@ try {
   const ename = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
   const mat = (e) => { const f = []; for (let k = 0; k < 12; k++) f.push(e.add(0x30 + 4 * k).readFloat()); return f; };
   let dumped = false;
-  const ST_UNTIL = 15000;
+  const ST_UNTIL = 40000;
   const seen = new Map();
   let now_ = new Set();
   const walk = (units) => {
@@ -429,6 +449,111 @@ try {
     },
   });
 } catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'MainStorage', e: String(e) }) + '\n'); }
+// The path storage (xSpatial::PathStorage, scene 0x10109580; what
+// IsPositionBlocked's area cost queries, eAreaCostIntegrator 0x100ef220)
+// in full, at its first filled quant and at the first quants from 5.0 and
+// 5.2 s (before and after the houses let their peasants out) ('ps': leaf,
+// area, entity, entity name, category (+0xc), mask (+0x10), the area's
+// words +0x14..+0x20, the bound's vtable and its first 10 floats).
+try {
+  const ps = new NativeFunction(Process.getModuleByName('scene.dll').getExportByName('?PathStorage@xSpatial@@YAAAVeStorage@1@XZ'), 'pointer', []);
+  const pname = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
+  const marks = [0, 5000, 5200];
+  Interceptor.attach(nq, {
+    onLeave() {
+      const tn = now();
+      if (tn < 0 || !marks.length || tn < marks[0]) return;
+      try {
+        const t = ps().add(4);
+        const lvl = t.add(0x14).readS32(), n = 1 << lvl, leaves = t.add(0x20).readPointer();
+        const rows = [];
+        for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+          const l = leaves.add((n * y + x) * 0x10);
+          for (let p = l.add(4).readPointer(), e = l.add(8).readPointer(); !p.isNull() && p.compare(e) < 0; p = p.add(8)) {
+            const a = p.add(4).readPointer(), ent = a.add(8).readPointer(), b = a.add(4).readPointer();
+            const w = []; for (let k = 0x14; k <= 0x20; k += 4) w.push(a.add(k).readU32());
+            const f = []; for (let k = 1; k <= 10; k++) f.push(b.add(4 * k).readFloat());
+            rows.push([x, y, a.toString(), ent.toString(), ent.isNull() ? null : pname(ent), a.add(0xc).readU32(), a.add(0x10).readU32(), w, b.readPointer().toString(), f]);
+          }
+        }
+        if (!rows.length) return;
+        while (marks.length && tn >= marks[0]) marks.shift();
+        out.write(JSON.stringify({ ev: 'ps', t: tn, root: [t.add(4).readFloat(), t.add(8).readFloat(), t.add(0xc).readFloat(), t.add(0x10).readFloat()], lvl, rows }) + '\n');
+      } catch (e) { marks.length = 0; out.write(JSON.stringify({ ev: 'err', at: 'pathstorage', e: String(e) }) + '\n'); }
+    },
+  });
+} catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'PathStorage', e: String(e) }) + '\n'); }
+// The castle units' and peasants' task starts and stops to 15 s ('tk':
+// TaskManager::SetCurrentTask 0x427d00 / Task::Stop 0x426a60 of an active
+// task, as record_taskstart.js reads them, for owners named taxer,
+// guard_veteran or peasant_*): the time, the entity, its name, position,
+// the task's name literal (vt+0x10) and, for a stop, its status (+0x38).
+try {
+  const TK_UNTIL = 15000;
+  const tkName = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
+  const tkIds = {};
+  const tkId = (task) => {
+    try {
+      const f = task.readPointer().add(0x10).readPointer(), k = f.toString();
+      if (!(k in tkIds)) tkIds[k] = (f.readU8() === 0xb8 && f.add(5).readU8() === 0xc3) ? ptr(f.add(1).readU32()).readCString() : null;
+      return tkIds[k];
+    } catch (e) { return null; }
+  };
+  const tkWho = /^(taxer|guard_veteran|peasant_)/;
+  const tkPos = (e) => { try { return [e.add(0x54).readFloat(), e.add(0x58).readFloat()]; } catch (x) { return null; } };
+  const tkOwner = (task) => { try { return task.add(0x28).readPointer(); } catch (e) { return ptr(0); } };
+  Interceptor.attach(ptr(0x427d00), function () {
+    const tn = now();
+    if (tn < 0 || tn > TK_UNTIL) return;
+    const task = this.context.esp.add(4).readPointer(), e = tkOwner(task), nm = tkName(e);
+    if (!nm || !tkWho.test(nm)) return;
+    out.write(JSON.stringify({ ev: 'tk', at: 'set', t: tn, c: count(), e: e.toString(), n: nm, p: tkPos(e), task: task.toString(), id: tkId(task) }) + '\n');
+  });
+  Interceptor.attach(ptr(0x426a60), function () {
+    const tn = now();
+    if (tn < 0 || tn > TK_UNTIL) return;
+    const task = this.context.ecx;
+    try { if (task.add(0x34).readU8() === 0) return; } catch (x) { return; }
+    const e = tkOwner(task), nm = tkName(e);
+    if (!nm || !tkWho.test(nm)) return;
+    out.write(JSON.stringify({ ev: 'tk', at: 'stop', t: tn, c: count(), e: e.toString(), n: nm, p: tkPos(e), task: task.toString(), id: tkId(task), status: task.add(0x38).readU32() }) + '\n');
+  });
+} catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'tasks', e: String(e) }) + '\n'); }
+const ST_UNTIL2 = 40000;
+// Each boundary rebuild of a named unit to 40 s ('bn', scene.dll
+// eZones::ConstructBoundary(box) 0x100978f0): the time, the entity, its name
+// and matrix, the box it leaves in its argument, and per volume (eVolumes
+// +0x24..+0x28, GetBoundaryPoints 0x10091ce0) the volume's local matrix
+// (*(+0xc) + 0x50), its bone's matrix (*(+0x18) + 0x3c), the bone's version
+// (+0x9c) and the frame it made (+0x20).
+try {
+  const scm = Process.getModuleByName('scene.dll');
+  const vols = new NativeFunction(scm.getExportByName('?Volumes@xEntity@@YAPAVeVolumes@1@PBVeEntity@1@@Z'), 'pointer', ['pointer']);
+  const cbx = scm.getExportByName('?ConstructBoundary@eZones@xEntity@@IAEXAAV?$eBoxGeneric@UVec3@@@xGeometry@@@Z');
+  const fl = (p, n) => { const f = []; for (let k = 0; k < n; k++) f.push(p.add(4 * k).readFloat()); return f; };
+  const nm = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
+  const UNITS = /^(guard_veteran|peasant_male|peasant_female|taxer|boss_ogre|hero_elf)$/;
+  Interceptor.attach(cbx, {
+    onEnter(args) { this.z = this.context.ecx; this.box = args[0]; },
+    onLeave() {
+      const tn = now();
+      if (tn < 0 || tn > ST_UNTIL2) return;
+      try {
+        const e = this.z.add(0x14).readPointer();
+        const n = nm(e);
+        if (!n || !UNITS.test(n)) return;
+        const vv = vols(e);
+        const vs = [];
+        for (let p = vv.add(0x24).readPointer(), q = vv.add(0x28).readPointer(); !p.equals(q); p = p.add(4)) {
+          const v = p.readPointer();
+          const bone = v.add(0x18).readPointer();
+          vs.push([fl(v.add(0xc).readPointer().add(0x50), 12), fl(bone.add(0x3c), 12), bone.add(0x9c).readU16(), fl(v.add(0x20), 12)]);
+        }
+        out.write(JSON.stringify({ ev: 'bn', t: tn, e: e.toString(), n, m: fl(e.add(0x30), 12), box: this.box.isNull() ? null : fl(this.box, 6), vs }) + '\n');
+      } catch (x) { out.write(JSON.stringify({ ev: 'err', at: 'bn', e: String(x) }) + '\n'); }
+    },
+  });
+} catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'ConstructBoundary', e: String(e) }) + '\n'); }
 out.write(JSON.stringify({ ev: 'sites', n: readers.length, bad, by }) + '\n');
 out.flush();
 send({ loadsteps: readers.length, bad: bad.length, by, counter: lastC, t: now() });
