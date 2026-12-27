@@ -117,7 +117,15 @@ impl Behaviour {
             class: ClassState::new(def),
             lock: def.lock as i32,
             is_start: false,
-            is_force: false,
+            // The ctor clears it [O], yet every behaviour's first quant
+            // makes the cadence draw (0x4b68c5) right after its first-update
+            // draw, whose timer is not due: run L, map 13's two magic towers,
+            // three heroes and ogre at the first quant and the castle's three
+            // new units at theirs [R]. A unit has it from notify 0x32, sent
+            // as it spawns (from 0x65ca78), with no task or party to drop
+            // yet; the towers have it with no 0x30 or 0x32 [R force13-34808,
+            // record_force.js; U: who sets the towers'].
+            is_force: true,
             is_dummy: def.is_dummy,
             is_attack_mode: false,
             is_safety_mode: false,
@@ -843,6 +851,9 @@ pub(crate) mod tests {
         env.hero = true;
         env.startable = vec![TaskKind::SearchAdventure];
         let mut b = Behaviour::new(&def(BehaviourClass::Guard));
+        // A new behaviour is forced; this follows one that is not.
+        assert!(b.is_force);
+        b.is_force = false;
         let mut mot = Motivator::default();
         let mut cx = Ctx { now: 1000, speed: 1.0, rng: &mut rng, set: &set, motivator: Some(&mut mot), modifiers: None, env: &mut env };
         b.on_quant(&mut cx);

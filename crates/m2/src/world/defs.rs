@@ -482,6 +482,14 @@ pub struct LoadDraws {
 
 /// Extenders that do not quant their entity (trees, props, decor)
 /// [R flatplay13-45840, see `LoadDraws::quanted`].
+/// An extender that draws at its entity's quant (`Defs::quant_slots`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuantSlot {
+    Zones,
+    Anims,
+    Behaviour,
+}
+
 pub const PASSIVE_EXTENDERS: [&str; 9] = ["entityclasses", "flags", "script", "simulator.pillar", "skeleton", "tree_extender", "volumes", "xform", "zones"];
 
 impl LoadDraws {
@@ -604,6 +612,30 @@ impl Defs {
             .flat_map(|st| st.children().filter(|c| c.name.eq_ignore_ascii_case("place")))
             .filter_map(|c| c.value(0).and_then(Value::as_str).map(str::to_owned))
             .collect()
+    }
+
+    /// The quanted extenders that draw at an entity's quant, in the def's
+    /// order (first of each): the order they run in at each quant [R run L].
+    pub fn quant_slots(&self, vfs: &Vfs, name: &str) -> Vec<QuantSlot> {
+        let Some(doc) = self.path(name).and_then(|p| vfs.read(p).ok()).and_then(|b| m2_sdl::parse(&b).ok()) else { return Vec::new() };
+        let Some(root) = doc.nodes().find(|n| n.name.eq_ignore_ascii_case("entity")) else { return Vec::new() };
+        let mut out = Vec::new();
+        for c in root.children() {
+            let n = c.name.to_ascii_lowercase();
+            let slot = if n == "zones" {
+                QuantSlot::Zones
+            } else if n == "fsm.animationsfsm" {
+                QuantSlot::Anims
+            } else if n.starts_with("behaviour.") {
+                QuantSlot::Behaviour
+            } else {
+                continue;
+            };
+            if !out.contains(&slot) {
+                out.push(slot);
+            }
+        }
+        out
     }
 
     /// A def already loaded.

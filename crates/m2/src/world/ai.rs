@@ -1744,7 +1744,9 @@ impl UnitEnv<'_> {
 
 impl TaskPort for UnitEnv<'_> {
     fn has_group(&self, s: Strategy) -> bool {
-        s != Strategy::None && self.unit().is_some()
+        // A guard tower's behaviour has its strategies too (run L: the
+        // magic towers' everyday draws, 0x4b63fe) [R].
+        s != Strategy::None && (self.unit().is_some() || self.ent().is_some_and(|e| super::tower_behaviour(&e.def).is_some()))
     }
     fn current(&self) -> Option<TaskKind> {
         self.unit()?.task.as_ref().map(|t| t.kind)

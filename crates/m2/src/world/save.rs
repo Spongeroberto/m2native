@@ -47,7 +47,11 @@ use super::{fight, fog, Ent, Id, World};
 /// buildground dummies; a save below 38 is restored with the buildings'
 /// clearing it was made with ([`super::nav::legacy_grass`]) and a world
 /// restored from one saves as 37 (36 on the old grid).
-pub const STATE_VERSION: u32 = 38;
+/// 39: then the guard towers' behaviours (`Ent::beh`) and the units'
+/// AnimationsFSM first-quant flag (`Unit::fsm_new`); a save below 39 has
+/// neither: its towers start new behaviours at their next quant, and its
+/// units are past their first.
+pub const STATE_VERSION: u32 = 39;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
