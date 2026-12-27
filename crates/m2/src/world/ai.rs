@@ -696,6 +696,43 @@ fn at_door(w: &World, id: Id, b: Id) -> bool {
     dist(e.pos, door) < 4.0 || dist(e.pos, b.pos) < b.def.radius + 3.0
 }
 
+impl Body {
+    /// The body's own WalkTask, if it holds one.
+    fn walk(&self) -> Option<&WalkTask> {
+        match self {
+            Body::Patrol { walk, .. }
+            | Body::Visit { walk, .. }
+            | Body::Repair { walk, .. }
+            | Body::Guard { walk, .. }
+            | Body::Explore { walk }
+            | Body::Cast { walk, .. }
+            | Body::Theft { walk, .. }
+            | Body::Loot { walk, .. }
+            | Body::Casting { walk, .. } => walk.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+/// The tick timer of the unit's running WalkTasks (0x5244e0, see
+/// [`m2_game::tasks::movement::walk_wakes_behaviour`]): a walk that has
+/// ended forces the behaviour's next update. Run in the unit's quant before
+/// its behaviour [I: the timer's place in the quant; the forced update
+/// comes the quant after the walk ends either way].
+pub(super) fn walk_timer(w: &mut World, id: Id) {
+    let Some(e) = w.ents.get_mut(&id) else { return };
+    let alive = e.alive;
+    let Some(u) = e.unit.as_mut() else { return };
+    let Some(t) = u.task.as_ref() else { return };
+    let Some(cur) = u.motion.cur.as_ref() else { return };
+    let ended = t.body.walk().into_iter().chain(t.fight.as_ref().and_then(|f| f.walk.as_ref())).any(|wk| wk.handle == cur.handle && m2_game::tasks::movement::walk_wakes_behaviour(alive, cur.status));
+    if ended {
+        if let Some(b) = u.behaviour.as_mut() {
+            b.is_force = true;
+        }
+    }
+}
+
 pub(super) fn walk_status(w: &mut World, id: Id, wk: &WalkTask) -> Status {
     with_mover(w, id, |mv, _| wk.process(mv)).unwrap_or(Status::Failed)
 }
@@ -746,6 +783,9 @@ fn visit_enter(w: &mut World, id: Id, b: Id, purpose: Purpose, until: &mut i64, 
         w.set_emotion(id, None);
     }
     *until = now + (secs * 1000.0) as i64;
+    if purpose == Purpose::Safety && polls_exit(w, id) {
+        *until = 0;
+    }
 }
 
 /// The UseBuildingMovement visibility (+8) of a unit at a building's door
@@ -772,7 +812,10 @@ const MAX_VISIBILITY: f32 = 1.0;
 
 /// One 0x4c5b50 step of the visibility.
 fn fade_step(w: &World, v: f32, up: bool) -> f32 {
-    let d = super::TICK_MS as f64 / 1000.0 / w.task_set.unit_disappearance_time_in_building.max(1e-3) as f64;
+    // The quant's own delta [R walkpos13b-42268: with 60 ms quants the
+    // castle peasant is in after nine steps, one behaviour update before
+    // ten 50 ms steps would let it].
+    let d = w.clock.delta as f64 / w.task_set.unit_disappearance_time_in_building.max(1e-3) as f64;
     if up {
         if v < MAX_VISIBILITY {
             let n = m2_sim::num::st(d + v as f64);
@@ -874,6 +917,43 @@ pub(super) fn retire(w: &mut World, id: Id) {
 /// Settle a visit once the time inside is over.
 /// The exit condition of a non-hero's safety stay (see Body::Visit): true
 /// when the unit may leave.
+/// The stay's end: IsDone, then the fade back in (vt+0x10).
+fn end_stay(w: &mut World, id: Id, purpose: Purpose, b: Id) -> Status {
+    if purpose == Purpose::Safety {
+        claim_repair(w, id);
+    }
+    settle(w, id, purpose, b);
+    if purpose == Purpose::Collect {
+        leave(w, id);
+        Status::Done
+    } else {
+        fade_out_start(w, id);
+        Status::Working
+    }
+}
+
+/// The GoSafetyBuilding stays with an exit condition (dynamic params +4):
+/// a peasant's {0, 0} stay with a living home (PeasantExit) and a taxer's
+/// (TaxerExit) [O].
+fn polls_exit(w: &World, id: Id) -> bool {
+    w.ents.get(&id).is_some_and(|e| {
+        !e.has_class("hero") && (e.has_class("taxer") || (e.has_class("peasant") && e.home.is_some_and(|h| w.ents.get(&h).is_some_and(|b| b.alive))))
+    })
+}
+
+/// IsDone 0x514450's poll of the exit condition: none in safety mode,
+/// else the Periodic (deadline in `until`) and, when it fires, the
+/// condition.
+fn exit_due(w: &mut World, id: Id, until: &mut i64) -> bool {
+    if w.ents.get(&id).and_then(|e| e.unit.as_ref()).and_then(|u| u.behaviour.as_ref()).is_some_and(|b| b.is_safety_mode) {
+        return false;
+    }
+    let mut p = m2_sim::timers::Periodic { deadline: *until };
+    let fire = p.poll(w.now(), 2.5, &mut w.rng);
+    *until = p.deadline;
+    fire && safety_exit(w, id)
+}
+
 fn safety_exit(w: &World, id: Id) -> bool {
     let Some(e) = w.ents.get(&id) else { return true };
     if e.has_class("hero") {
@@ -1536,12 +1616,24 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 // `until` to 0) ends the stay; at +0x24 the unit is deleted
                 // (`retire_due`, World::units).
                 Status::Working
-            } else if *purpose == Purpose::Safety && now >= *until && !safety_exit(w, id) {
+            } else if *purpose == Purpose::Safety && polls_exit(w, id) {
                 // IsDone 0x514450 [O]: a non-hero with an exit condition
-                // (GoSafetyBuildingDynamicParams +4) polls it every 2.5 s
-                // (0x48f760(2.5)) and stays while it fails: PeasantExit
-                // 0x4e4cf0 = a RepairBuilding target, TaxerExit 0x4e39f0 =
-                // a CollectDuty target. Without one it leaves at once.
+                // (GoSafetyBuildingDynamicParams +4) polls it with a
+                // Periodic (0x48f760(2.5)) and stays while it fails:
+                // PeasantExit 0x4e4cf0 = a RepairBuilding target, TaxerExit
+                // 0x4e39f0 = a CollectDuty target. `until` holds the
+                // Periodic's deadline, 0 until its first poll, which draws
+                // its start (0x48f6d0) and asks at once [R walkpos13b-42268:
+                // the 0x48f6da draw on the castle peasant's first update
+                // inside]. In safety mode (+0x34) nothing is polled.
+                if exit_due(w, id, until) {
+                    end_stay(w, id, *purpose, b)
+                } else {
+                    Status::Working
+                }
+            } else if *purpose == Purpose::Safety && now >= *until && !safety_exit(w, id) {
+                // Without an exit condition a non-hero leaves at once; a
+                // homeless peasant on another stay waits for no enemy [I].
                 *until = now + 2500;
                 Status::Working
             } else if now < *until {
@@ -1552,18 +1644,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 }
                 Status::Working
             } else {
-                if *purpose == Purpose::Safety {
-                    claim_repair(w, id);
-                }
-                settle(w, id, *purpose, b);
-                if *purpose == Purpose::Collect {
-                    leave(w, id);
-                    Status::Done
-                } else {
-                    // IsDone, then the fade back in (vt+0x10).
-                    fade_out_start(w, id);
-                    Status::Working
-                }
+                end_stay(w, id, *purpose, b)
             }
         }
         Body::Repair { walk, skip } => {

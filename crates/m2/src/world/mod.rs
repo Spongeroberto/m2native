@@ -1990,8 +1990,10 @@ impl World {
         // Units made during this quant first quant in the next (run L: the
         // castle's taxer, guard and peasant, spawned in the first quant,
         // take their first behaviour update in the second) [R]; those the
-        // first quant ran at their place in the quant list are done.
-        ids.retain(|id| *id < new_from);
+        // first quant ran at their place in the quant list are done, and
+        // their FootMover quants with them [R walkpos13b-42268: the boss
+        // ogre and the three elves made at 61 ms have mover ticks then].
+        ids.retain(|id| *id < new_from || early.contains(id));
         let think: Vec<Id> = ids.iter().copied().filter(|id| !early.contains(id)).collect();
         // Guard towers' behaviours quant with them, in id (load) order [I];
         // so do the first quants of entities made since the last quant.
@@ -2005,7 +2007,15 @@ impl World {
                 self.first_quant(id, now, delta, &hits);
                 firsts.push(id);
             } else if e.unit.is_some() {
+                ai::walk_timer(self, id);
                 self.unit_think(id, now, &hits);
+                // The game quants each entity whole, its behaviour and then
+                // its FootMover (0x4ebb90), whose handle update (0x4bd150)
+                // runs a requested FindPath: a repath's draws come right
+                // after the unit's own behaviour draws [R walkpos13b-42268:
+                // the taxer's escape draws between its 0x4b68c5/0x4b63fe
+                // pair and the guard's].
+                self.repath_if_due(id);
             } else {
                 self.tower_think(id, now);
             }
@@ -2021,13 +2031,7 @@ impl World {
                 continue;
             }
             let (pos, fwd, net) = (e.pos, e.fwd, e.def.path_net);
-            if e.unit.as_ref().and_then(|u| u.motion.cur.as_ref()).is_some_and(|m| m.repath_due) {
-                let World { nav, ents, rng, cost_grid, nav_profile, .. } = self;
-                let mut pass = nav::Passage { grid: cost_grid, tabs: nav::Passage::tables(nav_profile), rng, net };
-                if let Some(u) = ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
-                    u.motion.repath(nav, pos, fwd, &mut pass);
-                }
-            }
+            self.repath_if_due(id);
             let normal = self.normal(pos);
             let (p, f, moving, radius, offset) = {
                 let nav = &self.nav;
@@ -2056,6 +2060,20 @@ impl World {
             if !firsts.contains(&id) {
                 self.idle_anims(id, delta);
             }
+        }
+    }
+
+    /// The FindPath a blocked step requested (repathRequest +0x81).
+    fn repath_if_due(&mut self, id: Id) {
+        let Some(e) = self.ents.get(&id) else { return };
+        if e.inside.is_some() || !e.unit.as_ref().and_then(|u| u.motion.cur.as_ref()).is_some_and(|m| m.repath_due) {
+            return;
+        }
+        let (pos, fwd, net) = (e.pos, e.fwd, e.def.path_net);
+        let World { nav, ents, rng, cost_grid, nav_profile, .. } = self;
+        let mut pass = nav::Passage { grid: cost_grid, tabs: nav::Passage::tables(nav_profile), rng, net };
+        if let Some(u) = ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+            u.motion.repath(nav, pos, fwd, &mut pass);
         }
     }
 
@@ -2195,7 +2213,11 @@ impl World {
         let Some(anims) = e.def.idle.clone() else { return };
         let Some(u) = e.unit.as_ref() else { return };
         let repairing = u.task.as_ref().is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::RepairBuilding);
-        let standing = e.alive && e.inside.is_none() && u.flight.is_none() && !u.motion.moving && e.fighter.swing.is_none() && !repairing;
+        // The legs' 'idle' request comes 300 ms after a walk ends
+        // (FootAnimFoot 0x420320/0x420540) [O]; the FSM blends in from then
+        // [R walkpos13b-42268: the taxer, at its escape point at 4455 ms,
+        // picks its idle clip at 5072 ms, not 300 ms earlier].
+        let standing = e.alive && e.inside.is_none() && u.flight.is_none() && !u.motion.moving && !u.motion.is_moving() && u.motion.legs_idle() && e.fighter.swing.is_none() && !repairing;
         let fresh = u.fsm_new;
         let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
         u.fsm_new = false;
@@ -2252,6 +2274,13 @@ impl World {
             .ents
             .values()
             .filter(|o| o.id != id && o.alive && o.inside.is_none())
+            // Entering a building (0x716a60, called by UseBuildingTask
+            // Process 0x522e40 at the walk's end when the movement fades)
+            // clears the mover extender's +0x20 through 0x4215e0, and
+            // 0x41f760 skips neighbours with it clear until leaving
+            // (0x716c90, then 0x4215a0) sets it again [O] [R walkpos13b-42268:
+            // the peasant at the door is in no neighbour list from 2042].
+            .filter(|o| !self.fades.contains_key(&o.id))
             // The query circle (radius 2) meets the neighbour's own circle
             // [R walkpos13-14592: the castle guard is pushed by the peasant
             // turning 2.26 m away].

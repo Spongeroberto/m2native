@@ -637,9 +637,13 @@ pub struct Move {
     pub armed: bool,
     /// Quants left before the legs' animation lets the mover turn or step:
     /// MoveStep (0x4bbbc0) neither turns nor steps while FootAnimFoot's
-    /// `can_move` (+4) is clear [O]; from idle legs that is two quants after
-    /// the arming one [R walkpos13-14592: the castle guard, taxer and
-    /// peasant].
+    /// `can_move` (+4) is clear [O]. From idle legs that is the walk's first
+    /// quant and the next; legs still in their move state turn or step at
+    /// once. A turn on the spot that leaves less than one quant's turn is
+    /// followed by one more such quant before the first step [R
+    /// walkpos13b-42268 'mv' facings: the castle guard, taxer and peasant;
+    /// the boss ogre, which starts with no turn, and turns in the quant of
+    /// its next waypoint walk, 63 ms after arriving].
     #[serde(default)]
     pub wait: u8,
     /// The walk's destination (`dest` +0x6c), for the arrival test and
@@ -672,8 +676,9 @@ pub struct Motion {
     pub offset: V2,
     /// Moved this quant (animation and avoidance).
     pub moving: bool,
-    /// Seconds since the last move ended (the legs' animation leaves its
-    /// move state 0.3 s after that).
+    /// Seconds since the last walk ended, up to 0.3: then the legs'
+    /// animation has left its move state. Negative while no end is
+    /// pending: the legs were sent back to 'move' since.
     #[serde(default = "legs_idle")]
     pub idle: f32,
 }
@@ -734,8 +739,15 @@ impl Motion {
         if m.status & bits::NOT_FOUND != 0 {
             m.status = (m.status & !(bits::FAILED | bits::MOVING)) | bits::DONE;
         }
-        // The legs keep their move state.
+        // The legs keep their move state, and the handle its active state:
+        // the new curve is followed (turned to) in the same Update, with no
+        // arming quant [R walkpos13b-42268: the taxer and the peasant turn
+        // in the quant of their repath].
         m.wait = 0;
+        if m.status & bits::FOUND != 0 && m.status & bits::DONE == 0 {
+            m.armed = true;
+            m.status |= bits::MOVING;
+        }
         self.cur = Some(m);
     }
 
@@ -829,6 +841,11 @@ impl Motion {
     /// the unit followed its path this quant [R walkpos13-14592: the castle
     /// peasant, turning on its spawn point for 0.7 s, reports moving and is
     /// not pushed aside; the standing taxer is].
+    /// The legs' animation has left its move state (or never entered it).
+    pub fn legs_idle(&self) -> bool {
+        self.idle >= LEGS_IDLE
+    }
+
     pub fn is_moving(&self) -> bool {
         self.cur.as_ref().is_some_and(|m| m.status & bits::MOVING != 0 && m.status & (bits::DONE | bits::FAILED | bits::NOT_FOUND) == 0)
     }
@@ -842,11 +859,27 @@ impl Motion {
     /// One quant of `MoveStep`: arm, turn on the spot towards the path, or
     /// follow it. Returns the new position and facing.
     pub fn step(&mut self, pos: V2, fwd: V2, delta: f32, normal: (f32, f32), blocked: impl Fn(V2) -> bool) -> (V2, V2) {
-        self.moving = false;
-        let active = self.cur.as_ref().is_some_and(|m| m.status & (bits::DONE | bits::FAILED | bits::NOT_FOUND) == 0);
-        if !active {
+        let active = |m: &Motion| m.cur.as_ref().is_some_and(|m| m.status & (bits::DONE | bits::FAILED | bits::NOT_FOUND) == 0);
+        let was = active(self);
+        // FootAnimFoot (anim.tick at the top of the mover quant): the move
+        // end (0x420320) set idle_at = end + 300 ms, and the quant that
+        // reaches it requests 'idle' (0x420540); `can_move` is clear from
+        // the next quant on, whether or not a new walk turns meanwhile [O;
+        // R walkpos13b-42268: the boss ogre, turning on the spot for its
+        // next waypoint since 63 ms after arriving, pauses two quants 311
+        // ms after arriving].
+        let legs_idle = self.idle >= LEGS_IDLE;
+        let r = self.step_legs(pos, fwd, delta, normal, blocked, legs_idle);
+        if !active(self) && (was || self.idle < 0.0) {
+            self.idle = 0.0;
+        } else if self.idle >= 0.0 {
             self.idle = (self.idle + delta).min(LEGS_IDLE);
         }
+        r
+    }
+
+    fn step_legs(&mut self, pos: V2, fwd: V2, delta: f32, normal: (f32, f32), blocked: impl Fn(V2) -> bool, legs_idle: bool) -> (V2, V2) {
+        self.moving = false;
         let Some(m) = self.cur.as_mut() else { return (pos, fwd) };
         if m.status & (bits::DONE | bits::FAILED | bits::NOT_FOUND) != 0 {
             return (pos, fwd);
@@ -874,17 +907,27 @@ impl Motion {
         if !m.armed {
             m.armed = true;
             m.status |= bits::MOVING;
-            m.wait = if self.idle >= LEGS_IDLE { 2 } else { 0 };
-            self.idle = 0.0;
-            return (pos, fwd);
         }
         if m.wait > 0 {
             m.wait -= 1;
             return (pos, fwd);
         }
+        // Legs out of their move state: MoveStep only requests 'move'
+        // (notify 0x36) this quant, and `can_move` is back the quant after
+        // next.
+        if legs_idle {
+            m.wait = 1;
+            self.idle = -1.0;
+            return (pos, fwd);
+        }
         let tan = ctl.tangent(&m.segs);
         let err = curve::heading_change(fwd, tan) as f32;
         if ctl.seg == 0 && ctl.t == 0.0 && err.abs() > turn {
+            // [I] the game decides the pause on the next quant's turn; the
+            // port with this quant's (the deltas differ by a few ms).
+            if err.abs() - turn <= turn {
+                m.wait = 1;
+            }
             return (pos, rotate(fwd, err.clamp(-turn, turn)));
         }
         if ctl.seg == 0 && ctl.t == 0.0 {
