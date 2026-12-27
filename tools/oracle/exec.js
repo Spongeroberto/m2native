@@ -284,6 +284,48 @@ function special(cmd) {
   // `herox NAME`: each living unit whose name holds NAME with its position
   // and the extender 0x415590 returns (the one 0x43d120 reads +0x20 of for
   // own units: its byte 0 there makes the card list take the unit).
+  // `cardx`: the entity card's own state. EntityCard = *(GameWindow
+  // 0x628860() + 0xa4): +0x2c the entity (soft link), +0x38 open (set by
+  // 0x5dd790), +0x3c the page shown, +0x40..+0x47 the pages it has
+  // [O, REA 0x5dd790 / 0x5d78b0].
+  if (cmd === 'cardx') {
+    const gw = new NativeFunction(ptr(0x628860), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    const c = gw.add(0xa4).readPointer();
+    const e = c.add(0x2c).readPointer();
+    const pages = [];
+    for (let i = 0; i < 8; i++) pages.push(c.add(0x40 + i).readU8());
+    return 'cardx open=' + c.add(0x38).readU8() + ' page=' + c.add(0x3c).readS32() + ' pages=' + pages.join('') + ' entity=' + (e.isNull() ? '-' : nameOf(e) + ' ' + e);
+  }
+  // `equipx NAME`: each living unit's Game::ItemsAttachment (vftable
+  // 0x8bf62c): its 0x24-byte slots from +0x28 to +0x2c, each the bone tag
+  // (+0, its name a std::string at tag+0xc), the attached object (+4) and
+  // the item's raw id (an eId at +8) [O, REA 0x718f10].
+  if ((m = /^equipx\s+(\S+)$/.exec(cmd))) {
+    const cstr = (() => { const r = new ApiResolver('module').enumerateMatches('exports:*!?c_str@eId@xRaw@xEntity@@*'); return r.length ? new NativeFunction(r[0].address, 'pointer', ['pointer'], 'thiscall') : null; })();
+    return 'equipx ' + living(m[1]).slice(0, 8).map((e, k) => {
+      const t = e.add(0xa0).readPointer();
+      let ia = null;
+      if (!t.isNull()) {
+        const b = t.add(0x14).readPointer(), end = t.add(0x18).readPointer();
+        for (let p = b; !p.isNull() && p.compare(end) < 0; p = p.add(4)) { const x = p.readPointer(); try { if (!x.isNull() && x.readPointer().equals(ptr(0x8bf62c))) { ia = x; break; } } catch (y) {} }
+      }
+      if (!ia) return k + ':' + nameOf(e) + ' no ItemsAttachment';
+      const slots = [];
+      for (let s = ia.add(0x28).readPointer(), end = ia.add(0x2c).readPointer(); s.compare(end) < 0; s = s.add(0x24)) {
+        let bone = null, raw = null;
+        try { bone = stdString(s.readPointer().add(0xc)); } catch (y) {}
+        try { raw = cstr ? cstr(s.add(8)).readCString() : null; } catch (y) {}
+        slots.push(bone + '=' + raw + (s.add(4).readPointer().isNull() ? '' : '*'));
+      }
+      return k + ':' + nameOf(e) + ' ' + slots.join(',');
+    }).join(' | ');
+  }
+  // `itemx NAME`: Unit +0x20 / +0x21 and the 0x43d120 item: type,
+  // +8 (outside, the selectable flag), +9, +0xb.
+  if ((m = /^itemx\s+(\S+)$/.exec(cmd))) {
+    const x415 = new NativeFunction(ptr(0x415590), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
+    return 'itemx ' + living(m[1]).slice(0, 14).map((e, k) => { const x = x415(e); const it = Memory.alloc(16); let f = '?'; try { itemOf(it, e); f = it.add(4).readU32().toString(16) + '/' + it.add(8).readU8() + '/' + it.add(9).readU8() + '/' + it.add(0xb).readU8(); } catch (y) {} return k + ':' + nameOf(e) + ' +20=' + (x.isNull() ? '-' : x.add(0x20).readU8()) + ' +21=' + (x.isNull() ? '-' : x.add(0x21).readU8()) + ' item=' + f; }).join(' | ');
+  }
   if ((m = /^herox\s+(\S+)$/.exec(cmd))) {
     const x415 = new NativeFunction(ptr(0x415590), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
     return 'herox ' + living(m[1]).slice(0, 12).map((e, k) => { const x = x415(e); let c = null; if (!x.isNull()) { try { c = x.readPointer().sub(4).readPointer().add(0xc).readPointer().add(8).readCString(); } catch (y) {} } return k + ':' + nameOf(e) + '@' + e.add(0x54).readFloat().toFixed(0) + ',' + e.add(0x58).readFloat().toFixed(0) + ' x=' + (x.isNull() ? '-' : c + ' +20=' + x.add(0x20).readU8()); }).join(' | ');
@@ -595,6 +637,13 @@ function special(cmd) {
   // 12_trade_posts: `spawnat hero_warrior player_kingdom 1 75.88 -72.61`
   // puts a player unit in zone `nearport` (circle r 20), which wins quest
   // visitport and launches supportcaravan.
+  // `spawnnear RAW KINGDOM DX DY`: spawnat one at the castle + (DX, DY).
+  // In single_01 the player's kingdom is `player` [R run 22972].
+  if ((m = /^spawnnear\s+(\S+)\s+(\S+)\s+(-?[\d.]+)\s+(-?[\d.]+)$/.exec(cmd))) {
+    const c = castle(); if (c.isNull()) return 'spawnnear: no castle';
+    const x = c.add(0x54).readFloat() + parseFloat(m[3]), y = c.add(0x58).readFloat() + parseFloat(m[4]);
+    cmd = 'spawnat ' + m[1] + ' ' + m[2] + ' 1 ' + x.toFixed(2) + ' ' + y.toFixed(2);
+  }
   if ((m = /^spawnat\s+(\S+)\s+(\S+)\s+(\d+)\s+(-?[\d.]+)\s+(-?[\d.]+)$/.exec(cmd))) {
     let stage = 'ctor';
     try {
