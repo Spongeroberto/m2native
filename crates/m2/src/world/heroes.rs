@@ -1073,14 +1073,12 @@ impl World {
                 let Some(mut b) = u.behaviour.take() else { continue };
                 let mut mot = u.motivator.take();
                 let mods = u.modifiers.take();
-                let mut rng = self.rng;
                 {
                     let mut env = ai::UnitEnv { w: self, id: m };
-                    let mut cx = m2_game::behaviour::behaviour::Ctx { now, speed, rng: &mut rng, set: &set, motivator: mot.as_mut(), modifiers: mods.as_ref(), env: &mut env };
+                    let mut cx = m2_game::behaviour::behaviour::Ctx { now, speed, set: &set, motivator: mot.as_mut(), modifiers: mods.as_ref(), env: &mut env };
                     let id = if a { m2_game::behaviour::ids::notify::PARTY_REACT } else { m2_game::behaviour::ids::notify::PARTY_REACT0 };
                     b.on_party_react(id, Some(ai::eid(e)), &mut cx);
                 }
-                self.rng = rng;
                 if let Some(u) = self.ents.get_mut(&m).and_then(|x| x.unit.as_mut()) {
                     u.behaviour = Some(b);
                     u.motivator = mot;

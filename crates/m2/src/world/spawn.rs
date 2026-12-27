@@ -345,6 +345,7 @@ impl World {
             ruined: None,
             tower: Default::default(),
             beh: None,
+            quanted: false,
             hp_last: f32::NAN,
             mood: 80.0,
             mood_factor: 1.0,

@@ -122,6 +122,8 @@ pub trait TaskPort {
 
 /// The owner entity, its extenders and the world (engine side).
 pub trait UnitPort {
+    /// The synced generator (`xRnd::randomizer`), shared with the tasks.
+    fn rng(&mut self) -> &mut m2_sim::num::Lcg;
     /// Death extender alive flag (0x461850).
     fn alive(&self) -> bool;
     /// `eScene::the +0x504`: the scene runs the game (not an editor or menu).

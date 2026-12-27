@@ -32,6 +32,7 @@
 //   {ev:"b", at:"quant", ...}  the same at the end of a quant whose steps
 //      since the last Build or quant line are not empty and a Build ran in
 //      it or the line before was a Build's (the load quant's tail).
+//      Then one for each of the next QB - 1 quants with steps.
 //   's' on every 'b' line: the synced state then.
 //   'zq' on every 'b' line: the entities whose eZones::Quant timer starts.
 //   'place' / 'protect' lines: see the hooks below.
@@ -101,6 +102,8 @@ for (const [name, pref, slotVa, list] of LIST) {
 }
 
 let d = {}, last = 'start', lastC = count();
+const QB = 15;
+let qb = 0;
 let sd = {}, seq = [], cut = 0, timers = {}, lastB = false, zq = [];
 function settle() {
   const c = count();
@@ -242,7 +245,12 @@ const nq = Process.getModuleByName('scene.dll').getExportByName('?NextQuant@eQua
 Interceptor.attach(nq, {
   onLeave() {
     settle();
-    if (lastB && seq.length) mark('quant', ptr(0));
+    // The first quant after the load and the QB - 1 after it each get a
+    // 'b' line (sites in order, zone starts), to place later quants.
+    if ((lastB || (qb > 0 && qb < QB)) && seq.length) {
+      mark('quant', ptr(0));
+      qb++;
+    }
     lastB = false;
     last = 'quant';
     if (Object.keys(d).length) {

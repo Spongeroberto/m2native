@@ -19,6 +19,12 @@ pub struct Lcg {
     pub counter: u32,
 }
 
+impl Default for Lcg {
+    fn default() -> Self {
+        Lcg::new(0)
+    }
+}
+
 impl Lcg {
     pub fn new(seed: u32) -> Self {
         Lcg { state: seed, counter: 0 }

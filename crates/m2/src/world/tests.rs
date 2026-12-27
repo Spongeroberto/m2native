@@ -4029,3 +4029,55 @@ fn install_first_quant_zone_timers_follow_the_game_13() {
 
 
 
+
+
+/// The first quant again on an independent run (q15-13-33936, its own
+/// seed, recovered from its last Build): the port's generator ends it at
+/// the game's counter and state; and the second quant's sites follow the
+/// game's order up to the guard's first walk (the castle's taxer, guard and
+/// peasant: zone start, clip pick, behaviour first update, the guard's
+/// route) [R].
+#[test]
+fn install_first_quant_follows_the_game_13_again() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/q15-13-33936/m2oracle-33936-loadsteps.jsonl") else { return };
+    let qs: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|v| v["ev"] == "b" && v["at"] == "quant").collect();
+    let num = |v: &serde_json::Value| v.as_str().map_or_else(|| v.as_u64().unwrap(), |s| s.parse().unwrap());
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 2_880_713_043).unwrap();
+    w.quant(TICK_MS);
+    assert_eq!((w.rng.counter as u64 + 2, w.rng.state as u64), (num(&qs[0]["c"]), num(&qs[0]["s"])));
+    m2_sim::num::draw_sites::enable(true);
+    w.quant(TICK_MS);
+    m2_sim::num::draw_sites::enable(false);
+    let port: Vec<String> = m2_sim::num::draw_sites::take_seq().into_iter().map(|(s, n)| format!("{} {n}", s.rsplit(['\\', '/']).next().unwrap())).collect();
+    let game: Vec<String> = qs[1]["seq"].as_array().unwrap().iter().map(|r| format!("{} {}", r[0].as_str().unwrap(), r[1])).collect();
+    // The game's sites and the port's lines for them.
+    let site = |g: &str| match g.split(' ').next().unwrap() {
+        "scene:0x1001330a" => "mod.rs",
+        "Majesty2:0x4c87b8" => "combat.rs",
+        "Majesty2:0x4b6ab2" | "Majesty2:0x4b68c5" | "Majesty2:0x4b63fe" => "num.rs",
+        "Majesty2:0x48f6da" => "timers.rs",
+        "Majesty2:0x56e2a4" | "Majesty2:0x527dfc" => "misc.rs",
+        "scene:0x100ef90f" => "cost.rs",
+        _ => "?",
+    };
+    let flat = |v: Vec<(String, u64)>| {
+        let mut out: Vec<(String, u64)> = Vec::new();
+        for (s, n) in v {
+            match out.last_mut() {
+                Some(l) if l.0 == s => l.1 += n,
+                _ => out.push((s, n)),
+            }
+        }
+        out
+    };
+    let g = flat(game.iter().map(|g| (site(g).to_string(), g.rsplit(' ').next().unwrap().parse().unwrap())).collect());
+    let p = flat(port.iter().map(|p| (p.split(':').next().unwrap().to_string(), p.rsplit(' ').next().unwrap().parse().unwrap())).collect());
+    // Up to the guard's walk: its path costs (57 in the game) are not yet
+    // the game's.
+    let n = g.iter().position(|x| x.0 == "cost.rs").unwrap();
+    assert_eq!(&p[..n], &g[..n]);
+}
