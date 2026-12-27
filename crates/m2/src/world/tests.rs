@@ -4287,9 +4287,13 @@ fn static_areas_are_the_game_boxes_13() {
 /// peasants let out at their houses' doors walk to those doors, whose
 /// normal search from the destination itself gives no path, so each runs
 /// the escape search (5, 5) and comes back the straight line or the
-/// network's way (0x4bc0c0, 0x4bef60) [O]. [Open: the port's taxer, idle
-/// at its escape point since 4457 ms, picks its idle clip at the end of
-/// that quant (one draw more); the game's does not then.]
+/// network's way (0x4bc0c0, 0x4bef60) [O]. [Open: in the game that quant
+/// opens with a Periodic random start (0x48f6da, owner not known) and the
+/// taxer's idle clip pick, before the peasants' first quants; the port
+/// has no random start there and picks the taxer's clip at the quant's
+/// end, so its first peasant draws one more escape candidate (from the
+/// same values) and the quant ends one draw high. Later divergences (the
+/// repath escape at 5826 ms) follow from that offset.]
 #[test]
 fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
     let Some(vfs) = m2_game::install::vfs() else { return };
