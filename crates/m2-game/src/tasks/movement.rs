@@ -111,12 +111,15 @@ impl WalkTask {
     }
 }
 
-/// WalkTask's tick timer 0x5244e0: when the behaviour is waiting for a
-/// result (Behaviour ext byte +0x18) and the handle reports done, failed or
-/// not found (`status & 0x34`), it sets Behaviour +0x31 so the behaviour
-/// thinks on the next update instead of waiting for its period.
-pub fn walk_wakes_behaviour(behaviour_waiting: bool, handle_status: u32) -> bool {
-    behaviour_waiting && handle_status & (bits::NOT_FOUND | bits::DONE | bits::FAILED) != 0
+/// WalkTask's tick timer 0x5244e0 (second vtable 0x895148, slot 1): when
+/// the unit is alive (the life extender's +0x18, read the same way by
+/// 0x43b6e0) and the handle reports done, failed or not found
+/// (`status & 0x34`), it sets Behaviour +0x31 (0x4b3020), so the behaviour
+/// runs its cadence draw and update in its next quant instead of waiting
+/// for its period [O; R walkpos13b-42268: the taxer, at its escape point
+/// at 4455 ms, draws and thinks at 4519 ms, 64 ms after its last update].
+pub fn walk_wakes_behaviour(alive: bool, handle_status: u32) -> bool {
+    alive && handle_status & (bits::NOT_FOUND | bits::DONE | bits::FAILED) != 0
 }
 
 /// `Game::AI::RotateTask` (ctor 0x51c590; vtable 0x894854): turn to face a

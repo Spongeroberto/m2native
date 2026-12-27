@@ -4162,3 +4162,60 @@ fn castle_units_walk_as_the_game_13() {
     }
     assert!(checked > 60, "{checked} positions checked");
 }
+
+/// The second map-13 walk recording (walkpos13b-42268, seed 73,640,198,
+/// to 5.0 s): the castle's taxer, guard and peasant and the boss ogre on its
+/// waypoint walk, quant for quant on the game's frame times, and the synced
+/// counter after every quant until the spawn wave at 5.0 s. Covered: the
+/// peasant's fade into the door (and its leaving the avoidance), the
+/// taxer's GoSafety exit poll, its repath to an escape point at its place
+/// in the entity quant and the behaviour update that the walk's end forces,
+/// the legs' wait (one quant from idle legs, one more after a turn on the
+/// spot, none while the legs still walk) and the idle clip after the legs'
+/// 300 ms. [R. Open: the guard's avoidance neighbours (eArea mask 1 holds
+/// movers farther than 2 m), so the guard drifts up to 0.36 m between 1.4
+/// and 4.2 s, and the taxer and peasant near it by 1-5 cm.]
+#[test]
+fn castle_units_and_the_ogre_walk_as_the_game_13b() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/walkpos13b-42268/m2oracle-42268-loadsteps.jsonl") else { return };
+    let evs: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let ts: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
+    let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
+    // (address, name, tolerance, tolerance from this quant on, that time)
+    let who = [
+        ("0x42760910", "taxer", 2e-2, 2.5e-3, 3335),
+        ("0x4275fad0", "guard_veteran", 0.4, 3e-3, 4269),
+        ("0x42760cd0", "peasant_female", 5e-2, 5e-2, 0),
+        ("0x4275ee10", "boss_ogre", 1.5e-2, 1.5e-2, 0),
+    ];
+    let ticks = |o: &str| -> Vec<(u32, (f32, f32))> {
+        evs.iter().filter(|v| v["ev"] == "mv" && v["o"] == o).map(|v| (v["t"].as_u64().unwrap() as u32, (v["before"][0].as_f64().unwrap() as f32, v["before"][1].as_f64().unwrap() as f32))).collect()
+    };
+    let games: Vec<Vec<(u32, (f32, f32))>> = who.iter().map(|w| ticks(w.0)).collect();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 73_640_198).unwrap();
+    let mut last = 0u32;
+    let mut checked = 0;
+    for &t in &ts[2..] {
+        w.quant(if last == 0 { t } else { t - last });
+        last = t;
+        if t > 5010 {
+            break;
+        }
+        if let Some(c) = counter.get(&t) {
+            assert_eq!(w.rng.counter as u64 + 2, *c, "counter after quant {t}");
+        }
+        for (&(_, name, tol, late, from), g) in who.iter().zip(&games) {
+            let Some(&(_, at)) = g.iter().find(|(tt, _)| *tt > t) else { continue };
+            let Some(e) = w.ents.values().find(|e| e.def.name == name && (name == "boss_ogre" || (e.pos.x - 39.0).abs() < 8.0 && (e.pos.y - 49.0).abs() < 12.0)) else { continue };
+            let d = ((e.pos.x - at.0).powi(2) + (e.pos.y - at.1).powi(2)).sqrt();
+            let tol = if t >= from { late } else { tol };
+            assert!(d < tol, "{name} at {t}: port {:?}, game {at:?}", e.pos);
+            checked += 1;
+        }
+    }
+    assert!(checked > 250, "{checked} positions checked");
+}
