@@ -627,9 +627,9 @@ pub struct World {
     pub rng_std: Lcg,
     /// Task internals (destinations); see `ai`.
     pub task_rng: Lcg,
-    /// Load-quant draws still due after the first quant's script run (the
-    /// creatures' idle times); 0 after it and in a restored world.
-    pub load_tail: u32,
+    /// The first quant's entity draws still due after its script run;
+    /// empty after it and in a restored world.
+    pub load_tail: LoadTail,
     /// The map's tagged entities in the order of their first `tags` line,
     /// the order of scene.dll's tagged-entity list (`eTaggedEntities`: an
     /// entity is appended when it gets its first tag, 0x10064570, and
@@ -1156,7 +1156,6 @@ impl World {
         // STATE_VERSION 38 (nav::legacy_grass_on) draws them with each
         // entity as the port did then.
         let old_order = nav::legacy_grass_on();
-        let mut creatures = 0u32;
         let mut fx_starts = 0u32;
         for (first, poly, ld) in &spawn_order {
             let views = ld.sprite_views;
@@ -1174,11 +1173,11 @@ impl World {
             for _ in 0..n {
                 rng.next_raw();
             }
-            creatures += ld.creatures_anim as u32;
         }
         for _ in 0..fx_starts {
             rng.next_raw();
         }
+        let entities = LoadTail::entities(&all, &spawn_order, &defs, &vfs);
         let poly_draws = rng.counter;
         let grass = build::GrassGrid::load(&vfs, &dir);
         let mut terrain = nav::field(&heightmap);
@@ -1277,7 +1276,8 @@ impl World {
         // one scene periodic-timer start (0x1001330a; which timer is [I]),
         // then the triggers (mission_started's spawns and orders), and only
         // then the creatures' idle draws among the other timer starts; the
-        // creatures' draws are `load_tail`, made after the first quant's
+        // creatures' draws are in `load_tail` (with the trigger and zone
+        // timer starts, see `LoadTail`), made after the first quant's
         // script run.
         let first_quant = 3 + kingdoms.list.len() as u32 + 1;
         for _ in 0..first_quant {
@@ -1362,7 +1362,7 @@ impl World {
             grass,
             rng_std: Lcg::new(seed.rotate_left(13) ^ 0x9e37_79b9),
             task_rng: Lcg::new(seed.rotate_left(7) ^ 0x7f4a_7c15),
-            load_tail: creatures,
+            load_tail: LoadTail { triggers: trigger_node.as_ref().map_or(0, |n| n.children().filter(|c| c.name != "##").count() as u32), entities, units_from: (max_id as Id).saturating_add(1) },
             tag_rank: tag_order.iter().enumerate().map(|(i, id)| (*id as Id, i as u32)).collect(),
             ents,
             // Behaviour ports carry 16-bit object ids, as the game's do.
@@ -1798,9 +1798,7 @@ impl World {
         }
         self.script_quant(now);
         script::run(self, now);
-        for _ in 0..std::mem::take(&mut self.load_tail) {
-            self.rng.next_raw();
-        }
+        self.load_tail_draws();
         if self.script.auto_close {
             while self.mission.close_message() {}
             self.script.boxes.clear();
@@ -2494,5 +2492,89 @@ impl m2_net::lockstep::Simulation for World {
     }
     fn state_hash(&self) -> u64 {
         self.hash()
+    }
+}
+
+/// The first quant's draws of the map's quanted entities, made after its
+/// script run [R flatplay13-45840, loadsteps13k-31476: 13_giant_ogre's
+/// first quant]: one `eTrigger::Quant` timer start (scene 0x100d4da5,
+/// 0.25 s) per mission trigger but those the editor commented out
+/// (`{## name}`: 13 of 13_giant_ogre's 14) [I: a `{disabled}` one], one Periodic start (0x48f6da) [I: whose],
+/// then the quant list in order, each entity's extenders in turn: a
+/// `creatures_anim` draws its idle time (0x52e0b0 state 4 -> 0x52de70) and
+/// a `zones` its 0.15 s `eZones::Quant` timer (scene 0x10097d88, through
+/// 0x1001330a). The quant list is the order the entities became quanted
+/// (`eEntity::UpdateQuantUsage` 0x10003db0 sends 0x32e8 [O]): the map's
+/// entities as they load, each building's linked pieces right after it in
+/// its `structure`'s place order, then the units the triggers spawned
+/// (1,047 zone starts in the recording's order, all matched).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoadTail {
+    /// Mission triggers.
+    pub triggers: u32,
+    /// Per quanted map entity in quant order: bit 0 an idle-time draw,
+    /// bit 1 a zone timer start.
+    pub entities: Vec<u8>,
+    /// Entities from this id on were spawned after the load.
+    pub units_from: Id,
+}
+
+impl LoadTail {
+    pub const ANIM: u8 = 1;
+    pub const ZONES: u8 = 2;
+
+    fn flags(ld: &defs::LoadDraws) -> u8 {
+        (ld.creatures_anim as u8 * Self::ANIM) | ((ld.zones && ld.quanted) as u8 * Self::ZONES)
+    }
+
+    /// The quant list of the map's entities (see the type).
+    fn entities(all: &m2_world::Instances, spawn_order: &[(bool, Option<std::rc::Rc<DefData>>, defs::LoadDraws)], defs: &Defs, vfs: &Vfs) -> Vec<u8> {
+        let index: HashMap<i64, usize> = all.entities.iter().enumerate().filter_map(|(i, e)| Some((e.id?, i))).collect();
+        let mut pieces: HashMap<i64, Vec<(&str, usize)>> = HashMap::new();
+        for l in &all.links {
+            if let Some(&i) = index.get(&l.child) {
+                pieces.entry(l.parent).or_default().push((l.bone.as_str(), i));
+            }
+        }
+        let mut out = Vec::new();
+        for (i, e) in all.entities.iter().enumerate() {
+            if e.id.is_some_and(|id| all.links.iter().any(|l| l.child == id)) {
+                continue;
+            }
+            out.push(Self::flags(&spawn_order[i].2));
+            if let Some(ps) = e.id.and_then(|id| pieces.get(&id)) {
+                let bones = defs.structure_bones(vfs, &e.def);
+                let mut ps = ps.clone();
+                ps.sort_by_key(|(b, _)| bones.iter().position(|x| x.eq_ignore_ascii_case(b)).unwrap_or(usize::MAX));
+                out.extend(ps.iter().map(|&(_, j)| Self::flags(&spawn_order[j].2)));
+            }
+        }
+        out.retain(|&f| f != 0);
+        out
+    }
+}
+
+impl World {
+    /// The draws of [`LoadTail`], once.
+    fn load_tail_draws(&mut self) {
+        let t = std::mem::take(&mut self.load_tail);
+        if t.triggers == 0 && t.entities.is_empty() {
+            return;
+        }
+        for _ in 0..t.triggers + 1 {
+            self.rng.next_raw();
+        }
+        for f in t.entities {
+            for _ in 0..f.count_ones() {
+                self.rng.next_raw();
+            }
+        }
+        let vfs = self.vfs.clone();
+        let spawned: Vec<String> = self.ents.range(t.units_from..).filter(|(_, e)| e.unit.is_some()).map(|(_, e)| e.def.name.clone()).collect();
+        for name in spawned {
+            if LoadTail::flags(&self.defs.load_draws(&vfs, &name)) & LoadTail::ZONES != 0 {
+                self.rng.next_raw();
+            }
+        }
     }
 }

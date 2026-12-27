@@ -349,7 +349,7 @@ impl World {
         // The first quant's load tail is made by then unless the save is
         // from before it (not saved; the load made it again) [I].
         if self.quants > 0 {
-            self.load_tail = 0;
+            self.load_tail = Default::default();
         }
         self.fog = s.fog;
         self.flags = s.flags;

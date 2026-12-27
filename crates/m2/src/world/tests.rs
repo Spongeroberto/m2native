@@ -3162,7 +3162,9 @@ fn install_protect_order_circles_and_saves() {
     let ai::Body::Scripted(orders::Run::Protect { pe, .. }) = &task.body else { panic!("{:?}", task.body) };
     let off = pe.offset.expect("an offset beside a unit");
     let d = (off.0 * off.0 + off.1 * off.1).sqrt();
-    assert!((5.0..9.5).contains(&d), "{d}");
+    // k + radius x 0.5 for k = 0 comes back from the f32 offset as
+    // 4.9999995.
+    assert!((5.0 - 1e-5..9.5).contains(&d), "{d}");
     let before = state(&w).unwrap().0;
     let bytes = w.state().unwrap();
     let r = World::restore(vfs, 0.0, &bytes).unwrap();
@@ -3974,5 +3976,44 @@ fn install_homeless_hero_retires_in_the_castle() {
     assert!((450_000..=450_000 + 2 * TICK_MS as i64).contains(&stay), "the stay lasted {stay} ms");
 }
 
-
-
+/// Row 105, the first quant's entity draws [R flatplay13-45840,
+/// `record_loadsteps.js` with the zone owners' names]: 13 trigger timer
+/// starts and a Periodic start after the triggers' actions, then the quant
+/// list's idle times and zone timers (`LoadTail`). Every recorded zone
+/// timer start up to the first tower's behaviour (whose draws the port
+/// makes in its own place) falls on the port's draw, and the list holds
+/// the recording's 1,047 zone starts.
+#[test]
+fn install_first_quant_zone_timers_follow_the_game_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/flatplay13-45840/m2oracle-45840-loadsteps.jsonl") else { return };
+    let zq: Vec<u64> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["ev"] == "b" && v["at"] == "quant")
+        .map(|v| v["zq"].as_array().unwrap().iter().map(|z| z[0].as_u64().unwrap()).collect())
+        .unwrap();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let w = World::load(vfs, dir, water, 401_382_555).unwrap();
+    let t = w.load_tail.clone();
+    assert_eq!(t.triggers, 13);
+    // The tail starts after the triggers' actions, at the game's draw
+    // 162,688 (the draws before it match, `install_load_quant_*`).
+    let mut c = 162_687u64 + t.triggers as u64 + 1;
+    let mut at = Vec::new();
+    for f in &t.entities {
+        c += (f & super::LoadTail::ANIM) as u64;
+        if f & super::LoadTail::ZONES != 0 {
+            at.push(c);
+            c += 1;
+        }
+    }
+    // 3 heroes and the ogre, spawned by the triggers.
+    assert_eq!(at.len() + 4, zq.len());
+    let first_behaviour = 163_228;
+    let n = zq.iter().take_while(|&&z| z < first_behaviour).count();
+    assert!(n > 500, "{n}");
+    assert_eq!(&at[..n], &zq[..n]);
+}
