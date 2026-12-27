@@ -146,6 +146,16 @@ pub struct DefData {
     /// The model's `{"volumes" ...}` boxes the cursor picks by (`VA_SELECT`,
     /// 0x577cd0).
     pub sel_volumes: Vec<SelVolume>,
+    /// Every model volume's boundary points (`xEntity::GetBoundaryPoints`
+    /// with VA_NONE, scene.dll 0x10091ce0), model space in the bind pose,
+    /// the def scale applied: see [`boundary_points`].
+    pub boundary: Vec<[f32; 3]>,
+    /// The def has a `zones` extender, so the entity has its own area in
+    /// the scene storage (eZones; see m2_sim::storage).
+    pub has_zones: bool,
+    /// The model's bones in the bind pose (lower-case name, world matrix,
+    /// unscaled), for pieces linked to them.
+    pub bones: HashMap<String, m2_world::Matrix34>,
     /// The def has an `actor` node (`eEntity::LoadLocal` -> `SetupActor`
     /// scene 0x10003580: entity +0xb4 bit 24, `IsActor`). Obstacles an
     /// actor raises during play carry the network's unit bit.
@@ -365,6 +375,58 @@ fn sel_volumes(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32) -> Vec<SelVolu
         }
         let bw = sk.find(&bone).and_then(|i| world.get(i).copied()).unwrap_or(m2_world::Matrix34::IDENTITY);
         out.push(SelVolume { name, bone, local, rest: local.then(&bw).then(&k), half: [b[0] * 0.5, b[1] * 0.5, b[2] * 0.5] });
+    }
+    out
+}
+
+/// Every model volume's boundary points (scene.dll 0x10091ce0 with VA_NONE:
+/// all volumes, each through its bone's and its own frame) [O], each shape
+/// as traceable.dll gives them [O, REA]:
+/// - `box X Y Z`: the 8 corners of the box of that size centred on the
+///   frame (eBox 0x10009910 doubles the stored half sizes);
+/// - `cylinder R H`: (R cos a, R sin a, -h) and (.., +h) for a = k 0.62831855,
+///   k = 9 down to 0 (eCylinder 0x1000a990: +0x3c and +0x38) [I: R the
+///   radius and h = H / 2, as the trees' `position` z is H / 2];
+/// - `sphere R`: [I] the six points ±R on the axes (eSphere 0x10006b70 takes
+///   the vertices of the geosphere `SelectGS(R)` picks, scaled by R; only 4
+///   of the shipped models' 8,370 volumes are spheres);
+/// - `{polyhedron "hex"}`: its vertices (ePolyhedron 0x10008390 walks the
+///   vertex vector at +0x50) [O; I: that vector is the `VERT` chunk].
+pub fn boundary_points(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32) -> Vec<[f32; 3]> {
+    let world = sk.world();
+    let k = m2_world::Matrix34 { rows: [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]], pos: [0.0; 3] };
+    let mut out = Vec::new();
+    for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
+        let child = |name: &str| v.children().find(|c| c.name.eq_ignore_ascii_case(name));
+        let bone = child("bone").and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("");
+        let mut local = m2_world::Matrix34::IDENTITY;
+        if let Some(f) = child("matrix34").map(floats).filter(|f| f.len() >= 12) {
+            local.rows = [[f[0], f[1], f[2]], [f[3], f[4], f[5]], [f[6], f[7], f[8]]];
+            local.pos = [f[9], f[10], f[11]];
+        } else if let Some(f) = child("position").map(floats).filter(|f| f.len() >= 3) {
+            local.pos = [f[0], f[1], f[2]];
+        }
+        let bw = sk.find(bone).and_then(|i| world.get(i).copied()).unwrap_or(m2_world::Matrix34::IDENTITY);
+        let frame = local.then(&bw).then(&k);
+        let mut pts: Vec<[f32; 3]> = Vec::new();
+        if let Some(b) = child("box").map(floats).filter(|b| b.len() >= 3) {
+            let h = [b[0] * 0.5, b[1] * 0.5, b[2] * 0.5];
+            pts.extend((0..8).map(|i| [if i & 1 == 0 { -h[0] } else { h[0] }, if i & 2 == 0 { -h[1] } else { h[1] }, if i & 4 == 0 { -h[2] } else { h[2] }]));
+        } else if let Some(c) = child("cylinder").map(floats).filter(|c| c.len() >= 2) {
+            let (r, h) = (c[0], c[1] * 0.5);
+            for i in (0..10).rev() {
+                let a = (i as f32 * 0.62831855f32) as f64;
+                let (sn, cs) = a.sin_cos();
+                let (x, y) = ((r as f64 * cs) as f32, (r as f64 * sn) as f32);
+                pts.push([x, y, -h]);
+                pts.push([x, y, h]);
+            }
+        } else if let Some(r) = child("sphere").map(floats).and_then(|f| f.first().copied()) {
+            pts.extend([[r, 0.0, 0.0], [-r, 0.0, 0.0], [0.0, r, 0.0], [0.0, -r, 0.0], [0.0, 0.0, r], [0.0, 0.0, -r]]);
+        } else if let Some(p) = child("polyhedron").and_then(|c| c.value(0)).and_then(Value::as_str).and_then(m2_game::buildings::spawn::effects::Polyhedron::from_hex) {
+            pts.extend(p.verts);
+        }
+        out.extend(pts.into_iter().map(|p| frame.transform(p)));
     }
     out
 }
@@ -664,6 +726,8 @@ impl Defs {
         let mdl = vfs.read(&format!("{dir}/{stem}.mdl")).ok().and_then(|d| m2_sdl::parse(&d).ok());
         let scale = def.nodes.iter().filter_map(m2_render::scene::def_scale_of).last().unwrap_or(1.0);
         let mut volumes = Vec::new();
+        let mut boundary = Vec::new();
+        let mut bones = HashMap::new();
         let mut attack_points = Vec::new();
         let mut missile_point = None;
         let mut missile_points = Vec::new();
@@ -674,6 +738,8 @@ impl Defs {
             Some(doc) => {
                 let sk = Skeleton::parse(doc);
                 volumes = sel_volumes(doc, &sk, scale);
+                boundary = boundary_points(doc, &sk, scale);
+                bones = sk.bones.iter().zip(sk.world()).map(|(b, w)| (b.name.to_ascii_lowercase(), w)).collect();
                 let world = sk.world();
                 for (b, w) in sk.bones.iter().zip(&world) {
                     if b.name.contains("door_p") {
@@ -861,6 +927,9 @@ impl Defs {
             build_axis,
             build_ext_raw,
             sel_volumes: volumes,
+            boundary,
+            has_zones: def.component("zones").is_some(),
+            bones,
             door,
             doors,
             attack_points,

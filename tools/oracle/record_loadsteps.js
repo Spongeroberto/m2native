@@ -277,7 +277,7 @@ Interceptor.attach(nq, {
     }
   },
 });
-const MV_UNTIL = 5200;
+const MV_UNTIL = 15000;
 const v3 = (p) => [p.readFloat(), p.add(4).readFloat(), p.add(8).readFloat()];
 const qdelta = gem.getExportByName('?delta@eQuantImpl@@1MA');
 Interceptor.attach(ptr(0x4ebb90), {
@@ -344,7 +344,7 @@ try {
         inAvoid.qb = bound(this.q.add(4).readPointer());
         const b = this.v.add(4).readPointer(), e = this.v.add(8).readPointer();
         const ar = [];
-        for (let p = b; p.compare(e) < 0 && ar.length < 32; p = p.add(4)) {
+        for (let p = b; p.compare(e) < 0; p = p.add(4)) {
           const a = p.readPointer();
           ar.push([a.toString(), a.add(8).readPointer().toString(), a.add(0xc).readU32(), a.add(0x10).readU32(), a.add(0x14).readU32(), bound(a.add(4).readPointer())]);
         }
@@ -368,6 +368,67 @@ Interceptor.attach(ptr(0x4baa50), {
     } catch (e) {}
   },
 });
+// The main spatial storage (scene.dll xSpatial::MainStorage, the eStorage
+// at extender +0x10; its point quadtree at +4: root min +4/+8, size
+// +0xc/+0x10, leaf level +0x14, leaves at +0x20, 0x10 bytes each, a vector
+// (+4 begin, +8 end) of (mask, eArea*) pairs [O, REA decompiles of
+// 0x1010b060 / 0x1010ac80]). After the first quant every stored area is
+// written once ('st': leaf, area, entity, entity name, category, mask,
+// bound, the entity's matrix +0x30..+0x5c); after each quant to ST_UNTIL
+// the areas of category bit 2 (units) whose box or leaf changed since the
+// last dump, with their entity's name ('su'), and the areas that left
+// ('gone').
+try {
+  const ms = new NativeFunction(Process.getModuleByName('scene.dll').getExportByName('?MainStorage@xSpatial@@YAAAVeStorage@1@XZ'), 'pointer', []);
+  const bnd = (b) => { const f = []; for (let k = 1; k <= 6; k++) f.push(b.add(4 * k).readFloat()); return [b.readPointer().toString(), f]; };
+  const ename = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
+  const mat = (e) => { const f = []; for (let k = 0; k < 12; k++) f.push(e.add(0x30 + 4 * k).readFloat()); return f; };
+  let dumped = false;
+  const ST_UNTIL = 15000;
+  const seen = new Map();
+  let now_ = new Set();
+  const walk = (units) => {
+    now_ = new Set();
+    const t = ms().add(4);
+    const lvl = t.add(0x14).readS32(), n = 1 << lvl, leaves = t.add(0x20).readPointer();
+    const rows = [];
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const l = leaves.add((n * y + x) * 0x10);
+      for (let p = l.add(4).readPointer(), e = l.add(8).readPointer(); !p.isNull() && p.compare(e) < 0; p = p.add(8)) {
+        const a = p.add(4).readPointer(), cat = a.add(0xc).readU32();
+        if (units && !(cat & 2)) continue;
+        const ent = a.add(8).readPointer();
+        const row = [x, y, a.toString(), ent.toString(), null, cat, a.add(0x10).readU32(), bnd(a.add(4).readPointer()), ent.isNull() ? null : mat(ent)];
+        if (units) {
+          const key = JSON.stringify([x, y, row[7][1]]);
+          now_.add(row[2]);
+          if (seen.get(row[2]) === key) continue;
+          seen.set(row[2], key);
+        }
+        row[4] = ename(ent);
+        rows.push(row);
+      }
+    }
+    return { root: [t.add(4).readFloat(), t.add(8).readFloat(), t.add(0xc).readFloat(), t.add(0x10).readFloat()], lvl, rows };
+  };
+  Interceptor.attach(nq, {
+    onLeave() {
+      const tn = now();
+      if (tn < 0 || tn > ST_UNTIL) return;
+      try {
+        // The first quant with a filled storage (the menu's quants come first).
+        if (!dumped) { const w = walk(false); if (w.rows.length) { dumped = true; out.write(JSON.stringify(Object.assign({ ev: 'st', t: tn }, w)) + '\n'); } }
+        else {
+          const w = walk(true);
+          const gone = [...seen.keys()].filter((k) => !now_.has(k));
+          for (const k of gone) seen.delete(k);
+          if (gone.length) w.gone = gone;
+          out.write(JSON.stringify(Object.assign({ ev: 'su', t: tn }, w)) + '\n');
+        }
+      } catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'storage', e: String(e) }) + '\n'); }
+    },
+  });
+} catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'MainStorage', e: String(e) }) + '\n'); }
 out.write(JSON.stringify({ ev: 'sites', n: readers.length, bad, by }) + '\n');
 out.flush();
 send({ loadsteps: readers.length, bad: bad.length, by, counter: lastC, t: now() });
