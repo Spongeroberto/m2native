@@ -96,6 +96,10 @@ pub struct LogEntry {
 
 #[derive(Default)]
 pub struct Panels {
+    /// Advisor lines of rows just added, for the voice (a row's +0x3c
+    /// played by its vfunc +8, 0x5cf8b0 -> 0x49cfa0, when 0x5cc3c0 adds
+    /// it) [O, REA]; the game loop drains it.
+    pub voices: Vec<String>,
     /// The hero list's entities, in row order, and when it was rebuilt.
     pub heroes: Vec<Id>,
     heroes_at: Option<i64>,
@@ -250,7 +254,6 @@ impl Panels {
                 if !mine(x.kingdom) {
                     return;
                 }
-                let name = entity_name(gui, &x.def.name);
                 // The build row's name (0x5cbe30): the NameExtender name
                 // (empty for most buildings), a space, then `#<raw>_name`,
                 // which renders empty when the text has no such key [O];
@@ -360,6 +363,30 @@ impl Panels {
             }
             _ => return,
         };
+        // The advisor line 0x5ccca0 gives the row [R run r14-47288 and
+        // r15-42292, record_bldrows.js on 0x5cbd00; O for the rest]:
+        // builds `#NewBuilding_Adviser_ask`, upgrades `#UpPalace_Adviser_ask`
+        // (castle) or `#UpBuilding_Adviser_ask`, a new quest
+        // `#NewQuest_Adviser_text1`, a finished one `#QuestComp_Adviser_text1`
+        // (0x8a1c8c), a failed one none (an empty string, 0x751e50), the
+        // castle under attack `#PalaceSiege_Adviser_ask` [R run 35128], a
+        // lord `#LordCame_Adviser_ask`. Deaths, research, gold and the
+        // treasury's random line are left out [I].
+        let advisor = match ev {
+            Event::Built(id) => w.ents.get(id).map(|x| match x.upgrade {
+                Some(u) if u > 0 && x.has_class("castle") => "#UpPalace_Adviser_ask",
+                Some(u) if u > 0 => "#UpBuilding_Adviser_ask",
+                _ => "#NewBuilding_Adviser_ask",
+            }),
+            Event::Quest { state: None, .. } => Some("#NewQuest_Adviser_text1"),
+            Event::Quest { state: Some(true), .. } => Some("#QuestComp_Adviser_text1"),
+            Event::Hit { .. } => Some("#PalaceSiege_Adviser_ask"),
+            Event::LordCame(_) => Some("#LordCame_Adviser_ask"),
+            _ => None,
+        };
+        if let Some(a) = advisor {
+            self.voices.push(a.to_owned());
+        }
         self.log_add(e);
     }
 
@@ -1105,6 +1132,10 @@ mod tests {
         let rows: Vec<(String, Option<String>)> = p.log.iter().map(|e| (e.text.clone(), e.image.clone())).collect();
         let want = format!("{}<block>Eliminate the Threat</block>", gui.loc.resolve("#ui_Log_newquest"));
         assert_eq!(rows, [(want, Some("ICON_QUEST_STATUS_ACTIVE".to_string()))]);
+        // Its advisor line is spoken (0x5cf8b0 -> 0x49cfa0) [O], a voice
+        // file of the install.
+        assert_eq!(p.voices, ["#NewQuest_Adviser_text1"]);
+        assert!(vfs.exists("music/voice/#NewQuest_Adviser_text1.mp3"));
     }
 
     #[test]
@@ -1201,6 +1232,9 @@ mod tests {
         let row = p.log.last().unwrap();
         assert_eq!(row.text, format!("{up}<block> {} {lv} <font face=\"minion_med_caption_c\">2</font></block>", gui.loc.resolve("#smithy_name")));
         assert_eq!((row.image.as_deref(), row.target), (Some("IMG_smithy"), Some(smithy)));
+        // Advisor lines [R runs r14-47288 / r15-42292]: the build, then the
+        // upgrade of a building that is not the castle.
+        assert_eq!(p.voices[p.voices.len() - 2..], ["#NewBuilding_Adviser_ask", "#UpBuilding_Adviser_ask"]);
         let n = p.log.len();
         p.log_event(&gui, &w, &Event::Spawned(hero));
         assert_eq!(p.log.len(), n, "a hired hero gets no row [R run 35128]");

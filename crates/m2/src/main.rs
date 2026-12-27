@@ -733,6 +733,7 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             }
             for ev in std::mem::take(&mut game.events) {
                 game.hud.panels.log_event(&gui, &game.world, &ev);
+                game.hud.panels.voices.clear();
                 match ev {
                     Event::Message(m) => {
                         let now = game.world.now();
@@ -2099,6 +2100,12 @@ impl App {
                 }
                 for ev in events {
                     gm.hud.panels.log_event(&self.gui, &gm.world, &ev);
+                    for key in std::mem::take(&mut gm.hud.panels.voices) {
+                        if let Some(a) = &self.audio {
+                            let ws = &mut gm.sound;
+                            a.engine(|e| ws.voice(e, &key));
+                        }
+                    }
                     match ev {
                         Event::Message(key) => {
                             let now = gm.world.now();
