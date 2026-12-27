@@ -17,7 +17,7 @@ const cls = (o) => { try { const vt = o.readPointer(); if (vt.compare(ptr(0x4000
 function sstr(p) {
   try {
     const n = p.add(0x14).readU32(), cap = p.add(0x18).readU32();
-    if (n > cap || n > 400 || cap < 15) return null;
+    if (n > cap || n > 4000 || cap < 15) return null;
     return (cap >= 16 ? p.add(4).readPointer() : p.add(4)).readUtf8String(n);
   } catch (e) { return null; }
 }
@@ -38,7 +38,7 @@ function kids(o) {
 // std::string name; returns the id, registering unknown names). Each
 // property object's RTTI names its value type.
 const RAW = false;
-const NAMES = ['caption', 'text', 'visible', 'enabled', 'left', 'top', 'width', 'height', 'value', 'max_value', 'checked', 'active', 'hint', 'texture', 'font', 'font_color', 'align', 'name', 'state', 'selected', 'count', 'progress', 'tabOrder'];
+const NAMES = ['caption', 'text', 'visible', 'enabled', 'left', 'top', 'width', 'height', 'value', 'max_value', 'checked', 'active', 'hint', 'texture', 'font', 'font_color', 'align', 'name', 'state', 'selected', 'count', 'progress'];
 const msvcp = Process.getModuleByName('MSVCP80.dll');
 const strCtor = new NativeFunction(msvcp.getExportByName('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
 const propId = new NativeFunction(ptr(0x77bff0), 'int', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
@@ -49,14 +49,16 @@ function loadIds() {
     try { const s = Memory.alloc(0x20); strCtor(s, Memory.allocUtf8String(nm)); ids[propId(ptr(0xb43c44), s)] = nm; } catch (e) {}
   }
 }
-function pval(po) {
-  const c = cls(po) || '';
+// Property objects carry no RTTI [R run 17976]: ints at +4 (left, top,
+// width and height match the .gui files), bools as a byte at +8 (visible),
+// strings as a std::string at +0x10 (caption "#uiStdAccept" etc.).
+const STRS = new Set(['caption', 'text', 'hint', 'font', 'font_color', 'texture', 'state', 'name', 'align']);
+const BOOLS = new Set(['visible', 'enabled', 'checked', 'active', 'selected']);
+function pval(po, nm) {
   try {
-    if (/basic_string|string/.test(c)) return sstr(po.add(4));
-    if (/_N@|bool/.test(c)) return !!po.add(4).readU8();
-    if (/M@|float/.test(c)) return po.add(4).readFloat();
-    if (/H@|int/.test(c)) return po.add(4).readS32();
-    return { t: c.replace(/^\.\?AV/, ''), raw: po.add(4).readS32() };
+    if (STRS.has(nm)) return sstr(po.add(0x10));
+    if (BOOLS.has(nm)) return po.add(8).readU8();
+    return po.add(4).readS32();
   } catch (e) { return null; }
 }
 function props(o) {
@@ -66,7 +68,7 @@ function props(o) {
     if (t.isNull()) return r;
     for (const id in ids) {
       const po = t.add(4 * id).readPointer();
-      if (!po.isNull()) r[ids[id]] = pval(po);
+      if (!po.isNull()) r[ids[id]] = pval(po, ids[id]);
     }
   } catch (e) { r.err = String(e); }
   return r;
@@ -116,6 +118,10 @@ function dump(label) {
     nodes++;
     const c = cls(o);
     const n = { a: o.toString(), cls: c ? c.replace(/^\.\?AV|@@$/g, '') : null, name: sstr(o.add(4)), p: c && /@GUI@@$/.test(c) ? props(o) : undefined };
+    // GUI::Label (ctor 0x7c9460) keeps the shown, localized text as a
+    // std::string at +0x1870 and its alignment at +0x1834 [R run 17976:
+    // the quest log's "Quest Log", "Eliminate the Threat", "Active"].
+    if (c && /Label@GUI@@$/.test(c)) { n.text = sstr(o.add(0x1870)); n.align = sstr(o.add(0x1834)); }
     if (RAW) raw[n.a] = { self: hex(o, 0xa0) };
     if (d < 40 && nodes < 8000) { const k = kids(o); if (k.length) n.kids = k.map((x) => walk(x, d + 1)); }
     return n;
@@ -124,8 +130,8 @@ function dump(label) {
   // crawl): GAME_WINDOW is not reached through the top window's fields.
   const m = /\sroots=(\S+)/.exec(label);
   if (m) for (const x of m[1].split(',')) roots.set(ptr(x).toString(), ptr(x));
-  if (!cachedRoots || cachedTop !== top.toString()) { cachedRoots = deepRoots(top); cachedTop = top.toString(); }
-  for (const r of cachedRoots) roots.set(r.toString(), r);
+  if (!m && (!cachedRoots || cachedTop !== top.toString())) { cachedRoots = deepRoots(top); cachedTop = top.toString(); }
+  if (!m) for (const r of cachedRoots) roots.set(r.toString(), r);
   const out = [...roots.values()].map((r) => walk(r, 0));
   const f = new File(DIR + '/m2oracle-' + Process.id + '-gtree.jsonl', 'a');
   f.write(JSON.stringify({ label, now: Date.now(), top: cls(top), nodes, roots: out, raw }) + '\n'); f.close();
