@@ -4468,3 +4468,76 @@ fn install_elves_take_experience_500_as_run_21() {
         assert_eq!((lvl, exp), (4, 52.0), "level and experience left");
     }
 }
+
+// r25-24984 (11_tutorial): `gui.lock_item` locks the ten buttons from
+// mission_started at 56 ms (SC 0x6dc330) [R].
+#[test]
+fn install_tutorial_locks_buttons_at_start_as_run_25() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/11_tutorial", 0.0, 1).unwrap();
+    for _ in 0..4 {
+        w.quant(TICK_MS);
+    }
+    let l = &w.script.gui_locked;
+    assert_eq!(l.len(), 10, "{l:?}");
+    assert!(l.contains("~BUT_BUILD_GUILD_HOUSE") && l.contains("but_create_flag"), "{l:?}");
+}
+
+// r44-14804 (44_demon_king): `player.regal_artefact` regal_crown comes at
+// 1109 ms, after mission_started's delay 1, with the camera trajectory and
+// the advisor not holding the script (SC 0x6dd0c0) [R].
+#[test]
+fn install_demon_king_gets_regal_crown_as_run_44() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/44_demon_king", 0.0, 1).unwrap();
+    let has = |w: &World| w.player.and_then(|k| w.script.regal.get(&k)).is_some_and(|l| l.iter().any(|a| a == "regal_crown"));
+    while !has(&w) && w.now() < 5_000 {
+        w.quant(TICK_MS);
+    }
+    assert!((1_000..=1_300).contains(&w.now()), "regal_crown at {} ms", w.now());
+}
+
+// r28b-15024 (33_lich): with the mirrors (tags N_lich_portal) gone, each
+// double_N_dies spawns lose_fx at its double (scene.dll eAtom_eEntitySpawn
+// 0x100ebb60 -> 0x100eb600, position = script entity +0x54) and deletes the
+// double after delay 1 (game: 6 lose_fx, doubles gone 1.24 s later) [R].
+#[test]
+fn install_lich_doubles_spawn_lose_fx_as_run_28b() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/33_lich", 0.0, 1).unwrap();
+    while w.ents.values().filter(|e| e.alive && e.def.name == "boss_lich_double").count() < 5 && w.now() < 30_000 {
+        w.quant(TICK_MS);
+    }
+    let doubles: Vec<(Id, V2)> = w.ents.values().filter(|e| e.alive && e.def.name == "boss_lich_double").map(|e| (e.id, e.pos)).collect();
+    assert!(doubles.len() >= 5, "{} doubles", doubles.len());
+    let mirrors: Vec<Id> = w.ents.values().filter(|e| e.alive && e.def.name == "unique_lich_mirror").map(|e| e.id).collect();
+    assert!(!mirrors.is_empty());
+    for m in mirrors {
+        w.kill(m, None);
+    }
+    w.events.clear();
+    let t0 = w.now();
+    let mut fx = Vec::new();
+    let mut gone = None;
+    while w.now() < t0 + 5_000 {
+        w.quant(TICK_MS);
+        let now = w.now();
+        for ev in w.events.drain(..) {
+            if let Event::Script(mstate::ScriptFx::SpawnFx { name, at }) = ev {
+                if name == "lose_fx" {
+                    fx.push((now, at));
+                }
+            }
+        }
+        if gone.is_none() && doubles.iter().all(|(id, _)| !w.ents.get(id).is_some_and(|e| e.alive)) {
+            gone = Some(w.now());
+        }
+    }
+    assert_eq!(fx.len(), doubles.len(), "one lose_fx per double");
+    for (_, at) in &doubles {
+        assert!(fx.iter().any(|(_, p)| (p.x - at.x).abs() < 3.0 && (p.y - at.y).abs() < 3.0), "lose_fx at the double {at:?}: {fx:?}");
+    }
+    let (t_fx, _) = fx[0];
+    let gone = gone.expect("the doubles are deleted");
+    assert!((800..=1_600).contains(&(gone - t_fx)), "deleted {} ms after the fx", gone - t_fx);
+}
