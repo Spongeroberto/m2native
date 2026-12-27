@@ -19,6 +19,8 @@ use crate::world::World;
 pub struct QuestRow {
     /// Index into the mission's quests.
     pub index: usize,
+    /// The game time the quest launched (ms).
+    pub launched: i64,
     pub main: bool,
     pub title: String,
     pub description: String,
@@ -35,11 +37,12 @@ pub struct QuestRow {
 /// entities with the tag, units only while alive [O].
 pub fn remain(w: &World, d: &m2_game::mission::QuestData, launched: Option<i64>) -> Option<f32> {
     match d.counter_type.as_str() {
-        "tags" | "tag" => {
-            let n = w.ents.values().filter(|e| crate::world::script::has_tag(e, &d.tag) && (!e.is_unit() || e.alive)).count() as f32;
-            let c = d.count as f32;
-            Some((c - n).clamp(0.0, c.max(0.0)))
-        }
+        // 0x609b60 calls the counter's vfunc +0xc before reading it; for
+        // TagsScriptCounter that is 0x705bf0, which sets count to twice the
+        // current value, so the remaining value shown is the current count
+        // of tagged entities whatever the script's `count` [O]. Run 10
+        // showed 3 ogre dens left with `{count 0}` [R].
+        "tags" | "tag" => Some(w.ents.values().filter(|e| crate::world::script::has_tag(e, &d.tag) && (!e.is_unit() || e.alive)).count() as f32),
         // RawScriptCounter (0x706a00; current as the raw counter term,
         // 0x7071f0 / 0x706bf0): the kingdom's living entities of the raws
         // plus those ordered at its buildings [O].
@@ -78,8 +81,12 @@ pub fn status(s: QuestState) -> (&'static str, &'static str, &'static str) {
 }
 
 /// The quests the log lists (0x60a5e0): launched, not hidden, the
-/// player's (no kingdom named, or the player's), active first, then in
-/// script order.
+/// player's (no kingdom named, or the player's), sorted by 0x60ba80
+/// (comparator in 0x60b8e0): active quests first, the latest launched
+/// first (quest +0xf4, the game time 0x668ab0 stores at launch); then
+/// failed before complete; ties keep script order (the insertion sort is
+/// stable for the few quests a mission has) [O]. Run 10 listed Ogres'
+/// Dens (launched later) above Speak with the Mage [R].
 pub fn rows(w: &World) -> Vec<QuestRow> {
     let player = w.player.and_then(|k| w.kingdoms.list.get(k)).map(|k| k.name.to_ascii_lowercase());
     let mut v: Vec<QuestRow> = w
@@ -90,9 +97,14 @@ pub fn rows(w: &World) -> Vec<QuestRow> {
         .zip(&w.mission.quests)
         .enumerate()
         .filter(|(_, (q, r))| r.launched && !r.disabled && (q.data.kingdom.trim().is_empty() || player.as_deref() == Some(&q.data.kingdom.trim().to_ascii_lowercase())))
-        .map(|(i, (q, r))| QuestRow { index: i, main: q.data.main, title: q.data.title.clone(), description: q.data.description.clone(), counter_text: q.data.counter_text.clone(), state: r.state, remain: remain(w, &q.data, r.launched_ms) })
+        .map(|(i, (q, r))| QuestRow { index: i, launched: r.launched_ms.unwrap_or(0), main: q.data.main, title: q.data.title.clone(), description: q.data.description.clone(), counter_text: q.data.counter_text.clone(), state: r.state, remain: remain(w, &q.data, r.launched_ms) })
         .collect();
-    v.sort_by_key(|r| (r.state != QuestState::Active, r.index));
+    let rank = |s: QuestState| match s {
+        QuestState::Active => 0,
+        QuestState::Defeat => 1,
+        QuestState::Victory => 2,
+    };
+    v.sort_by_key(|r| (rank(r.state), if r.state == QuestState::Active { std::cmp::Reverse(r.launched) } else { std::cmp::Reverse(0) }));
     v
 }
 
@@ -105,8 +117,13 @@ pub struct QuestLog {
 impl QuestLog {
     pub fn new(w: &World) -> QuestLog {
         let rows = rows(w);
-        // The first main quest is picked when the window opens [I].
-        let sel = rows.iter().position(|r| r.main).or((!rows.is_empty()).then_some(0));
+        // On open 0x60ada0 clears the right side and 0x60a5e0 fills both
+        // lists; the row that ends up picked (QuestSelectAction 0x60a410
+        // → 0x609b60) is the first additional quest, or the first main
+        // quest when there are no additional ones: runs 9 and 10 in
+        // single_01 picked Speak with the Mage / Ogres' Dens over the main
+        // Archers' Hideouts, 13_giant_ogre (main only) its main quest [R].
+        let sel = rows.iter().position(|r| !r.main).or_else(|| rows.iter().position(|r| r.main));
         QuestLog { rows, sel }
     }
 
@@ -192,6 +209,22 @@ impl QuestLog {
 mod tests {
     use super::*;
 
+    /// The game's Label keeps the text with its markup parsed away
+    /// (+0x1870); the port keeps the tags for its renderer.
+    fn plain(t: &str) -> String {
+        let mut o = String::new();
+        let mut tag = false;
+        for ch in t.chars() {
+            match ch {
+                '<' => tag = true,
+                '>' => tag = false,
+                c if !tag => o.push(c),
+                _ => {}
+            }
+        }
+        o
+    }
+
     #[test]
     fn install_quest_log_lists_the_launched_quests() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -259,6 +292,76 @@ mod tests {
             cap("select_quest_description"),
             "You must deal with an ogre ravaging the local villages and towns. To give yourself time to prepare for battle, do not wake the monster while it still slumbers."
         );
+    }
+
+    /// The real quest log in single_01 after the ogre trigger [R run 10,
+    /// pid 44072, record_guitree.js "questlog"]: main "Destroy all the
+    /// Archers' Hideouts"; additional "Destroy all the Ogres' Dens" (the
+    /// later launch) above "Speak with the Mage"; the first additional row
+    /// picked, its counter "Left to destroy:" with 3 dens left.
+    #[test]
+    fn install_quest_log_matches_run_10() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        for _ in 0..40 {
+            w.quant(crate::world::TICK_MS);
+        }
+        let find = |w: &World, n: &str| w.mission.script.quests.iter().position(|q| q.data.title == n).unwrap();
+        let (mage, ogre) = (find(&w, "#sg01_Quest3_name"), find(&w, "#sg01_Quest1_name"));
+        let now = w.now();
+        for (i, t) in [(mage, now), (ogre, now + 5000)] {
+            // ogre_near_castle enables the commented-out ogre quest
+            // ("Update quest" enabled on) and launches both.
+            w.mission.quests[i].disabled = false;
+            w.mission.quests[i].launched = true;
+            w.mission.quests[i].launched_ms = Some(t);
+        }
+        let q = QuestLog::new(&w);
+        let titles = |main: bool| q.rows.iter().filter(|r| r.main == main).map(|r| plain(gui.loc.resolve(&r.title))).collect::<Vec<_>>();
+        assert_eq!(titles(true), ["Destroy all the Archers' Hideouts"]);
+        assert_eq!(titles(false), ["Destroy all the Ogres' Dens", "Speak with the Mage"]);
+        let mut win = gui.window(&vfs, "QUEST_LOG").unwrap();
+        win.layout(1280, 725);
+        q.fill(&mut win, &gui, &vfs);
+        win.layout(1280, 725);
+        let cap = |n: &str| plain(&win.root.find(n).unwrap().props.str("caption"));
+        assert_eq!(cap("select_quest_name"), "Destroy all the Ogres' Dens");
+        assert_eq!(cap("quest_status"), "Active");
+        assert_eq!(cap("counter_text_s"), "Left to destroy:");
+        let dens = w.ents.values().filter(|e| crate::world::script::has_tag(e, "ogre_cave")).count();
+        assert_eq!(cap("counter_remain_s"), dens.to_string());
+        assert_eq!(dens, 3, "run 10 showed 3 dens left");
+        // The game's rectangles at 1280x725 [R run 10]. The game also
+        // shrinks a ControlsList's height to its rows (LIST_mainquest 55,
+        // LIST_quest 115; the layout says 175): not done by the port, see
+        // docs/gaps.md (quest log row).
+        let r = |n: &str| {
+            let c = win.root.find(n).unwrap().client;
+            (c.x, c.y, c.w, c.h)
+        };
+        for (n, want) in [
+            ("panel_central_win", (240, 97, 800, 530)),
+            ("select_quest_name", (650, 137, 380, 50)),
+            ("quest_status", (670, 219, 200, 24)),
+            ("counter_text_s", (670, 247, 260, 30)),
+            ("counter_remain_s", (870, 247, 100, 24)),
+            ("select_quest_description", (660, 277, 360, 270)),
+        ] {
+            assert_eq!(r(n), want, "{n}");
+        }
+        let m = r("LIST_mainquest");
+        assert_eq!((m.0, m.1), (260, 157));
+        // ButtonWithText: the game's text child is the client area.
+        let close = win.root.find("but_close").unwrap().client;
+        assert_eq!((close.x, close.y, close.w, close.h), (565, 577, 150, 25), "but_close");
+        let rows = |l: &str| {
+            let list = win.root.find(l).unwrap();
+            list.children.iter().filter(|c| c.visible() && c.name.starts_with("item") && c.name[4..].parse::<usize>().is_ok()).map(|c| (c.client.x, c.client.y, c.client.w, c.client.h)).collect::<Vec<_>>()
+        };
+        assert_eq!(rows("LIST_mainquest"), [(260, 157, 330, 55)]);
+        assert_eq!(rows("LIST_quest"), [(260, 377, 330, 55), (260, 437, 330, 55)]);
     }
 
     #[test]
