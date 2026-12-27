@@ -4373,3 +4373,37 @@ fn install_dragon_arrival_matches_run_18() {
     let d = dragon(&w).map(|id| w.ents[&id].pos).unwrap();
     assert!(d.x > 28.0 && d.x < 35.0, "the straight route north, at {d:?}");
 }
+
+/// The script's Attack entity starts the dragon's AttackEntityTask with the
+/// Attacker at status 4 (0x52b9a0), so its walk starts one behaviour update
+/// later (0x50c790), not in the order's own update [O; R r19-11452: task at
+/// 20,359 ms, PursueTask and its walk at 20,867 ms at game speed 4, where
+/// m2AIFix1 makes the update period 0.4 s: the "stand" of runs 18 and 19].
+/// The walk to the castle's force point then runs on without a re-plan
+/// (PursueTask 0x5080e0 re-plans only when the goal moves) [O].
+#[test]
+fn install_dragon_walk_starts_one_update_after_the_attack() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/23_nervous_dragon", 0.0, 1).unwrap();
+    let dragon = |w: &World| w.ents.values().find(|e| e.tags.iter().any(|t| t == "big_dragon")).map(|e| e.id);
+    let fight = |w: &World, id: Id| w.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).and_then(|t| t.fight.clone());
+    let (mut start, mut walk, mut starts) = (None, None, std::collections::BTreeSet::new());
+    for _ in 0..(30 * 1000 / TICK_MS) {
+        w.quant(TICK_MS);
+        let Some(id) = dragon(&w) else { continue };
+        let Some(f) = fight(&w, id) else { continue };
+        if start.is_none() {
+            start = Some(w.now());
+            assert!(f.walk.is_none(), "no walk in the order's own update");
+        }
+        if f.walk.is_some() {
+            walk.get_or_insert(w.now());
+            starts.insert(f.repath);
+        }
+    }
+    let (start, walk) = (start.expect("the dragon attacks"), walk.expect("the dragon walks"));
+    let period = m2_game::behaviour::num::update_delay_ms(0.1, Some(1.0));
+    assert!(walk > start && walk - start <= period + TICK_MS as i64, "walk at {walk} ms, task at {start} ms");
+    eprintln!("dragon: task {start} ms, walk {walk} ms, walk starts {starts:?}");
+    assert_eq!(starts.len(), 1, "one walk start for the castle's force point: {starts:?}");
+}
