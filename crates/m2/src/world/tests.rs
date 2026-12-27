@@ -4798,3 +4798,32 @@ fn install_tutorial_hire_and_research_times_as_run_45() {
     let spell = wait(&mut w, "research_spell", t0);
     assert!((14_100..=16_600).contains(&spell), "research_spell won {spell} ms after the invent");
 }
+
+/// During a speed ramp (an original save's load: eQuantControl::Load
+/// 0x100ca1a0 BeginSpeed(S, 20)) the behaviour re-arms with k = the ramp's
+/// target, `eQuantControl::Speed` (scene.dll 0x100c9af0), not the ramped
+/// quant speed [O]; at speed 4 that is 400 ms [R r46b-24824].
+#[test]
+fn install_behaviour_delay_uses_the_speed_ramps_target() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+    for _ in 0..(3_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    w.clock.begin_speed(7, 4.0, 20.0);
+    let mut seen = 0;
+    for _ in 0..5 {
+        let before: HashMap<Id, i64> = w.ents.iter().filter_map(|(&id, e)| e.beh.as_ref().map(|b| (id, b.update_timer))).collect();
+        w.quant(TICK_MS);
+        assert!(w.clock.speed < 4.0, "still ramping at {}", w.clock.speed);
+        let now = w.now();
+        for (id, e) in &w.ents {
+            let Some(b) = e.beh.as_ref() else { continue };
+            if before.get(id).is_some_and(|&t| t != b.update_timer && t != 0) {
+                assert_eq!(b.update_timer - now, 400, "re-armed during the ramp");
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 0, "no behaviour re-armed during the ramp");
+}
