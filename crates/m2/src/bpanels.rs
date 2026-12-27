@@ -1048,6 +1048,33 @@ mod tests {
         assert!(pool.is_empty());
         assert_eq!(lead, [(394, 277, 54, 60)]);
         assert_eq!(list.3, 60, "an emptied list keeps its size");
+        // Three heroes [R run r14-47288, 23_nervous_dragon, "party4" /
+        // "party5"]: three pool rows 62 apart; Rnd makes the first the
+        // leader and the other two fill party_selected_LIST2 (456 and 518,
+        // the list 116 wide), "Sire, it will cost $500", Ok and Clear on.
+        let tavern2 = w.spawn_building_at("tavern", V2::new(at.x + 18.0, at.y - 18.0), V2::new(1.0, 0.0), k).unwrap();
+        w.ents.get_mut(&tavern2).unwrap().in_build = false;
+        assert!(w.gather_party(tavern2));
+        p.open_party(tavern2);
+        let t2 = w.ents[&tavern2].pos;
+        for i in 0..3 {
+            let h = w.spawn_unit_at("hero_warrior", V2::new(t2.x + 4.0 + i as f32, t2.y - 6.0), k, None).unwrap();
+            w.heroes.builders.get_mut(&tavern2).unwrap().heroes.push(Some(h));
+        }
+        let (hint, buttons, pool, _, _) = look(&mut p, &w, &mut win);
+        assert_eq!(hint, "Choose the party leader from the upper list (click on the hero icon).");
+        assert_eq!(buttons, (false, true, false));
+        assert_eq!(pool, [(332, 127, 54, 60), (394, 127, 54, 60), (456, 127, 54, 60)]);
+        assert_eq!(w.random_fill_party(tavern2), 3);
+        let (hint, buttons, pool, lead, _) = look(&mut p, &w, &mut win);
+        assert_eq!(hint, "Sire, it will cost $500");
+        assert_eq!(buttons, (true, false, true));
+        assert!(pool.is_empty());
+        assert_eq!(lead, [(394, 277, 54, 60)]);
+        let l2 = win.root.find("party_selected_LIST2").unwrap();
+        let rows2: Vec<_> = l2.children.iter().filter(|x| x.visible() && x.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok())).map(|x| (x.client.x, x.client.y, x.client.w, x.client.h)).collect();
+        assert_eq!(rows2, [(456, 277, 54, 60), (518, 277, 54, 60)]);
+        assert_eq!((l2.client.x, l2.client.y, l2.client.w, l2.client.h), (456, 277, 116, 60));
     }
 
     /// The real Hall of Lords list at 1280x725 [R run lords13-6436,
