@@ -429,6 +429,40 @@ try {
     },
   });
 } catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'MainStorage', e: String(e) }) + '\n'); }
+// The path storage (xSpatial::PathStorage, scene 0x10109580; what
+// IsPositionBlocked's area cost queries, eAreaCostIntegrator 0x100ef220)
+// in full, at its first filled quant and at the first quants from 5.0 and
+// 5.2 s (before and after the houses let their peasants out) ('ps': leaf,
+// area, entity, entity name, category (+0xc), mask (+0x10), the area's
+// words +0x14..+0x20, the bound's vtable and its first 10 floats).
+try {
+  const ps = new NativeFunction(Process.getModuleByName('scene.dll').getExportByName('?PathStorage@xSpatial@@YAAAVeStorage@1@XZ'), 'pointer', []);
+  const pname = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
+  const marks = [0, 5000, 5200];
+  Interceptor.attach(nq, {
+    onLeave() {
+      const tn = now();
+      if (tn < 0 || !marks.length || tn < marks[0]) return;
+      try {
+        const t = ps().add(4);
+        const lvl = t.add(0x14).readS32(), n = 1 << lvl, leaves = t.add(0x20).readPointer();
+        const rows = [];
+        for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+          const l = leaves.add((n * y + x) * 0x10);
+          for (let p = l.add(4).readPointer(), e = l.add(8).readPointer(); !p.isNull() && p.compare(e) < 0; p = p.add(8)) {
+            const a = p.add(4).readPointer(), ent = a.add(8).readPointer(), b = a.add(4).readPointer();
+            const w = []; for (let k = 0x14; k <= 0x20; k += 4) w.push(a.add(k).readU32());
+            const f = []; for (let k = 1; k <= 10; k++) f.push(b.add(4 * k).readFloat());
+            rows.push([x, y, a.toString(), ent.toString(), ent.isNull() ? null : pname(ent), a.add(0xc).readU32(), a.add(0x10).readU32(), w, b.readPointer().toString(), f]);
+          }
+        }
+        if (!rows.length) return;
+        while (marks.length && tn >= marks[0]) marks.shift();
+        out.write(JSON.stringify({ ev: 'ps', t: tn, root: [t.add(4).readFloat(), t.add(8).readFloat(), t.add(0xc).readFloat(), t.add(0x10).readFloat()], lvl, rows }) + '\n');
+      } catch (e) { marks.length = 0; out.write(JSON.stringify({ ev: 'err', at: 'pathstorage', e: String(e) }) + '\n'); }
+    },
+  });
+} catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'PathStorage', e: String(e) }) + '\n'); }
 const ST_UNTIL2 = 40000;
 // Each boundary rebuild of a named unit to 40 s ('bn', scene.dll
 // eZones::ConstructBoundary(box) 0x100978f0): the time, the entity, its name

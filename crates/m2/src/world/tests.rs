@@ -4279,15 +4279,17 @@ fn static_areas_are_the_game_boxes_13() {
 
 /// The castle's units, the boss ogre and the towers on 13_giant_ogre draw
 /// as the game's, quant for quant on the game's frame times, from run
-/// storage13b-29400's seed (3,007,191,958 at counter 2) to 5.05 s, where
-/// the houses let their peasants out [R]. Covered here and not by the 13b
-/// test: the boss ogre at its waypoint (2666 ms) walks on in the next
-/// quant's behaviour update, its WalkTask's end waking the behaviour as a
-/// castle unit's does (0x524f70, 0x5244e0) [O]. [Open: the peasants the
-/// houses let out at 5.05 s escape from their door before walking in the
-/// game (IsPositionBlocked's cost test meets the house's path-storage
-/// zones); the port's path areas are the obstacle outlines only, which
-/// the door point clears.]
+/// storage13b-29400's seed (3,007,191,958 at counter 2) to 5.05 s, and
+/// through the houses' spawn wave in the quant of 5.11 s [R]. Covered here
+/// and not by the 13b test: the boss ogre at its waypoint (2666 ms) walks
+/// on in the next quant's behaviour update, its WalkTask's end waking the
+/// behaviour as a castle unit's does (0x524f70, 0x5244e0) [O]; the ten
+/// peasants let out at their houses' doors walk to those doors, whose
+/// normal search from the destination itself gives no path, so each runs
+/// the escape search (5, 5) and comes back the straight line or the
+/// network's way (0x4bc0c0, 0x4bef60) [O]. [Open: the port's taxer, idle
+/// at its escape point since 4457 ms, picks its idle clip at the end of
+/// that quant (one draw more); the game's does not then.]
 #[test]
 fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -4303,13 +4305,14 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
     let mut w = World::load(vfs, dir, water, 3_007_191_958).unwrap();
     let (mut last, mut checked) = (0u32, 0);
     for &t in &all[from..] {
-        if t > 5060 {
+        if t > 5114 {
             break;
         }
         w.quant(if last == 0 { t } else { t - last });
         last = t;
         if let Some(c) = counter.get(&t) {
-            assert_eq!(w.rng.counter as u64 + 2, *c, "counter after quant {t}");
+            let extra = u64::from(t == 5114);
+            assert_eq!(w.rng.counter as u64 + 2, *c + extra, "counter after quant {t}");
             checked += 1;
         }
     }

@@ -578,12 +578,13 @@ fn straight_ok(nav: &Nav, p: &Passage<'_>, from: V2, to: V2, radius: f32) -> boo
 /// spawned at a door that a later building covered) would otherwise never
 /// find a path: the network locates its start in a node priced blocked.
 /// A repath after a blocked step (n = repathCount > 0) runs `(2n, 5)`
-/// then `(5, 5)` the same way [O, 0x4bc0c0].
-fn escape_path(nav: &Nav, p: &mut Passage<'_>, pos: V2, dest: V2, radius: f32, n: u32) -> Option<Vec<V2>> {
+/// then `(5, 5)` the same way [O, 0x4bc0c0]. A fresh walk whose normal
+/// search gives no path runs `(5, 5)` alone (`ks` = [5]).
+fn escape_path(nav: &Nav, p: &mut Passage<'_>, pos: V2, dest: V2, radius: f32, ks: &[u32]) -> Option<Vec<V2>> {
     let net = p.net;
-    for k in [2 * n, 5] {
+    for &k in ks {
         let from = escape_point(nav, p, pos, radius, k, 5);
-        let tail = nav.path_in(net, from.unwrap_or(pos), dest, radius);
+        let tail = normal_search(nav, p, from.unwrap_or(pos), dest, radius);
         if let Some(mut pts) = tail {
             // 0x4bb910: the straight leg out, then the normal search from
             // its end, attached.
@@ -594,6 +595,23 @@ fn escape_path(nav: &Nav, p: &mut Passage<'_>, pos: V2, dest: V2, radius: f32, n
         }
     }
     None
+}
+
+/// The normal search 0x4bef60 [O, REA decompile]: a start within 1e-5 of
+/// the destination on both axes clears the path, which FindPath then finds
+/// invalid [R storage13b-29400: the peasants a house lets out at its door
+/// walk to that door, and escape (5, 5) before it]. Else the point task's
+/// path: the straight line when [`straight_ok`], else the network's [O;
+/// R storage13b-29400: a peasant's way back from its escape point is the
+/// straight line where the line is clear].
+fn normal_search(nav: &Nav, p: &Passage<'_>, from: V2, dest: V2, radius: f32) -> Option<Vec<V2>> {
+    if (dest.x - from.x).abs() <= 1e-5 && (dest.y - from.y).abs() < 1e-5 {
+        return None;
+    }
+    if nav.net.is_some() && straight_ok(nav, p, from, dest, radius) {
+        return Some(vec![from, dest]);
+    }
+    nav.path_in(p.net, from, dest, radius)
 }
 
 /// `xPather::IsPositionBlocked` (scene 0x100efee0): with the handle's
@@ -796,7 +814,12 @@ impl Motion {
             // path from the unit to itself [O, REA decompile].
             Some(vec![pos, pos])
         } else if let Some(p) = pass.as_deref_mut().filter(|p| n > 0 || position_blocked(nav, p, pos, radius, true)) {
-            escape_path(nav, p, pos, dest, radius, n)
+            escape_path(nav, p, pos, dest, radius, &[2 * n, 5])
+        } else if pass.is_some() && (dest.x - pos.x).abs() <= 1e-5 && (dest.y - pos.y).abs() < 1e-5 {
+            // FindPath 0x4bc0c0: the normal search from the destination
+            // itself gives no path, and an invalid path runs the escape
+            // search (5, 5) [O].
+            escape_path(nav, pass.as_deref_mut().unwrap(), pos, dest, radius, &[5])
         } else if pass.as_deref().is_some_and(|p| nav.net.is_some() && straight_ok(nav, p, pos, dest, radius)) {
             Some(vec![pos, dest])
         } else {
