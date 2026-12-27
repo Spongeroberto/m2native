@@ -4247,3 +4247,32 @@ fn static_areas_are_the_game_boxes_single_01() {
         assert!(w.static_areas.iter().any(|p| (0..4).all(|k| (p.b[k] - g[k]).abs() < 1e-3)), "no port area for {g:?}");
     }
 }
+
+/// The same on 13_giant_ogre [R storage13b-29400, the storage's full dump at
+/// the first quant]: of the 2,236 areas of category bit 1 that are not
+/// units (trees, stones, buildings and their pieces), 2,235 are the port's
+/// within 1 mm; the other, a piece of the elves' guild
+/// (object38_l0_dust_guild_elf), is off by about 3 cm [U].
+#[test]
+fn static_areas_are_the_game_boxes_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/storage13b-29400/m2oracle-29400-loadsteps.jsonl") else { return };
+    let st: serde_json::Value = text.lines().filter(|l| l.starts_with("{\"ev\":\"st\"")).find_map(|l| serde_json::from_str(l).ok()).unwrap();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs.clone(), dir, water, 3_007_191_958).unwrap();
+    let (mut n, mut ok) = (0, 0);
+    for r in st["rows"].as_array().unwrap().iter().filter(|r| r[5].as_i64().is_some_and(|c| c & 1 == 1)) {
+        let name = r[4].as_str().unwrap_or("");
+        if w.defs.get(&vfs, name).is_some_and(|d| d.is_unit()) {
+            continue;
+        }
+        let g: Vec<f32> = r[7][1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+        n += 1;
+        if w.static_areas.iter().any(|p| [g[0], g[1], g[3], g[4]].iter().enumerate().all(|(k, v)| (p.b[k] - v).abs() < 1e-3)) {
+            ok += 1;
+        }
+    }
+    assert_eq!((ok, n), (2235, 2236));
+}

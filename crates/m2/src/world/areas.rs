@@ -36,15 +36,25 @@ fn relative(e: &m2_world::Entity, d: &DefData) -> m2_world::Entity {
     e
 }
 
-/// The bounds (min x, min y, max x, max y) of `pts` through `m`, or the
-/// matrix's position with no points.
+/// The bounds (min x, min y, max x, max y) through `m` of the box of `pts`
+/// (the entity's points in its own frame), or the matrix's position with
+/// no points: the game boxes the points first and then moves the box's
+/// eight corners [R storage13b-29400: a rotated cylinder piece and the
+/// trees, whose boxes the points themselves miss by up to 5 cm].
 pub fn bounds(pts: &[[f32; 3]], m: &Matrix34) -> [f32; 4] {
     if pts.is_empty() {
         return [m.pos[0], m.pos[1], m.pos[0], m.pos[1]];
     }
-    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in pts {
-        let w = m.transform(*p);
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for i in 0..8 {
+        let w = m.transform([if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }]);
         b = [b[0].min(w[0]), b[1].min(w[1]), b[2].max(w[0]), b[3].max(w[1])];
     }
     b
