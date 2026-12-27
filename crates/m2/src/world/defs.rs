@@ -393,7 +393,12 @@ fn sel_volumes(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32) -> Vec<SelVolu
 /// - `{polyhedron "hex"}`: its vertices (ePolyhedron 0x10008390 walks the
 ///   vertex vector at +0x50) [O; I: that vector is the `VERT` chunk].
 pub fn boundary_points(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32) -> Vec<[f32; 3]> {
-    let world = sk.world();
+    boundary_points_posed(doc, sk, scale, &sk.world())
+}
+
+/// [`boundary_points`] with the skeleton's bones at `world` (model-space
+/// bone matrices of a pose, [`Skeleton::world_with`]).
+pub fn boundary_points_posed(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32, world: &[m2_world::Matrix34]) -> Vec<[f32; 3]> {
     let k = m2_world::Matrix34 { rows: [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]], pos: [0.0; 3] };
     let mut out = Vec::new();
     for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {

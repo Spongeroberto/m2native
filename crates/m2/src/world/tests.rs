@@ -4276,3 +4276,42 @@ fn static_areas_are_the_game_boxes_13() {
     }
     assert_eq!((ok, n), (2235, 2236));
 }
+
+/// The castle's units, the boss ogre and the towers on 13_giant_ogre draw
+/// as the game's, quant for quant on the game's frame times, from run
+/// storage13b-29400's seed (3,007,191,958 at counter 2) to 5.05 s, where
+/// the houses let their peasants out [R]. Covered here and not by the 13b
+/// test: the boss ogre at its waypoint (2666 ms) walks on in the next
+/// quant's behaviour update, its WalkTask's end waking the behaviour as a
+/// castle unit's does (0x524f70, 0x5244e0) [O]. [Open: the peasants the
+/// houses let out at 5.05 s escape from their door before walking in the
+/// game (IsPositionBlocked's cost test meets the house's path-storage
+/// zones); the port's path areas are the obstacle outlines only, which
+/// the door point clears.]
+#[test]
+fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/storage13b-29400/m2oracle-29400-loadsteps.jsonl") else { return };
+    let evs: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let all: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
+    // The menu's quants come first; the mission's clock starts again.
+    let from = (1..all.len()).rev().find(|&k| all[k] < all[k - 1]).unwrap_or(0);
+    let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 3_007_191_958).unwrap();
+    let (mut last, mut checked) = (0u32, 0);
+    for &t in &all[from..] {
+        if t > 5060 {
+            break;
+        }
+        w.quant(if last == 0 { t } else { t - last });
+        last = t;
+        if let Some(c) = counter.get(&t) {
+            assert_eq!(w.rng.counter as u64 + 2, *c, "counter after quant {t}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 70, "{checked} quants checked");
+}

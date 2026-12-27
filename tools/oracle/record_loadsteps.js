@@ -384,7 +384,7 @@ try {
   const ename = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
   const mat = (e) => { const f = []; for (let k = 0; k < 12; k++) f.push(e.add(0x30 + 4 * k).readFloat()); return f; };
   let dumped = false;
-  const ST_UNTIL = 15000;
+  const ST_UNTIL = 40000;
   const seen = new Map();
   let now_ = new Set();
   const walk = (units) => {
@@ -429,6 +429,41 @@ try {
     },
   });
 } catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'MainStorage', e: String(e) }) + '\n'); }
+const ST_UNTIL2 = 40000;
+// Each boundary rebuild of a named unit to 40 s ('bn', scene.dll
+// eZones::ConstructBoundary(box) 0x100978f0): the time, the entity, its name
+// and matrix, the box it leaves in its argument, and per volume (eVolumes
+// +0x24..+0x28, GetBoundaryPoints 0x10091ce0) the volume's local matrix
+// (*(+0xc) + 0x50), its bone's matrix (*(+0x18) + 0x3c), the bone's version
+// (+0x9c) and the frame it made (+0x20).
+try {
+  const scm = Process.getModuleByName('scene.dll');
+  const vols = new NativeFunction(scm.getExportByName('?Volumes@xEntity@@YAPAVeVolumes@1@PBVeEntity@1@@Z'), 'pointer', ['pointer']);
+  const cbx = scm.getExportByName('?ConstructBoundary@eZones@xEntity@@IAEXAAV?$eBoxGeneric@UVec3@@@xGeometry@@@Z');
+  const fl = (p, n) => { const f = []; for (let k = 0; k < n; k++) f.push(p.add(4 * k).readFloat()); return f; };
+  const nm = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
+  const UNITS = /^(guard_veteran|peasant_male|peasant_female|taxer|boss_ogre|hero_elf)$/;
+  Interceptor.attach(cbx, {
+    onEnter(args) { this.z = this.context.ecx; this.box = args[0]; },
+    onLeave() {
+      const tn = now();
+      if (tn < 0 || tn > ST_UNTIL2) return;
+      try {
+        const e = this.z.add(0x14).readPointer();
+        const n = nm(e);
+        if (!n || !UNITS.test(n)) return;
+        const vv = vols(e);
+        const vs = [];
+        for (let p = vv.add(0x24).readPointer(), q = vv.add(0x28).readPointer(); !p.equals(q); p = p.add(4)) {
+          const v = p.readPointer();
+          const bone = v.add(0x18).readPointer();
+          vs.push([fl(v.add(0xc).readPointer().add(0x50), 12), fl(bone.add(0x3c), 12), bone.add(0x9c).readU16(), fl(v.add(0x20), 12)]);
+        }
+        out.write(JSON.stringify({ ev: 'bn', t: tn, e: e.toString(), n, m: fl(e.add(0x30), 12), box: this.box.isNull() ? null : fl(this.box, 6), vs }) + '\n');
+      } catch (x) { out.write(JSON.stringify({ ev: 'err', at: 'bn', e: String(x) }) + '\n'); }
+    },
+  });
+} catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'ConstructBoundary', e: String(e) }) + '\n'); }
 out.write(JSON.stringify({ ev: 'sites', n: readers.length, bad, by }) + '\n');
 out.flush();
 send({ loadsteps: readers.length, bad: bad.length, by, counter: lastC, t: now() });

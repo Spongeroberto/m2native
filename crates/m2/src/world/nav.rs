@@ -579,9 +579,10 @@ fn straight_ok(nav: &Nav, p: &Passage<'_>, from: V2, to: V2, radius: f32) -> boo
 /// find a path: the network locates its start in a node priced blocked.
 /// A repath after a blocked step (n = repathCount > 0) runs `(2n, 5)`
 /// then `(5, 5)` the same way [O, 0x4bc0c0].
-fn escape_path(nav: &Nav, net: usize, pos: V2, dest: V2, radius: f32, n: u32, rng: &mut Lcg) -> Option<Vec<V2>> {
+fn escape_path(nav: &Nav, p: &mut Passage<'_>, pos: V2, dest: V2, radius: f32, n: u32) -> Option<Vec<V2>> {
+    let net = p.net;
     for k in [2 * n, 5] {
-        let from = escape_point(nav, net, pos, radius, k, 5, rng);
+        let from = escape_point(nav, p, pos, radius, k, 5);
         let tail = nav.path_in(net, from.unwrap_or(pos), dest, radius);
         if let Some(mut pts) = tail {
             // 0x4bb910: the straight leg out, then the normal search from
@@ -595,10 +596,33 @@ fn escape_path(nav: &Nav, net: usize, pos: V2, dest: V2, radius: f32, n: u32, rn
     None
 }
 
+/// `xPather::IsPositionBlocked` (scene 0x100efee0): with the handle's
+/// flag 2 (set by 0x421490, FindPath's start test) the network's own test
+/// first; then the point's zero-length linear path, blocked when its
+/// `EvaluateCost` (the areas the profile radius's capsule meets, then the
+/// terrain) is at least 100000 [O, REA decompile; R storage13b-29400: the
+/// peasants a house lets out at its door, 0.2 m outside its obstacle,
+/// escape before walking].
+fn position_blocked(nav: &Nav, p: &Passage<'_>, pos: V2, radius: f32, network_test: bool) -> bool {
+    if network_test && nav.blocked_in(p.net, pos) {
+        return true;
+    }
+    if nav.net.is_none() {
+        return false;
+    }
+    let area = nav.swept_area_cost(p.net, pos, pos, radius);
+    if area >= BLOCKED {
+        return true;
+    }
+    let (c, blocked, _) = m2_sim::cost::evaluate(p.grid, &p.tabs, pos, pos, area, PASSAGE_STEP);
+    blocked || c as f32 >= BLOCKED
+}
+
 /// 0x4bae00: up to `tries` points around `pos`, two synced draws each:
 /// distance `((x>>8)*2^-25 + 0.5) * 1.7^k * radius`, angle
-/// `(x>>8)*2pi/2^24`; the first one not blocked [O].
-fn escape_point(nav: &Nav, net: usize, pos: V2, radius: f32, k: u32, tries: u32, rng: &mut Lcg) -> Option<V2> {
+/// `(x>>8)*2pi/2^24`; the first one `IsPositionBlocked` passes, on the
+/// walk's own handle (no network test) [O].
+fn escape_point(nav: &Nav, p: &mut Passage<'_>, pos: V2, radius: f32, k: u32, tries: u32) -> Option<V2> {
     // 1.7^k by squaring, in f32.
     let (mut base, mut pow, mut e) = (1.7f32, 1.0f32, k);
     loop {
@@ -612,12 +636,12 @@ fn escape_point(nav: &Nav, net: usize, pos: V2, radius: f32, k: u32, tries: u32,
         base *= base;
     }
     for _ in 0..tries {
-        let d = ((rng.next_raw() >> 8) as f32 * 2.980_232_2e-8 + 0.5) * pow * radius;
-        let a = (rng.next_raw() >> 8) as f32 * 3.745_070_4e-7;
+        let d = ((p.rng.next_raw() >> 8) as f32 * 2.980_232_2e-8 + 0.5) * pow * radius;
+        let a = (p.rng.next_raw() >> 8) as f32 * 3.745_070_4e-7;
         let a = a as f64;
-        let p = V2::new(pos.x + (a.cos() as f32) * d, d * (a.sin() as f32) + pos.y);
-        if !nav.blocked_in(net, p) {
-            return Some(p);
+        let q = V2::new(pos.x + (a.cos() as f32) * d, d * (a.sin() as f32) + pos.y);
+        if !position_blocked(nav, p, q, radius, false) {
+            return Some(q);
         }
     }
     None
@@ -766,13 +790,13 @@ impl Motion {
         };
         let pts = if !dest_ok {
             None
-        } else if n == 0 && inside && !nav.blocked_in(net, pos) {
+        } else if n == 0 && inside && !pass.as_deref().map_or_else(|| nav.blocked_in(net, pos), |p| position_blocked(nav, p, pos, radius, true)) {
             // A walk to within `stop_dist` that starts inside that circle:
             // `eAreaInside::GetPath` (scene 0x101038d0) gives the linear
             // path from the unit to itself [O, REA decompile].
             Some(vec![pos, pos])
-        } else if let Some(p) = pass.as_deref_mut().filter(|_| n > 0 || nav.blocked_in(net, pos)) {
-            escape_path(nav, net, pos, dest, radius, n, p.rng)
+        } else if let Some(p) = pass.as_deref_mut().filter(|p| n > 0 || position_blocked(nav, p, pos, radius, true)) {
+            escape_path(nav, p, pos, dest, radius, n)
         } else if pass.as_deref().is_some_and(|p| nav.net.is_some() && straight_ok(nav, p, pos, dest, radius)) {
             Some(vec![pos, dest])
         } else {
