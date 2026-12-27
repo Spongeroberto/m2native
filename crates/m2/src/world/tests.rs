@@ -4322,3 +4322,54 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_storage13b() {
     }
     assert!(checked > 70, "{checked} quants checked");
 }
+
+/// 23_nervous_dragon's find_witch launches when the tagged boss_dragon's
+/// circle meets `atacking_zone` (trigger `dragon_is_near_castle`, Arrival,
+/// polled every 0.25 s, scene 0x100d4d90 [O]). The game's launch time moves
+/// from run to run (34.55 / 46.95 / 33.56 s of game time in runs 16-18; the
+/// time is game ms, NextQuant 0x100c9de0 adds the quant delta to +0x40
+/// [O]): the dragon's zone spawn, its Hunting wander before the attack and
+/// the route are random, the route through the BSP draws of the path
+/// network build (the game's own inputs of run 18 give the eastern or the
+/// northern route by the build seed alone [R r18-472, oracle_path]). What
+/// is fixed is checked here: the script's `Attack entity` comes at 20 s
+/// (`delay 15`, then `delay 5` in the while loop), the dragon walks at 5 m/s
+/// (mover.inc `{speed 5 5 5}`; perk_nervous_dragon_buff gives
+/// resistances only), and from where the game's dragon began its attack in
+/// run 18 ((36.58, -30.09) at 20.1 s, a straight route north) the quest
+/// launches as in the game (33,561 ms) [R r18-472 track]. The game's dragon
+/// stood about 0.75 s before walking off; the port's walks at once, so it
+/// launches about 1 s earlier [U].
+#[test]
+fn install_dragon_arrival_matches_run_18() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/23_nervous_dragon", 0.0, 1).unwrap();
+    let dragon = |w: &World| w.ents.values().find(|e| e.tags.iter().any(|t| t == "big_dragon")).map(|e| e.id);
+    let attacking = |w: &World, id: Id| w.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some());
+    let mut start = None;
+    let mut launch = None;
+    for _ in 0..(60 * 1000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if let (None, Some(id)) = (start, dragon(&w)) {
+            assert_eq!(w.ents[&id].unit.as_ref().unwrap().motion.foot.cur_speed, 5.0);
+            if attacking(&w, id) {
+                start = Some(w.now());
+                let e = w.ents.get_mut(&id).unwrap();
+                e.pos = V2::new(36.58, -30.09);
+                if let Some(f) = e.unit.as_mut().and_then(|u| u.task.as_mut()).and_then(|t| t.fight.as_mut()) {
+                    f.walk = None;
+                }
+            }
+        }
+        if w.events.iter().any(|e| matches!(e, Event::Quest { name, state: None, .. } if name == "find_witch")) {
+            launch = Some(w.now());
+            break;
+        }
+    }
+    let start = start.expect("the dragon attacks");
+    assert!((20_000..=20_100).contains(&start), "attack at {start} ms");
+    let launch = launch.expect("find_witch launches");
+    assert!((32_000..=33_561).contains(&launch), "find_witch at {launch} ms, the game's at 33,561 ms");
+    let d = dragon(&w).map(|id| w.ents[&id].pos).unwrap();
+    assert!(d.x > 28.0 && d.x < 35.0, "the straight route north, at {d:?}");
+}
