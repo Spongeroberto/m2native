@@ -751,6 +751,8 @@ pub fn production_icon(gui: &Gui, name: &str, research: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use m2_ui::Component;
+    use m2_sim::loco::V2;
 
     #[test]
     fn money_colour_and_selection_clamp() {
@@ -824,6 +826,74 @@ mod tests {
         assert_eq!(p.click(&w, "GraveyardResurrectHero", "BUT_holy_res", None, false), PanelAction::Command(Command::Resurrect { graveyard: gy, hero: a, kingdom: k as u8 }));
         p.click(&w, "GraveyardClose", "graveyard_close", None, false);
         assert!(p.graveyard.is_none());
+    }
+
+    /// The real graveyard and flag list in single_01 at 1280x725 [R run 11,
+    /// pid 41476, record_guitree.js "graveyard-gw", "flaglist-heroes"]:
+    /// four dead level-1 warriors at 200 each (green), the first row
+    /// picked; an explore flag with one warrior.
+    #[test]
+    fn install_graveyard_and_flag_list_match_run_11() {
+        let Some((gui, vfs, mut w)) = world() else { return };
+        let k = w.player.unwrap();
+        let at = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap().pos;
+        for _ in 0..4 {
+            let id = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+            assert!(w.bury_for_test(id));
+        }
+        let gy = w.ents.values().find(|e| e.def.grave && e.kingdom == Some(k)).map(|e| e.id).unwrap_or(castle_id(&w));
+        let mut p = BuildingPanels::default();
+        p.open_graveyard(gy);
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        p.update(&mut win, &gui, &vfs, &w, None);
+        win.layout(1280, 725);
+        let rect = |win: &Window, n: &str| {
+            let c = win.root.find(n).unwrap().client;
+            (c.x, c.y, c.w, c.h)
+        };
+        let cap = |c: &Component| c.props.str("caption").to_string();
+        let rows = |win: &Window, l: &str| win.root.find(l).unwrap().children.iter().filter(|c| c.visible() && c.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok())).cloned().collect::<Vec<_>>();
+        assert_eq!(rect(&win, "GRAVEYARD"), (181, 93, 385, 420));
+        assert_eq!(gui.loc.resolve(&cap(win.root.find("win_title_text").unwrap())), "Graveyard");
+        assert_eq!(gui.loc.resolve(&cap(win.root.find("user_action_LABEL").unwrap())), "Resurrect Hero");
+        assert_eq!(rect(&win, "BUT_holy_res"), (475, 453, 48, 48));
+        let gr = rows(&win, "greveyard_LIST");
+        assert_eq!(gr.len(), 4);
+        for (i, r) in gr.iter().enumerate() {
+            let y = 143 + 60 * i as i32;
+            assert_eq!((r.client.x, r.client.y, r.client.w, r.client.h), (186, y, 340, 55), "{}", r.name);
+            let f = |n: &str| r.find(n).map(|c| (cap(c), (c.client.x, c.client.y, c.client.w, c.client.h))).unwrap();
+            assert_eq!(f("obj_text"), ("1".into(), (195, y + 33, 46, 18)));
+            assert_eq!(f("obj_transfer_txt"), ("Resurrect".into(), (246, y + 32, 180, 20)));
+            assert_eq!(f("obj_transfer_capt"), ("<green>200</green>".into(), (416, y + 30, 100, 25)));
+            // "Sir <name> <epithet>", each in the hero-name font.
+            let (name, nr) = f("obj_name");
+            assert!(name.starts_with("<font face=\"minion_med_caption_c\" color = \"hname\">Sir</font> "), "{name}");
+            assert_eq!(nr, (246, y + 2, 280, 25));
+        }
+        // The picked first row: the game's item0s, the port's item_selected.
+        assert_eq!(rect(&win, "item_selected"), (191, 143, 330, 55));
+        // Flag list.
+        p.click(&w, "GraveyardClose", "graveyard_close", None, false);
+        let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        let f = w.place_flag(m2_game::targets::flags::FlagKind::Explore, V2::new(at.x + 20.0, at.y), None, 200.0).unwrap();
+        if let Some(fl) = w.flags.iter_mut().find(|x| x.id == f) {
+            fl.heroes.push(hero);
+        }
+        p.update(&mut win, &gui, &vfs, &w, Some(f));
+        win.layout(1280, 725);
+        assert_eq!(rect(&win, "FLAG_LIST"), (135, 96, 385, 420));
+        assert_eq!(cap(win.root.find("win_title_text_flag").unwrap()), "Explore Flag");
+        assert!(win.root.find("PANEl_flag_type_ico").unwrap().props.str("texture").eq_ignore_ascii_case("m2_but_flag_explore_h"));
+        let fr = rows(&win, "FLAG_LIST_heroes");
+        assert_eq!(fr.len(), 1);
+        let r = &fr[0];
+        assert_eq!((r.client.x, r.client.y, r.client.w, r.client.h), (140, 131, 340, 55));
+        let g = |n: &str| r.find(n).map(|c| (cap(c), (c.client.x, c.client.y, c.client.w, c.client.h))).unwrap();
+        assert_eq!(g("obj_text"), ("1".into(), (149, 164, 46, 18)));
+        assert_eq!(g("obj_transfer_txt"), (String::new(), (200, 163, 180, 20)));
+        assert_eq!(g("obj_transfer_capt"), (String::new(), (370, 161, 100, 25)));
     }
 
     /// ui_modes.xml (0x40d4a0): the merged copies (the patch's 68 rows,

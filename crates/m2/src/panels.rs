@@ -199,6 +199,13 @@ impl Panels {
                 }
                 let name = entity_name(gui, &x.def.name);
                 if x.kind == Kind::Unit {
+                    // A hero's row names it, then its type (the type name
+                    // carries the header colour): "Hero is dead:" then "Sir
+                    // Robin Knightly Warrior" [R run 11, record_guitree.js "graveyard"
+                    // on `event_text`; the builder in 0x5ccca0 is not
+                    // traced, I].
+                    let hero = x.fighter.rpg.as_ref().is_some_and(|r| r.hero);
+                    let name = if hero { format!("{} {name}", crate::bpanels::hero_name(gui, w, *id, &x.def.name)) } else { name };
                     entry(format!("death{id}"), block("#ui_Log_death", &name), image_of(gui, &x.def.name), None, Some((x.pos.x, x.pos.y)))
                 } else {
                     // EventLogDestroyEntity: the advisor's line by class.
@@ -1068,6 +1075,15 @@ mod tests {
         }
         p.log_event(&gui, &w, &Event::KingdomChanged { id: hero, kingdom: k });
         assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_herojoin")));
+        // A dead hero's row [R run 11]: its name, then its type in the
+        // header colour, after "Hero is dead:".
+        p.log_event(&gui, &w, &Event::Died(hero));
+        let want = format!(
+            "<font face=\"minion_med_caption_c\">Hero is dead:</font><block>{} <font face=\"minion_med_caption_c\" color = \"style_header_colour\">Warrior</font></block>",
+            crate::bpanels::hero_name(&gui, &w, hero, "hero_warrior")
+        );
+        assert_eq!(p.log.last().unwrap().text, want);
+        assert_eq!(p.log.last().unwrap().image.as_deref(), Some("IMG_hero_warrior"));
         p.log_event(&gui, &w, &Event::KingdomChanged { id: castle, kingdom: k });
         assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_buildingjoin")), "{:?}", p.log.last());
         p.log_event(&gui, &w, &Event::LordCame(hero));
