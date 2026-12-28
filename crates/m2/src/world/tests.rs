@@ -4498,15 +4498,14 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
 }
 
 /// Run anim13-13568 on 13_giant_ogre (seed 3,704,265,761 at counter 2)
-/// draws as the game's quant for quant to 5.77 s (the chicken's hop at
-/// 5490 ms, [`super::creatures`]), and the units' boundary
+/// draws as the game's quant for quant to its last quant, 7.15 s (the
+/// chicken's hop at 5490 ms, [`super::creatures`]; at 5834 ms a peasant's
+/// blocked step tested at the polyline point, [`super::nav::Lookahead`]),
+/// and the units' boundary
 /// boxes ('bn', each eZones::ConstructBoundary) are the port's posed boxes
 /// ([`super::pose`]): of the boxes the game made after the first quant,
 /// all but the boss ogre's (whose fight and other states the port does not
 /// pose) and a few at walk restarts and idle starts are within 1 cm [R].
-/// [Open: at 5834 ms the port's peasant 0x42d01940 meets a blocked path
-/// point one quant early (its step at 5765 ms) and repaths: the curve's
-/// point stands in for the polyline point the game tests (0x41f040) [I].]
 #[test]
 fn units_box_their_poses_as_the_game_13_anim13() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -4525,7 +4524,7 @@ fn units_box_their_poses_as_the_game_13_anim13() {
     let mut w = World::load(vfs, dir, water, 3_704_265_761).unwrap();
     let (mut last, mut checked, mut boxes, mut near) = (0u32, 0, 0, 0);
     for &t in &all[from..] {
-        if t > 5765 {
+        if t > 7153 {
             break;
         }
         w.quant(if last == 0 { t } else { t - last });

@@ -704,6 +704,126 @@ pub struct Move {
     pub start_blocked: bool,
     /// A pure rotation towards this point.
     pub face: Option<V2>,
+    /// The obstacle lookahead's polyline and interval tables (0x41f720;
+    /// STATE_VERSION 43).
+    #[serde(default)]
+    pub look: Option<Lookahead>,
+}
+
+/// The obstacle lookahead of a path handle (+0x8c): the polyline FindPath
+/// gave and two interval tables over [0, 1] built with it (0x41f720 ->
+/// 0x41f2c0, 0x41f510), one per polyline leg by length and one per curve
+/// segment by length; 0x41f040 maps the controller's (segment, t) through
+/// them back onto the polyline, and that point is what FollowPath tests
+/// for obstacles [O, REA decompiles of 0x41f040, 0x41f2c0, 0x41f510,
+/// 0x41f220, 0x4baa50].
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct Lookahead {
+    /// The polyline from the walk's start.
+    pub pts: Vec<V2>,
+    /// Leg k (pts[k] to pts[k + 1]): its share of the path length.
+    pub legs: Vec<[f32; 2]>,
+    /// Curve segment s: its share of the curve's length.
+    pub segs: Vec<[f32; 2]>,
+}
+
+const LOOK_EPS: f32 = 1.192_092_9e-7;
+
+fn clamp01(x: f32) -> f32 {
+    if 0.0 <= x {
+        if x <= 1.0 {
+            x
+        } else {
+            1.0
+        }
+    } else {
+        0.0
+    }
+}
+
+impl Lookahead {
+    /// 0x41f720. The game keeps the polyline from its end (ePath +4), so
+    /// 0x41f2c0 walks the legs from the destination, taking each leg's
+    /// length off the path's (`ePath::Length`, here summed the same way
+    /// [I]); the first leg starts at 0 and the last ends at 1. 0x41f510
+    /// sums the curve's segments from its start.
+    pub fn new(pts: &[V2], segs: &[Seg]) -> Lookahead {
+        let n = pts.len().saturating_sub(1);
+        let mut legs = vec![[0.0f32; 2]; n];
+        if n > 0 {
+            let back: Vec<V2> = pts.iter().rev().copied().collect();
+            let len = |a: V2, b: V2| {
+                let (dx, dy) = (a.x - b.x, a.y - b.y);
+                ((dy * dy) as f64 + (dx * dx) as f64).sqrt()
+            };
+            let mut total = 0.0f32;
+            for w in back.windows(2) {
+                total = (total as f64 + len(w[0], w[1])) as f32;
+            }
+            let inv = 1.0 / if total > LOOK_EPS { total } else { LOOK_EPS };
+            let mut rem = total;
+            for j in 1..=n {
+                let next = (rem as f64 - len(back[j - 1], back[j])) as f32;
+                legs[n - j] = [clamp01((next as f64 * inv as f64) as f32), clamp01((rem as f64 * inv as f64) as f32)];
+                rem = next;
+            }
+            legs[0][0] = 0.0;
+            legs[n - 1][1] = 1.0;
+        }
+        let mut total = 0.0f32;
+        for s in segs {
+            total = (s.traj.len() as f64 + total as f64) as f32;
+        }
+        let total = if total > LOOK_EPS { total } else { LOOK_EPS };
+        let mut acc = 0.0f32;
+        let mut out = Vec::with_capacity(segs.len());
+        for s in segs {
+            let a = (acc as f64 * (1.0 / total as f64)) as f32;
+            acc = (s.traj.len() as f64 + acc as f64) as f32;
+            let b = (acc as f64 * (1.0 / total as f64)) as f32;
+            out.push([clamp01(a), if b < 0.0 { 0.0 } else { b.min(1.0) }]);
+        }
+        if let Some(f) = out.first_mut() {
+            f[0] = 0.0;
+        }
+        if let Some(l) = out.last_mut() {
+            l[1] = 1.0;
+        }
+        Lookahead { pts: pts.to_vec(), legs, segs: out }
+    }
+
+    /// 0x41f040: the polyline point for controller (`seg`, `t`); the world
+    /// origin when the tables do not fit the polyline.
+    pub fn point(&self, seg: usize, t: f32) -> V2 {
+        let n = self.legs.len();
+        let Some(&[lo, hi]) = self.segs.get(seg) else { return V2::new(0.0, 0.0) };
+        if n == 0 || n + 1 != self.pts.len() {
+            return V2::new(0.0, 0.0);
+        }
+        let u = clamp01((hi - lo) * clamp01(t) + lo);
+        // The binary search for the leg whose interval holds u.
+        let (mut a, mut b) = (0usize, n - 1);
+        let mut k = (a + b) >> 1;
+        for _ in 0..64 {
+            k = (a + b) >> 1;
+            let [l0, l1] = self.legs[k];
+            if l0 <= u && u <= l1 {
+                break;
+            }
+            if u <= l0 {
+                if u < l0 {
+                    b = k.saturating_sub(1);
+                }
+            } else {
+                a = (k + 1).min(n - 1);
+            }
+        }
+        let [l0, l1] = self.legs[k];
+        let w = l1 - l0;
+        let f = clamp01((u - l0) / if w < LOOK_EPS { LOOK_EPS } else { w });
+        let (p, q) = (self.pts[k], self.pts[k + 1]);
+        V2::new((q.x - p.x) * f + p.x, (q.y - p.y) * f + p.y)
+    }
 }
 
 /// The unit's movement state: its FootMover and its current path handle.
@@ -800,7 +920,7 @@ impl Motion {
         // The new curve starts where the unit stands, avoidance offset
         // included, so the offset starts again from zero ([I]: not traced).
         self.offset = V2::new(0.0, 0.0);
-        let mut m = Move { handle, status: 0, stop_dist, segs: Vec::new(), ctl: None, armed: false, wait: 0, dest: Some(dest), repaths: 0, repath_due: false, start_blocked: false, face: None };
+        let mut m = Move { handle, status: 0, stop_dist, segs: Vec::new(), ctl: None, armed: false, wait: 0, dest: Some(dest), repaths: 0, repath_due: false, start_blocked: false, face: None, look: None };
         let inside = stop_dist > 0.0 && {
             let (dx, dy) = (dest.x - pos.x, dest.y - pos.y);
             dx * dx + dy * dy <= stop_dist * stop_dist
@@ -839,6 +959,7 @@ impl Motion {
                 if len <= 0.1 {
                     m.status = bits::FOUND | bits::DONE;
                 } else {
+                    let poly = pts.clone();
                     let mut b = CurveBuilder::new(pts.clone(), self.foot.r_min, self.foot.r);
                     // useDir (0x4bc460): acos(facing . unit(second point - unit))
                     // below m2PathMaxAngle (90 degrees) [O, REA assembly].
@@ -859,6 +980,7 @@ impl Motion {
                         m.status = bits::FOUND | bits::DONE;
                     } else {
                         m.status = bits::FOUND;
+                        m.look = Some(Lookahead::new(&poly, &segs));
                         m.segs = segs;
                         m.ctl = Some(ctl);
                     }
@@ -870,7 +992,7 @@ impl Motion {
 
     pub fn rotate(&mut self, point: V2) -> u32 {
         let handle = self.handle();
-        self.cur = Some(Move { handle, status: bits::FOUND, stop_dist: -1.0, segs: Vec::new(), ctl: None, armed: false, wait: 0, dest: None, repaths: 0, repath_due: false, start_blocked: false, face: Some(point) });
+        self.cur = Some(Move { handle, status: bits::FOUND, stop_dist: -1.0, segs: Vec::new(), ctl: None, armed: false, wait: 0, dest: None, repaths: 0, repath_due: false, start_blocked: false, face: Some(point), look: None });
         handle
     }
 
@@ -976,8 +1098,9 @@ impl Motion {
             }
             return (pos, rotate(fwd, err.clamp(-turn, turn)));
         }
+        let look = |la: &Option<Lookahead>, segs: &[Seg], ctl: &Controller| la.as_ref().map_or_else(|| ctl.position(segs), |l| l.point(ctl.seg, ctl.t));
         if ctl.seg == 0 && ctl.t == 0.0 {
-            m.start_blocked = blocked(ctl.position(&m.segs));
+            m.start_blocked = blocked(look(&m.look, &m.segs, ctl));
         }
         let side = V2::new(-fwd.y, fwd.x);
         let s = curve::follow_step(ctl, &m.segs, self.foot.cur_speed, delta, normal, fwd, side, self.offset);
@@ -985,9 +1108,9 @@ impl Motion {
         // controller now stands for (0x41f040) is tested with
         // IsPositionBlocked; blocked, the unit is not placed and the next
         // quant repaths (0x4baa50); not on a path that starts blocked
-        // [O]. [I: the curve's own point stands
-        // in for the polyline point; they agree on straight legs.]
-        if !m.start_blocked && blocked(ctl.position(&m.segs)) {
+        // [O]. The point is the polyline's ([`Lookahead`]), not the
+        // curve's.
+        if !m.start_blocked && blocked(look(&m.look, &m.segs, ctl)) {
             m.repaths += 1;
             m.repath_due = true;
             return (pos, fwd);
@@ -1432,5 +1555,49 @@ mod tests {
         assert_ne!(m.status(h) & bits::DONE, 0);
         assert!(dist(pos, V2::new(20.0, 10.0)) < 0.01, "{pos:?}");
         let _ = fwd;
+    }
+
+    /// 0x41f040's point: the polyline's start at (0, 0), its end at the last
+    /// segment's end, and on the polyline (not the curve) in between; legs
+    /// share [0, 1] by length.
+    #[test]
+    fn the_lookahead_point_is_on_the_polyline() {
+        let pts = vec![V2::new(0.0, 0.0), V2::new(10.0, 0.0), V2::new(10.0, 10.0)];
+        let mut b = CurveBuilder::new(pts.clone(), 1.0, 2.0);
+        b.build_rotors();
+        b.clean_rotors();
+        let mut segs = curve::create(&b);
+        curve::build(&mut segs);
+        let l = Lookahead::new(&pts, &segs);
+        assert_eq!(l.legs, vec![[0.0, 0.5], [0.5, 1.0]]);
+        assert_eq!(l.point(0, 0.0), pts[0]);
+        assert_eq!(l.point(segs.len() - 1, 1.0), pts[2]);
+        let mut ctl = Controller::new(&segs);
+        let mut off = 0.0f32;
+        while !ctl.is_end(&segs) {
+            ctl.move_to_end(&segs, 0.25);
+            let p = l.point(ctl.seg, ctl.t);
+            assert!(p.y.abs() < 1e-4 || (p.x - 10.0).abs() < 1e-4, "{p:?} off the polyline");
+            let c = ctl.position(&segs);
+            off = off.max(dist(p, c));
+        }
+        assert!(off > 0.1, "the curve cuts the corner, the polyline does not");
+    }
+
+    /// A move without the tables (a save below STATE_VERSION 43) tests the
+    /// curve's point and still walks to its end.
+    #[test]
+    fn a_move_without_the_lookahead_still_walks() {
+        let nav = Nav::none([0.0, 0.0, 100.0, 100.0]);
+        let mut m = Motion::new(FootMover::new([3.0, 3.0, 1.5], 300.0, 2.0, true));
+        let (mut pos, mut fwd) = (V2::new(10.0, 10.0), V2::new(1.0, 0.0));
+        let h = m.walk(&nav, pos, fwd, V2::new(20.0, 10.0), -1.0, true, None);
+        assert!(m.cur.as_ref().unwrap().look.is_some(), "a new path has its tables");
+        m.cur.as_mut().unwrap().look = None;
+        for _ in 0..200 {
+            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0), |_| false);
+        }
+        assert_ne!(m.status(h) & bits::DONE, 0);
+        assert!(dist(pos, V2::new(20.0, 10.0)) < 0.01, "{pos:?}");
     }
 }
