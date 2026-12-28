@@ -1922,7 +1922,7 @@ mod tests {
         assert!(name.ends_with(&format!(" - {class}")), "{name:?}");
         let task = hud.win.root.find("obj_task_text").unwrap().props.str("caption");
         assert!(!task.is_empty() && !task.starts_with('#'), "{task:?} {:?}", w.ents[&hero].unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| t.kind));
-        let rows = crate::panels::Panels::backpack_rows(&gui, &w, hero);
+        let rows = crate::panels::Panels::inventory_lists(&gui, &w, hero)[0].clone();
         let icons: Vec<String> = rows.iter().filter_map(|r| r.vars.iter().find(|v| v.0 == "obj_icon").map(|v| format!("{:?}", v.1))).collect();
         assert!(icons[0].contains("img_bow0") && icons[1].contains("img_leather0"), "the unit_decour gui_name icons: {icons:?}");
         let items = hud.win.root.find("LIST_items").unwrap();
