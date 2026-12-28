@@ -23,11 +23,10 @@ use crate::world::{Event, Id, Kind, World};
 /// EventLogPanel settings (`/set/ui_event_log_panel.set`).
 pub const LOG_FADE_MS: i64 = 15_000;
 pub const LOG_MAX: usize = 5;
-/// `min_catle_money`, `treasure_day`, `attack_day` of the same file: a
-/// treasury at or under 400 gets a row at most every 5 days, the castle
-/// under attack once a day (0x5cc910).
-pub const LOG_MIN_CASTLE_MONEY: f32 = 400.0;
-pub const LOG_TREASURE_DAYS: i32 = 5;
+/// `min_catle_money`, `treasure_day` (kept by the world, which makes the
+/// treasury row's draw), `attack_day` of the same file: the castle under
+/// attack once a day (0x5cc910).
+pub use crate::world::{LOG_MIN_CASTLE_MONEY, LOG_TREASURE_DAYS};
 pub const LOG_ATTACK_DAYS: i32 = 1;
 /// EntityListPanel `speed_up` / `speed_down` in px/s
 /// (`/set/ui_entity_list_panel.set`; ctor default 500.0, 0x5d15c0) [O].
@@ -127,9 +126,8 @@ pub struct Panels {
     /// The building menus (`interface/dynamic/menu`), for the research
     /// row's icon (0x63d430); the HUD's copy.
     pub menus: std::sync::Arc<m2_ui::dynamic::Menus>,
-    /// The day of the last low-treasury row and of the last castle-attacked
-    /// row (EventLogPanel +0x4c / +0x54).
-    pub log_treasure_day: i32,
+    /// The day of the last castle-attacked row (EventLogPanel +0x54; the
+    /// treasury row's +0x4c is the world's `treasury_row_day`).
     pub log_attack_day: i32,
     log_shown: Vec<(String, Option<String>)>,
     /// The entity card: whose, and its tab.
@@ -236,20 +234,35 @@ impl Panels {
                     // carries the header colour): "Hero is dead:" then "Sir
                     // Robin Knightly Warrior" [R run 11, record_guitree.js "graveyard"
                     // on `event_text`; the builder in 0x5ccca0 is not
-                    // traced, I].
-                    let hero = x.fighter.rpg.as_ref().is_some_and(|r| r.hero);
-                    let name = if hero { format!("{} {name}", crate::bpanels::hero_name(gui, w, *id, &x.def.name)) } else { name };
+                    // traced, I]. Only heroes get one (0x6ad137, the hero
+                    // death): in run r60-40840 (single_01) some 40 deaths of
+                    // the player's guards, peasants and taxers added no row,
+                    // the two heroes' deaths one each [R, record_bldrows.js
+                    // on 0x5cf930 and record_death.js].
+                    if !x.fighter.rpg.as_ref().is_some_and(|r| r.hero) {
+                        return;
+                    }
+                    let name = format!("{} {name}", crate::bpanels::hero_name(gui, w, *id, &x.def.name));
                     entry(format!("death{id}"), block("#ui_Log_death", &name), image_of(gui, &x.def.name), None, Some((x.pos.x, x.pos.y)))
                 } else {
                     // EventLogDestroyEntity: the advisor's line by class.
-                    let key = if x.has_class("temple") {
-                        "#TempleDestroyed_Adviser_text1"
+                    // A guild's and a temple's name the building after a
+                    // space: `#GuildDestroyed_Adviser_text1 <block>` +
+                    // `#<raw>_name` + `</block>` (0x5ccca0 at 0x5cea38 and
+                    // 0x5ce6eb, row add 0x5cfb10) [O, REA decompile]; run
+                    // r60-40840 gave `#GuildDestroyed_Adviser_text1
+                    // <block>#guild_rogue_name</block>` and, for the market,
+                    // the bare `#BuildingDestroyed_Adviser_text1`, no advisor
+                    // line [R, record_bldrows.js `logrow` on 0x5cbd00].
+                    let named = |key: &str| format!("{} <block>{}</block>", gui.loc.resolve(key), gui.loc.get(&format!("#{}_name", x.def.name)).unwrap_or(""));
+                    let text = if x.has_class("temple") {
+                        named("#TempleDestroyed_Adviser_text1")
                     } else if x.has_class("guild") {
-                        "#GuildDestroyed_Adviser_text1"
+                        named("#GuildDestroyed_Adviser_text1")
                     } else {
-                        "#BuildingDestroyed_Adviser_text1"
+                        gui.loc.resolve("#BuildingDestroyed_Adviser_text1").to_owned()
                     };
-                    entry(format!("destroyed{id}"), gui.loc.resolve(key).to_owned(), image_of(gui, &x.def.name), None, Some((x.pos.x, x.pos.y)))
+                    entry(format!("destroyed{id}"), text, image_of(gui, &x.def.name), None, Some((x.pos.x, x.pos.y)))
                 }
             }
             Event::Built(id) => {
@@ -351,18 +364,11 @@ impl Panels {
                 self.log_attack_day = day;
                 entry("castle".into(), gui.loc.resolve("#ui_Log_castle").to_owned(), image_of(gui, &x.def.name), Some(*target), None)
             }
-            // 0x5cc510 on a new day past `treasure_day` since the last: a
-            // treasury at or under `min_catle_money` gets the row. The game
-            // also attaches an advisor line (#MoreTaxes_Adviser_ask or
-            // #TreasuryEmplty_Adviser_ask drawn from xRnd::std); the port
-            // leaves it out so the world's draws stay untouched [I].
-            Event::NewDay(day) => {
-                if *day <= self.log_treasure_day + LOG_TREASURE_DAYS || w.treasury(w.player) > LOG_MIN_CASTLE_MONEY {
-                    return;
-                }
-                let Some(castle) = w.ents.values().find(|e| e.alive && mine(e.kingdom) && e.has_class("castle")) else { return };
-                self.log_treasure_day = *day;
-                entry("treasure".into(), gui.loc.resolve("#ui_Log_treasure").to_owned(), image_of(gui, &castle.def.name), Some(castle.id), None)
+            // 0x5cc510's row, decided and drawn by the world
+            // (`World::treasury_row`); shown here with its advisor line.
+            Event::TreasuryLow { castle, .. } => {
+                let Some(x) = w.ents.get(castle) else { return };
+                entry("treasure".into(), gui.loc.resolve("#ui_Log_treasure").to_owned(), image_of(gui, &x.def.name), Some(*castle), None)
             }
             _ => return,
         };
@@ -373,8 +379,8 @@ impl Panels {
         // `#NewQuest_Adviser_text1`, a finished one `#QuestComp_Adviser_text1`
         // (0x8a1c8c), a failed one none (an empty string, 0x751e50), the
         // castle under attack `#PalaceSiege_Adviser_ask` [R run 35128], a
-        // lord `#LordCame_Adviser_ask`. Deaths, research, gold and the
-        // treasury's random line are left out [I].
+        // lord `#LordCame_Adviser_ask`, a hero's death `#Death_iorSound_ask`,
+        // the treasury its drawn line. Research and gold are left out [I].
         let advisor = match ev {
             Event::Built(id) => w.ents.get(id).map(|x| match x.upgrade {
                 Some(u) if u > 0 && x.has_class("castle") => "#UpPalace_Adviser_ask",
@@ -385,6 +391,9 @@ impl Panels {
             Event::Quest { state: Some(true), .. } => Some("#QuestComp_Adviser_text1"),
             Event::Hit { .. } => Some("#PalaceSiege_Adviser_ask"),
             Event::LordCame(_) => Some("#LordCame_Adviser_ask"),
+            Event::TreasuryLow { advisor, .. } => Some(*advisor),
+            // A hero's death row [R run 35128 and r60-40840].
+            Event::Died(id) if w.ents.get(id).is_some_and(|x| x.kind == Kind::Unit) => Some("#Death_iorSound_ask"),
             _ => None,
         };
         if let Some(a) = advisor {
@@ -1342,9 +1351,9 @@ mod tests {
         // The real row's text [R run 17976, record_guitree.js on `event_text`].
         assert_eq!(p.log.iter().find(|e| e.key == "castle").unwrap().text, "<font face=\"minion_med_caption_c\">Your palace is under attack!</font>");
         assert!(p.log.len() > n || p.log.len() == LOG_MAX);
-        let low = w.treasury(w.player) <= LOG_MIN_CASTLE_MONEY;
-        p.log_event(&gui, &w, &Event::NewDay(6));
-        assert_eq!(p.log.iter().any(|e| e.key == "treasure"), low);
+        p.log_event(&gui, &w, &Event::TreasuryLow { castle, advisor: "#MoreTaxes_Adviser_ask" });
+        assert!(p.log.iter().any(|e| e.key == "treasure" && e.target == Some(castle)));
+        assert_eq!(p.voices.last().map(String::as_str), Some("#MoreTaxes_Adviser_ask"));
         // A hero's backpack and actions pages have the shop's icons.
         let k = w.player.unwrap();
         let at = w.ents[&castle].pos;
@@ -1413,6 +1422,18 @@ mod tests {
         );
         assert_eq!(p.log.last().unwrap().text, want);
         assert_eq!(p.log.last().unwrap().image.as_deref(), Some("IMG_hero_warrior"));
+        assert_eq!(p.voices.last().map(String::as_str), Some("#Death_iorSound_ask"));
+        // Run r60-40840 [R]: a guard's death adds no row; a guild's
+        // destruction names it, the smithy's does not, neither speaks.
+        let (n, nv) = (p.log.len(), p.voices.len());
+        let guard = w.spawn_unit_at("guard", at, Some(k), None).unwrap();
+        p.log_event(&gui, &w, &Event::Died(guard));
+        assert_eq!(p.log.len(), n, "{:?}", p.log.last());
+        p.log_event(&gui, &w, &Event::Died(guild));
+        assert_eq!(p.log.last().unwrap().text, format!("{} <block>{}</block>", gui.loc.resolve("#GuildDestroyed_Adviser_text1"), gui.loc.resolve("#guild_warrior_name")));
+        p.log_event(&gui, &w, &Event::Died(smithy));
+        assert_eq!(p.log.last().unwrap().text, gui.loc.resolve("#BuildingDestroyed_Adviser_text1"));
+        assert_eq!(p.voices.len(), nv);
         p.log_event(&gui, &w, &Event::KingdomChanged { id: castle, kingdom: k });
         assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_buildingjoin")), "{:?}", p.log.last());
         p.log_event(&gui, &w, &Event::LordCame(hero));

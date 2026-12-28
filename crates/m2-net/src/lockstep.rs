@@ -34,6 +34,7 @@
 //! SYNCWAIT 0x0c h->* tick:u32                  (the host holds the game for a restore)
 //! RESTORE 0x0d h->* tick:u32 total:u32 offset:u32 data:bytes32 (the host's state, in parts)
 //! RESTORED 0x0e c->h tick:u32                  (the state is loaded)
+//! ALIVE   0x0f c->h                            (busy, no INPUT for a while; optional)
 //! ```
 //!
 //! **Sync restore** (after the original's GameStateConfirmSyncRestore): on a
@@ -53,7 +54,10 @@
 //! (without a deadline) for its own input, which its application gives as it runs
 //! the frames. A player the host hears no input from for
 //! [`SessionConfig::stall_timeout`] is dropped; the game does not wait for it
-//! meanwhile. This is host-side only: the messages are the same as before.
+//! meanwhile. A player busy for a while without taking frames (saving, a long
+//! load) but still polling its session sends ALIVE every [`ALIVE_EVERY`], which
+//! the host counts as heard. Hosts before ALIVE ignore it (unknown messages are
+//! skipped), so the protocol version is unchanged.
 //!
 //! [`Session`] is sans-IO like the endpoint: feed it link events and messages
 //! ([`Session::pump`] does that for an [`Endpoint`]) and it sends through a [`Link`].
@@ -83,6 +87,10 @@ const CUSTOM: u8 = 0x0b;
 const SYNCWAIT: u8 = 0x0c;
 const RESTORE: u8 = 0x0d;
 const RESTORED: u8 = 0x0e;
+const ALIVE: u8 = 0x0f;
+/// A running player that has sent no INPUT for this long (busy, not taking
+/// frames) tells the host it is still there.
+pub const ALIVE_EVERY: Duration = Duration::from_secs(1);
 /// A restored state travels in parts of this size.
 const RESTORE_PART: usize = 256 * 1024;
 
@@ -222,8 +230,10 @@ struct HostState {
     /// The latest tick a player's commands were placed at: later ones go no
     /// earlier, so they keep their order.
     floor: HashMap<Slot, u32>,
-    /// When the host last had an input from each player.
+    /// When the host last heard from each player (INPUT or ALIVE): the stall.
     heard: HashMap<Slot, Instant>,
+    /// When the host last had an INPUT from each player: lagging players.
+    input_at: HashMap<Slot, Instant>,
     active: BTreeSet<Slot>,
     leaving: Vec<(Slot, String)>,
     client_hashes: BTreeMap<u32, BTreeMap<Slot, u64>>,
@@ -278,6 +288,8 @@ struct ClientState {
     desynced: BTreeSet<u32>,
     /// A restored state arriving: (tick, total, bytes so far).
     restore: Option<(u32, usize, Vec<u8>)>,
+    /// When we last sent the host an INPUT or ALIVE.
+    last_sent: Option<Instant>,
 }
 
 pub struct Session {
@@ -407,7 +419,7 @@ impl Session {
     /// Join the game hosted by `host`. `cfg.build` and `cfg.password` are sent to the
     /// host; tick and delay come from the host.
     pub fn join(local: PeerId, name: &str, host: PeerId, cfg: SessionConfig) -> Session {
-        let c = ClientState { host, hello_sent: false, next_expected: 0, host_hashes: BTreeMap::new(), desynced: BTreeSet::new(), restore: None };
+        let c = ClientState { host, hello_sent: false, next_expected: 0, host_hashes: BTreeMap::new(), desynced: BTreeSet::new(), restore: None, last_sent: None };
         Session::new(Role::Client(Box::new(c)), local, name, cfg, State::Joining)
     }
 
@@ -574,6 +586,7 @@ impl Session {
                 if self.state == State::Running && h.active.contains(&slot) && sane {
                     h.last_input.insert(slot, tick);
                     h.heard.insert(slot, now);
+                    h.input_at.insert(slot, now);
                     h.place(slot, tick, cmds);
                 }
             }
@@ -591,6 +604,14 @@ impl Session {
             LEAVE => {
                 let why = r.str8().unwrap_or_default();
                 self.remove_peer(from, if why.is_empty() { "left" } else { &why });
+            }
+            ALIVE => {
+                let now = self.clock.unwrap_or_else(Instant::now);
+                let Role::Host(h) = &mut self.role else { return };
+                let Some(&slot) = h.by_peer.get(&from) else { return };
+                if self.state == State::Running && h.active.contains(&slot) {
+                    h.heard.insert(slot, now);
+                }
             }
             RESTORED => {
                 let Some(tick) = r.u32() else { return };
@@ -726,6 +747,7 @@ impl Session {
         if let Role::Host(h) = &mut self.role {
             h.t0 = Some(now);
             h.heard = slots.iter().map(|s| (*s, now)).collect();
+            h.input_at = h.heard.clone();
             h.active = slots;
         }
         self.events.push(SessionEvent::Started { seed, settings });
@@ -899,6 +921,7 @@ impl Session {
         // Nobody sent input while the game was held.
         for s in h.active.clone() {
             h.heard.insert(s, now);
+            h.input_at.insert(s, now);
         }
         h.t0 = now.checked_sub(period * (tick + 1));
         self.events.push(SessionEvent::Resumed { tick });
@@ -1108,6 +1131,7 @@ impl Session {
                 Role::Host(h) => h.place(0, target, cmds),
                 Role::Client(c) => {
                     let host = c.host;
+                    c.last_sent = self.clock;
                     let mut v = vec![INPUT];
                     v.extend_from_slice(&target.to_be_bytes());
                     put_cmds(&mut v, &cmds);
@@ -1123,7 +1147,7 @@ impl Session {
         self.frames.len()
     }
 
-    /// Host: players lagging behind: no input from them for longer than a
+    /// Host: players lagging behind: no INPUT from them for longer than a
     /// command may take (`input_delay` ticks plus [`SessionConfig::seal_slack`]).
     /// The game does not wait for them; they are dropped after
     /// [`SessionConfig::stall_timeout`].
@@ -1135,11 +1159,25 @@ impl Session {
                 h.active
                     .iter()
                     .copied()
-                    .filter(|s| *s != 0 && !leaving.contains(s) && h.heard.get(s).is_some_and(|t| now.saturating_duration_since(*t) >= late))
+                    .filter(|s| *s != 0 && !leaving.contains(s) && h.input_at.get(s).is_some_and(|t| now.saturating_duration_since(*t) >= late))
                     .collect()
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Host: the latest tick every other player still in the game has taken
+    /// to run, from the ticks of their inputs (None while one has sent none;
+    /// `u32::MAX` with nobody else). A host about to end the game waits for
+    /// this to reach the last tick, so players behind it run to the end too.
+    pub fn players_taken(&self) -> Option<u32> {
+        let Role::Host(h) = &self.role else { return None };
+        let leaving: BTreeSet<Slot> = h.leaving.iter().map(|(s, _)| *s).collect();
+        let mut low = u32::MAX;
+        for s in h.active.iter().filter(|s| **s != 0 && !leaving.contains(s)) {
+            low = low.min(h.last_input.get(s)?.saturating_sub(self.cfg.input_delay));
+        }
+        Some(low)
     }
 
     /// Report our state hash after running `tick`.
@@ -1207,6 +1245,14 @@ impl Session {
         self.clock = Some(now);
         if self.is_host() {
             self.seal(now);
+        } else if self.state == State::Running {
+            if let Role::Client(c) = &mut self.role {
+                if c.last_sent.is_none_or(|t| now.saturating_duration_since(t) >= ALIVE_EVERY) {
+                    c.last_sent = Some(now);
+                    let host = c.host;
+                    self.send(host, vec![ALIVE]);
+                }
+            }
         }
         self.flush(link);
     }

@@ -101,6 +101,11 @@ pub fn mission_file(vfs: &Vfs, dir: &str) -> String {
 
 /// `m2LongDay`, shipped 45 s.
 pub const LONG_DAY: f32 = 45.0;
+
+/// `/set/ui_event_log_panel.set` `min_catle_money` and `treasure_day`: a
+/// treasury at or under 400 gets the event log's row at most every 5 days.
+pub const LOG_MIN_CASTLE_MONEY: f32 = 400.0;
+pub const LOG_TREASURE_DAYS: i32 = 5;
 /// Fixed tick of a lockstep session (m2-net's default 50 ms).
 pub const TICK_MS: u32 = 50;
 /// A destroyed building leaves the world this long after its health
@@ -565,6 +570,9 @@ pub enum Event {
     /// A unit went up to this level.
     LevelUp(Id, u32),
     NewDay(i32),
+    /// The event log's low-treasury row (0x5cc510) for the local player's
+    /// castle, with the advisor line its `xRnd::std` draw picked.
+    TreasuryLow { castle: Id, advisor: &'static str },
     Message(String),
     /// A script's `Message box` (GAME_MSG): `waits` when the script stays
     /// suspended until the player closes it (Command::CloseMessage).
@@ -751,6 +759,9 @@ pub struct World {
     /// The end screen's statistics (saved like the original's
     /// `game_statistic` section; filled by the game after each quant).
     pub stats: crate::stats::Stats,
+    /// The day of the last low-treasury row (EventLogPanel +0x4c; saved
+    /// from STATE_VERSION 46, 0 in an older save, as in a new game).
+    pub treasury_row_day: i32,
     /// The mission's result for the local player (true: victory).
     pub outcome: Option<bool>,
     /// Missiles in flight.
@@ -1509,6 +1520,7 @@ impl World {
             no_build_polys,
             rnd_zone_moves: Vec::new(),
             stats: Default::default(),
+            treasury_row_day: 0,
             missiles: Vec::new(),
             events: Vec::new(),
             quants: 0,
@@ -2053,6 +2065,29 @@ impl World {
         }
         // The flags' day ticks (Flag OnEvent 0x4d08a0 on the new-day event).
         quest::flags_new_day(self);
+        self.treasury_row(day);
+    }
+
+    /// The event log's low-treasury row (EventLogPanel 0x5cc510 on a new
+    /// day): more than `treasure_day` days since the last, the local
+    /// player's treasury at or under `min_catle_money` and a castle of its
+    /// own; then one `xRnd::std` draw picks the advisor line,
+    /// `#TreasuryEmplty_Adviser_ask` when bit 8 of the new state is set,
+    /// else `#MoreTaxes_Adviser_ask` [O, REA kai-decomp 0x5cc510; run
+    /// r60-40840 drew the first, R]. The game's draw is on `std_exref`,
+    /// the stream 0x680390 draws as xRnd::std, the world's `rng_std` [O],
+    /// so it is made here, where every mode (windowed, headless, network)
+    /// runs it, and the panel only shows the row. Checked after the day's
+    /// pay [I: where the panel's handler runs in the game's new-day
+    /// dispatch].
+    pub fn treasury_row(&mut self, day: i32) {
+        if day <= self.treasury_row_day + LOG_TREASURE_DAYS || self.treasury(self.player) > LOG_MIN_CASTLE_MONEY {
+            return;
+        }
+        let Some(castle) = self.ents.values().find(|e| e.alive && e.kingdom.is_some() && e.kingdom == self.player && e.has_class("castle")).map(|e| e.id) else { return };
+        self.treasury_row_day = day;
+        let advisor = if self.rng_std.next_raw() & 0x100 != 0 { "#TreasuryEmplty_Adviser_ask" } else { "#MoreTaxes_Adviser_ask" };
+        self.events.push(Event::TreasuryLow { castle, advisor });
     }
 
     /// Give kingdom `k` an income bonus of `percent` for `secs` seconds

@@ -44,10 +44,16 @@ pub fn step(net: &mut MpNet, w: &mut World, last: &mut Option<u32>, until: Optio
 /// back at the head, and its screen and input go on meanwhile.
 pub const CATCH_UP_BUDGET: Duration = Duration::from_millis(30);
 
+/// While running many ticks in one go, the network is polled this often, so
+/// our inputs (sent as frames are taken) reach the host: a player busy
+/// catching up is not taken for one gone silent.
+pub const POLL_EVERY: Duration = Duration::from_millis(50);
+
 /// [`step`], stopping (after at least one tick) once `budget` of real time
 /// is spent; the other ticks wait for the next call.
 pub fn step_within(net: &mut MpNet, w: &mut World, last: &mut Option<u32>, until: Option<u32>, budget: Option<Duration>) -> Vec<m2_net::lockstep::Frame> {
     let start = Instant::now();
+    let mut polled = start;
     let mut n = Vec::new();
     loop {
         if let (Some(u), Some(l)) = (until, *last) {
@@ -67,6 +73,10 @@ pub fn step_within(net: &mut MpNet, w: &mut World, last: &mut Option<u32>, until
         }
         *last = Some(f.tick);
         n.push(f);
+        if polled.elapsed() >= POLL_EVERY {
+            net.poll(Instant::now());
+            polled = Instant::now();
+        }
     }
     n
 }
@@ -345,7 +355,9 @@ pub fn headless(vfs: Arc<Vfs>, mut net: MpNet, o: &HeadlessMp) -> Result<()> {
         // Stop at the ticks something is to happen at.
         let next = last.map_or(0, |l| l + 1);
         let until = [Some(target), o.save_at, o.desync_at, o.leave_at].into_iter().flatten().filter(|t| *t >= next).min().unwrap_or(target);
-        let frames = step(&mut net, &mut w, &mut last, Some(until));
+        // A bounded batch: the loaded copy runs the same frames below, and
+        // the network is polled between batches.
+        let frames = step_within(&mut net, &mut w, &mut last, Some(until), Some(Duration::from_millis(200)));
         if let Some(c) = &mut copy {
             // The loaded copy runs the same frames.
             for f in &frames {
@@ -369,8 +381,13 @@ pub fn headless(vfs: Arc<Vfs>, mut net: MpNet, o: &HeadlessMp) -> Result<()> {
                 }
             }
             if o.save_at == Some(t) {
-                let st = w.state().context("save")?;
-                let mut c = World::restore(vfs.clone(), water, &st).context("load")?;
+                // Saving and loading take seconds: the network goes on meanwhile.
+                let (st, c) = MpNet::polling_while(&mut [&mut net], || -> Result<(Vec<u8>, World)> {
+                    let st = w.state().context("save")?;
+                    let c = World::restore(vfs.clone(), water, &st).context("load")?;
+                    Ok((st, c))
+                })?;
+                let mut c = c;
                 c.set_local_slot(me);
                 if c.state_hash() != w.state_hash() {
                     bail!("the loaded multiplayer save differs: {:016x} != {:016x}", c.state_hash(), w.state_hash());
@@ -415,6 +432,18 @@ pub fn headless(vfs: Arc<Vfs>, mut net: MpNet, o: &HeadlessMp) -> Result<()> {
     }
     let gone: BTreeMap<u8, usize> = w.mp.as_ref().map(|m| m.places.iter().filter(|(s, _)| m.gone.contains(s)).map(|(s, k)| (*s, *k)).collect()).unwrap_or_default();
     log(&format!("gone {:?}", gone.keys().collect::<Vec<_>>()));
+    // The host does not wait for slower players during the game: before
+    // ending it, it lets them run to the last tick too.
+    if net.is_host() {
+        let wait = deadline(600);
+        while !net.players_reached(t) && Instant::now() < wait && !matches!(net.phase, Phase::Over(_)) {
+            net.poll(Instant::now());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if !net.players_reached(t) {
+            log(&format!("players still behind tick {t}: ending anyway"));
+        }
+    }
     // Let the frames reach the others, then end (host) or wait for the end.
     let end = deadline(if net.is_host() { 3 } else { 30 });
     while Instant::now() < end && !matches!(net.phase, Phase::Over(_)) {

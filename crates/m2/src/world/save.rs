@@ -76,6 +76,10 @@ use super::{fight, fog, Ent, Id, World};
 /// [`m2_game::economy::kingdom::Kingdom::sync_hud_caps`]), so a loaded game
 /// keeps the player's minimums; a save below 45 counts a kingdom as synced
 /// when its minimums differ from the mission's.
+/// 46: then the day of the event log's last low-treasury row
+/// (`World::treasury_row_day`, whose check draws `xRnd::std`); a save
+/// below 46 starts it at 0, as a new game does (the panel, which kept it
+/// before, started at 0 on every load).
 /// 47: then the fights' RotateTasks and elixir Periodics
 /// ([`super::ai::FightExtra`], by unit); a save below 47 has none: a
 /// unit that was turning to strike decides again at its next update, and
@@ -332,6 +336,7 @@ impl World {
         let bytes = postcard::to_extend(&self.mission.day_waits(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let caps: Vec<bool> = self.kingdoms.list.iter().map(|k| k.caps_synced).collect();
         let bytes = postcard::to_extend(&caps, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        let bytes = postcard::to_extend(&self.treasury_row_day, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.fight_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.swing_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         postcard::to_extend(&self.script.global_unlocked, bytes).map_err(|e| anyhow!("save state: {e}"))
@@ -397,6 +402,13 @@ impl World {
         } else {
             (None, rest)
         };
+        // The last low-treasury row's day (46; likewise under an older
+        // grid's version). Older saves start it at 0.
+        let (treasury_row_day, rest): (i32, &[u8]) = if s.version >= 46 || s.version >= 36 && !rest.is_empty() {
+            postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state treasury day: {e}"))?
+        } else {
+            (0, rest)
+        };
         // The fights' rotates and elixir timers (47; likewise under an older grid's version).
         let (rotates, rest): (BTreeMap<Id, super::ai::FightExtra>, &[u8]) = if s.version >= 47 || s.version >= 36 && !rest.is_empty() {
             postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state rotates: {e}"))?
@@ -441,6 +453,7 @@ impl World {
         }
         self.player = s.player;
         self.days = s.days;
+        self.treasury_row_day = treasury_row_day;
         self.locals = s.locals;
         self.finder = s.finder;
         self.war = s.war;
