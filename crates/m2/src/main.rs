@@ -473,6 +473,7 @@ fn main() -> Result<()> {
         mp_net: None,
         mp_back: None,
         load_scr: None,
+        start_caps: false,
     };
     el.run_app(&mut app)?;
     Ok(())
@@ -1174,6 +1175,9 @@ struct App {
     /// The loading screen: over the menu while the mission loads (drawn
     /// once before), then over the loaded game until Start.
     load_scr: Option<(loadscr::LoadScreen, bool)>,
+    /// Whether Start on the loading screen runs the game window's reset for
+    /// a freshly loaded mission (see [`App::start_from_load_screen`]).
+    start_caps: bool,
 }
 
 fn ui_button(b: MouseButton) -> Option<UiButton> {
@@ -1699,8 +1703,7 @@ impl App {
         if let Some((l, _)) = &mut self.load_scr {
             if matches!(self.screen, Screen::Game(..)) {
                 if l.input(input) {
-                    self.load_scr = None;
-                    self.frame_at = std::time::Instant::now();
+                    self.start_from_load_screen();
                 }
                 return;
             } else if matches!(self.screen, Screen::Loading(..)) {
@@ -1897,10 +1900,31 @@ impl App {
         }
     }
 
+    /// Start on the loading screen over a loaded game (`StartGameProcess`
+    /// 0x407ae0 via 0x408190). For a fresh mission this resets the main game
+    /// window (0x623910), whose entity-card refresh (0x5d95f0 -> 0x5d9540)
+    /// gives the HUD tax counters their first sync: the local kingdom's duty
+    /// and collect minimums become 25 / 10 (`World::sync_hud_caps`) [R r54,
+    /// 13_giant_ogre: listener 0x5d9430 at game t=0, 0.46 s after the click,
+    /// via 0x40819c -> 0x623aad -> 0x5d95f8; r53b: minimum 10 from 0.134 s].
+    /// 0x623910 returns before the refresh when `0x77a270(2,0)` is false; what
+    /// that guard tests is not known, and it is taken to pass [I]. Saves and
+    /// multiplayer keep their minimums [U].
+    fn start_from_load_screen(&mut self) {
+        self.load_scr = None;
+        self.frame_at = std::time::Instant::now();
+        if std::mem::take(&mut self.start_caps) {
+            if let Screen::Game(g, _) = &mut self.screen {
+                g.world.sync_hud_caps();
+            }
+        }
+    }
+
     /// Drop the mission and show the main menu, with a fresh sound engine so
     /// the mission's music and ambience stop.
     fn leave_mission(&mut self) {
         self.load_scr = None;
+        self.start_caps = false;
         if self.audio.is_some() {
             self.audio = None;
             self.audio = audio::Audio::new(self.vfs.clone());
@@ -1983,6 +2007,7 @@ impl App {
                 self.mp_net = m.take_net();
             }
             let mp = matches!(launch, Launch::Multiplayer { .. });
+            self.start_caps = matches!(launch, Launch::Map { .. });
             self.screen = match self.load_game(&launch) {
                 Some(s) => {
                     if let Some((l, _)) = &mut self.load_scr {
@@ -2392,8 +2417,7 @@ impl ApplicationHandler for App {
                 // starts it.
                 if let (Some((l, _)), Screen::Game(..)) = (&self.load_scr, &self.screen) {
                     if l.ready && matches!(event.logical_key, Key::Named(NamedKey::Enter | NamedKey::Space)) {
-                        self.load_scr = None;
-                        self.frame_at = std::time::Instant::now();
+                        self.start_from_load_screen();
                     }
                     return;
                 }
