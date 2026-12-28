@@ -5159,4 +5159,17 @@ fn install_collect_duty_skips_a_building_another_taxer_visits() {
     assert_eq!(super::ai::evaluate(&w, b, TaskKind::CollectDuty, &p).flatten(), None, "claimed by the other taxer");
     w.ents.get_mut(&a).unwrap().unit.as_mut().unwrap().task = None;
     assert_eq!(super::ai::evaluate(&w, b, TaskKind::CollectDuty, &p).flatten(), Some(guild), "claim ends with the visit");
+    // From the pick on (0x5101c0 adds the taxer before its walk): started
+    // through the behaviour's try_start / set_current, the walk to the door
+    // already blocks the other taxer.
+    {
+        use m2_game::behaviour::ports::TaskPort;
+        let mut env = super::ai::UnitEnv { w: &mut w, id: a };
+        assert!(env.try_start(TaskKind::CollectDuty, &p));
+        env.set_current(TaskKind::CollectDuty);
+    }
+    let t = w.ents[&a].unit.as_ref().unwrap().task.as_ref().expect("the CollectDuty task");
+    assert_eq!(t.target, Some(guild));
+    assert!(matches!(t.body, super::ai::Body::Visit { walk: Some(_), .. }), "walking to the door");
+    assert_eq!(super::ai::evaluate(&w, b, TaskKind::CollectDuty, &p).flatten(), None, "claimed during the walk");
 }
