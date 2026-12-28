@@ -5387,15 +5387,20 @@ fn fight_clips_box_as_the_game_13_fight13() {
 /// quant's counter matches the game's to 28.9 s, past the escape after a
 /// turn that cleared the repath count (7211 ms) and the idle clips that end
 /// in the animation pass (14615 and 21272 ms) and the contact point the
-/// ogre's AttackEntity offer draws on peasant_house1 (28975 ms). They part
-/// at 29403 ms: the game's ogre turns to its contact point first (Attacker
-/// status 3, a RotateTask, 29092 to 29339 ms) and its behaviour updates as
-/// the turn ends; the port's strikes at once.
+/// ogre's AttackEntity offer draws on peasant_house1 (28975 ms), its elixir
+/// timer's first poll, and its turn to the force point it holds (Attacker
+/// status 3: the RotateTask armed at 29092 ms, the legs asked for at
+/// 29157, turns at 29218 and 29274, the end at 29339). They part at 29403
+/// ms, where the turn's end forces the ogre's update: the port strikes and
+/// picks its blow clip there, the game's Attacker starts the blow a quant
+/// later (pose_to_blow at 29465) and picks the clip as the blend ends
+/// (29525).
 #[test]
 fn fight13_draws_follow_the_game() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/fight13-38644/m2oracle-38644-loadsteps.jsonl") else { return };
     let (mut quants, mut counters, mut frames) = (Vec::new(), std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+    let mut ogre_fwd = std::collections::BTreeMap::new();
     for l in text.lines() {
         let tag = |ev: &str| l.starts_with(&format!("{{\"ev\":\"{ev}\""));
         if !(tag("nq") || tag("mv") || tag("q")) {
@@ -5407,6 +5412,9 @@ fn fight13_draws_follow_the_game() {
             quants.push(t);
         } else if tag("mv") {
             frames.insert(t, (v["dt"].as_f64().unwrap() * 1000.0).round() as u32);
+            if v["o"] == "0x46043278" {
+                ogre_fwd.insert(t, (v["fwd"][0].as_f64().unwrap() as f32, v["fwd"][1].as_f64().unwrap() as f32));
+            }
         } else if t > 30 {
             counters.insert(t, v["c"].as_u64().unwrap());
         }
@@ -5422,6 +5430,12 @@ fn fight13_draws_follow_the_game() {
     for &t in &quants[from..] {
         w.quant(frames[&t]);
         assert_eq!(w.now(), t as i64, "the clock follows the run's");
+        // The boss ogre's turn faces as the game's, quant by quant.
+        if (29_092..=29_339).contains(&t) {
+            let e = w.ents.values().find(|e| e.def.name == "boss_ogre").unwrap();
+            let g = ogre_fwd[&t];
+            assert!((e.fwd.x - g.0).abs() < 1e-3 && (e.fwd.y - g.1).abs() < 1e-3, "ogre facing at {t}: port ({}, {}), game {g:?}", e.fwd.x, e.fwd.y);
+        }
         let Some(&c) = counters.get(&t) else { continue };
         let mine = w.rng.counter as u64 + 2;
         if mine != c {

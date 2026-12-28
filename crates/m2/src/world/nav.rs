@@ -1060,10 +1060,29 @@ impl Motion {
             return (pos, fwd);
         }
         let turn = self.foot.turn_step(delta);
+        // A rotate (the mover's mode 1, 0x4bbfe0) [O]: its first quant arms
+        // it (moving, no turn) when the facing is more than 1 degree off
+        // (0x4bba00 against 0x9b5118), else it is done; then, while the
+        // legs are out of their move state, it only requests 'move'; then
+        // each quant turns by at most the turn step (RotateStep 0x4bbaf0)
+        // until the facing is within the degree, which ends it (0x4ba7f0:
+        // done, no longer moving) [R fight13-38644: the boss ogre's
+        // RotateTask arms at 29092 ms, asks for its legs at 29157, turns
+        // at 29218 and 29274 and ends at 29339].
         if let Some(face) = m.face {
             let want = V2::new(face.x - pos.x, face.y - pos.y);
             let err = curve::heading_change(fwd, want) as f32;
-            if want.x == 0.0 && want.y == 0.0 || err.abs() <= 1f32.to_radians() {
+            let off = !(want.x == 0.0 && want.y == 0.0) && err.abs() > 1f32.to_radians();
+            if !m.armed && off {
+                m.armed = true;
+                m.status |= bits::MOVING;
+                return (pos, fwd);
+            }
+            if m.armed && legs_idle {
+                self.idle = -1.0;
+                return (pos, fwd);
+            }
+            if !off {
                 m.status = (m.status & !bits::MOVING) | bits::DONE;
                 return (pos, fwd);
             }

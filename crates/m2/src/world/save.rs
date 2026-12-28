@@ -76,7 +76,11 @@ use super::{fight, fog, Ent, Id, World};
 /// [`m2_game::economy::kingdom::Kingdom::sync_hud_caps`]), so a loaded game
 /// keeps the player's minimums; a save below 45 counts a kingdom as synced
 /// when its minimums differ from the mission's.
-pub const STATE_VERSION: u32 = 45;
+/// 47: then the fights' RotateTasks and elixir Periodics
+/// ([`super::ai::FightExtra`], by unit); a save below 47 has none: a
+/// unit that was turning to strike decides again at its next update, and
+/// its elixir timer starts afresh.
+pub const STATE_VERSION: u32 = 47;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -327,7 +331,8 @@ impl World {
         let bytes = postcard::to_extend(&self.creatures, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.mission.day_waits(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let caps: Vec<bool> = self.kingdoms.list.iter().map(|k| k.caps_synced).collect();
-        postcard::to_extend(&caps, bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&caps, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        postcard::to_extend(&self.fight_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -384,10 +389,17 @@ impl World {
         };
         // The kingdoms' HUD caps syncs (45; likewise under an older grid's
         // version).
-        let caps: Option<Vec<bool>> = if s.version >= 45 || s.version >= 36 && !rest.is_empty() {
-            Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state caps: {e}"))?)
+        let (caps, rest): (Option<Vec<bool>>, &[u8]) = if s.version >= 45 || s.version >= 36 && !rest.is_empty() {
+            let (c, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state caps: {e}"))?;
+            (Some(c), rest)
         } else {
-            None
+            (None, rest)
+        };
+        // The fights' rotates and elixir timers (47; likewise under an older grid's version).
+        let rotates: BTreeMap<Id, super::ai::FightExtra> = if s.version >= 47 || s.version >= 36 && !rest.is_empty() {
+            postcard::from_bytes(rest).map_err(|e| anyhow!("save state rotates: {e}"))?
+        } else {
+            BTreeMap::new()
         };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
@@ -402,6 +414,7 @@ impl World {
         self.rng_std = s.rng_std;
         self.task_rng = s.task_rng;
         self.ents = s.ents;
+        self.set_fight_extras(rotates);
         self.felled = s.felled;
         self.markers = s.markers;
         self.randomization = s.randomization;

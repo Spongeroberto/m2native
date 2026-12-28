@@ -408,7 +408,7 @@ fn walk_to(w: &mut World, id: Id, p: V2, distance: f32) -> Option<WalkTask> {
 }
 
 pub(super) fn fight_on(w: &World, target: Id, chase: bool) -> Fight {
-    Fight { target, walk: None, repath: 0, give_up: w.now() + 30_000, chase, pursue_until: 0 }
+    Fight::new(target, w.now(), chase, 0)
 }
 
 /// The task's reaction to an attacker (vt+0x3c): true when it took it.

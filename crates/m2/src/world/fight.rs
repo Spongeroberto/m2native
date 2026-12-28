@@ -671,6 +671,41 @@ impl World {
         Some((p, edge, my_radius + if ranged { lim.1 } else { lim.0 }))
     }
 
+    /// The Attacker's facing test (0x52c170, after the reach test, for a
+    /// target of another player, +0xa8) [O]: the point is 0x52c020(0), the
+    /// held force point at a building (`held`) and a unit's chest
+    /// (0x52b9d0); the unit direction to it in xy (the I vector when its
+    /// squared length is at most 1e-5), its dot with the attacker's facing
+    /// capped at 1, and acos of that against the attacker's rpg `Angle`
+    /// (radians, 0x451460): `dstDe` (+0x44) for a melee best action,
+    /// `h2hDe` (+0x3c) for a ranged one. At or above it the status is 3
+    /// (not facing) and the point is returned. [I] no rpg row: facing; a
+    /// building with no force point: its position.
+    pub(super) fn unfaced(&mut self, id: Id, target: Id, held: Option<m2_sim::loco::V2>) -> Option<(f32, f32)> {
+        let (me, t) = (self.ents.get(&id)?, self.ents.get(&target)?);
+        if me.kingdom == t.kingdom {
+            return None;
+        }
+        let angle = me.def.rpg.as_ref()?.angle;
+        let ranged = self.choose_action(id, target, 0.0, (f32::MAX, f32::MAX), Alignment::Harm).is_some_and(|i| self.ents[&id].def.actions[i].ranged);
+        let lim = if ranged { angle.h2h_de } else { angle.dst_de } * 0.017_453_292;
+        let t = &self.ents[&target];
+        let p = match held {
+            Some(p) => (p.x, p.y),
+            None if t.kind == super::Kind::Building => (t.pos.x, t.pos.y),
+            None => {
+                let a = self.missile_aim(id, target);
+                (a[0], a[1])
+            }
+        };
+        let me = &self.ents[&id];
+        let (dx, dy) = (p.0 - me.pos.x, p.1 - me.pos.y);
+        let l2 = dx * dx + dy * dy;
+        let (ux, uy) = if l2 > 1e-5 { (dx / l2.sqrt(), dy / l2.sqrt()) } else { (1.0, 0.0) };
+        let dot = (me.fwd.x * ux + me.fwd.y * uy).min(1.0);
+        (lim as f64 <= (dot as f64).acos()).then_some(p)
+    }
+
     /// Where a missile of `id` aims at `target` (0x723ca0). A unit: its
     /// chest (0x52b9d0; [I] [`MISSILE_AIM_HEIGHT`] above its feet). A
     /// building: 0x52c020(1) [O]: the held force point while the building's

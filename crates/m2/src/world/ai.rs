@@ -135,6 +135,63 @@ pub struct Fight {
     /// [`UNLIMITED`] an unlimited pursuit, < 0 blacked out until -value.
     #[serde(default)]
     pub pursue_until: i64,
+    /// AttackEntity's RotateTask sub-task (+0x118), started when the
+    /// Attacker reports the target in reach but not faced (status 3,
+    /// 0x50c790) [O]. Saved after the entities (STATE_VERSION 47,
+    /// [`World::fight_extras`]), so it is skipped here.
+    #[serde(skip)]
+    pub rotate: Option<m2_game::tasks::movement::RotateTask>,
+    /// AttackEntity Process's elixir Periodic (0x50c790: 0x48f760(2.0)
+    /// first thing, its first poll drawing the random start) [O]. Saved
+    /// with `rotate`.
+    #[serde(skip)]
+    pub elixir: m2_sim::timers::Periodic,
+    /// The game time the fight was made at: the Process in that update
+    /// sees the Attacker's activation status 4 (0x52b9a0) and starts
+    /// nothing [O]. Saved with `rotate`.
+    #[serde(skip)]
+    pub born: i64,
+}
+
+impl Fight {
+    /// A fight made `now`; it gives up after 30 s out of reach.
+    pub fn new(target: Id, now: i64, chase: bool, pursue_until: i64) -> Fight {
+        Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase, pursue_until, rotate: None, elixir: Default::default(), born: now }
+    }
+}
+
+/// The fight state saved after the entities (STATE_VERSION 47).
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+pub struct FightExtra {
+    pub rotate: Option<m2_game::tasks::movement::RotateTask>,
+    pub elixir: m2_sim::timers::Periodic,
+    pub born: i64,
+}
+
+/// AttackEntity Process 0x50c790's first step [O]: every 2 s (a Periodic
+/// whose first poll draws its start, 0x48f6da) an attacker within
+/// `m2AttackEntityTask_ResetDistance` (25 m, 3-D) of its target drinks
+/// the first usable elixir of type 0, 1 or 2 in its inventory.
+pub(super) fn elixir_poll(w: &mut World, id: Id, f: &mut Fight) {
+    let now = w.now();
+    let fire = f.elixir.poll(now, 2.0, &mut w.rng);
+    let (Some(me), Some(t)) = (w.ents.get(&id), w.ents.get(&f.target)) else { return };
+    let d = ((t.pos.x - me.pos.x).powi(2) + (t.pos.y - me.pos.y).powi(2) + (t.z - me.z).powi(2)).sqrt();
+    if fire && d < w.task_set.attack_entity_reset_distance {
+        w.use_elixir(id, &[0, 1, 2]);
+    }
+}
+
+/// A fight let go of: its walk and its rotate are stopped (OnStop of
+/// WalkTask 0x524470 and RotateTask 0x51cb60).
+pub(super) fn drop_fight(w: &mut World, id: Id, f: Option<Fight>) {
+    let Some(mut f) = f else { return };
+    if let Some(mut wk) = f.walk.take() {
+        stop_walk(w, id, &mut wk);
+    }
+    if let Some(mut rt) = f.rotate.take() {
+        let _ = with_mover(w, id, |mv, _| rt.on_stop(mv));
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
@@ -606,7 +663,11 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
             let pursue_until = if matches!(t.params, TaskParams::Attack { a: true, .. }) { UNLIMITED } else { 0 };
             match target {
                 Some(target) => {
-                    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false, pursue_until });
+                    // The task's first Process runs in the update that
+                    // starts it; `fight` runs from the next (see there).
+                    let mut f = Fight::new(target, now, false, pursue_until);
+                    elixir_poll(w, id, &mut f);
+                    t.fight = Some(f);
                     t.body = Body::Attack;
                 }
                 None => t.body = Body::Idle,
@@ -745,10 +806,32 @@ pub(super) fn walk_timer(w: &mut World, id: Id) {
     let Some(u) = e.unit.as_mut() else { return };
     let Some(t) = u.task.as_ref() else { return };
     let Some(cur) = u.motion.cur.as_ref() else { return };
-    let ended = t.body.walk().into_iter().chain(t.fight.as_ref().and_then(|f| f.walk.as_ref())).any(|wk| wk.handle == cur.handle && m2_game::tasks::movement::walk_wakes_behaviour(alive, cur.status));
+    let ended = t.body.walk().into_iter().chain(t.fight.as_ref().and_then(|f| f.walk.as_ref())).any(|wk| wk.handle == cur.handle && m2_game::tasks::movement::walk_wakes_behaviour(alive, cur.status))
+        // RotateTask's timer 0x51cba0 does the same on `status & 0x34`
+        // [O; R fight13-38644: the boss ogre's rotate ends at 29339 ms and
+        // its behaviour updates, forced, at 29403].
+        || t.fight.as_ref().and_then(|f| f.rotate.as_ref()).is_some_and(|rt| rt.handle == cur.handle && m2_game::tasks::movement::walk_wakes_behaviour(alive, cur.status));
     if ended {
         if let Some(b) = u.behaviour.as_mut() {
             b.is_force = true;
+        }
+    }
+}
+
+impl World {
+    /// The units' fight rotates and elixir timers, saved after the
+    /// entities (STATE_VERSION 47).
+    pub(super) fn fight_extras(&self) -> std::collections::BTreeMap<Id, FightExtra> {
+        self.ents.iter().filter_map(|(&id, e)| e.unit.as_ref()?.task.as_ref()?.fight.as_ref().map(|f| (id, FightExtra { rotate: f.rotate.clone(), elixir: f.elixir, born: f.born }))).collect()
+    }
+
+    pub(super) fn set_fight_extras(&mut self, extras: std::collections::BTreeMap<Id, FightExtra>) {
+        for (id, x) in extras {
+            if let Some(f) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).and_then(|u| u.task.as_mut()).and_then(|t| t.fight.as_mut()) {
+                f.rotate = x.rotate;
+                f.elixir = x.elixir;
+                f.born = x.born;
+            }
         }
     }
 }
@@ -1229,11 +1312,41 @@ pub(super) fn pay_tax_card(w: &mut World, id: Id, b: Id) -> f32 {
 /// the walk sub-task's status, 2 on a failed walk [O]); the fight then
 /// ends Failed for the zone to re-pick.
 fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
+    let s = fight_step(w, id, f, zone);
+    if s != Status::Working {
+        if let Some(mut rt) = f.rotate.take() {
+            let _ = with_mover(w, id, |mv, _| rt.on_stop(mv));
+        }
+    }
+    s
+}
+
+fn fight_step(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
     let now = w.now();
     let Some(t) = w.ents.get(&f.target) else { return Status::Done };
     if !attackable(t) {
         return Status::Done;
     }
+    elixir_poll(w, id, f);
+    // The first Process (the update that made the fight) starts nothing.
+    if f.born == now {
+        return Status::Working;
+    }
+    // The RotateTask sub-task runs until its handle ends; meanwhile the
+    // Attacker, flagged busy (+0x28 bit 0), reports status 0, so Process
+    // starts nothing (0x52c170, 0x50c790) [O]. The update that sees it
+    // end clears the flag; the Attacker's quant after it decides again.
+    let mut rotated = false;
+    if let Some(rt) = &f.rotate {
+        if with_mover(w, id, |mv, _| rt.process(mv)).unwrap_or(Status::Failed) == Status::Working {
+            return Status::Working;
+        }
+        if let Some(mut rt) = f.rotate.take() {
+            let _ = with_mover(w, id, |mv, _| rt.on_stop(mv));
+        }
+        rotated = true;
+    }
+    let Some(t) = w.ents.get(&f.target) else { return Status::Done };
     // Blacked out after a pursuit ran out of time: wait, then end (the
     // +0x180 timer, 0x50c790) [O].
     if f.pursue_until < 0 {
@@ -1309,6 +1422,11 @@ fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
         // at the recording's game speed 4 (m2AIFix1 scales the period).]
         // A building is approached at the attacker's force point
         // (0x50c790 state 2 → 0x52c5b0) [O].
+        // A rotate that just ended: the pursuit (status 2) starts at the
+        // next update.
+        if rotated {
+            return Status::Working;
+        }
         let (point, distance) = match w.approach_point(id, f.target, m2_game::combat::Alignment::Harm) {
             Some((pt, r)) => (p2(pt), r.max(0.5)),
             None => (p2(tp), (reach * 0.8 + t_radius + my_radius).max(0.5)),
@@ -1351,10 +1469,27 @@ fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
     if f.pursue_until != UNLIMITED {
         f.pursue_until = 0;
     }
+    let ended = rotated || f.walk.is_some();
     if let Some(mut wk) = f.walk.take() {
         stop_walk(w, id, &mut wk);
-        let face = bld.map_or(p2(tp), |(p, ..)| p2(p));
-        let _ = with_mover(w, id, |mv, _| mv.rotate(face));
+    }
+    // In reach but not facing the point (status 3): Process starts a
+    // RotateTask to it (RotateStaticParams, 0x50c790 → OnStart 0x51cb10)
+    // and runs it once in the same call; no strike meanwhile [O]. Its
+    // status is seen by the update after the one that set it: the one
+    // after the task's start (whose Process sees the activation's status
+    // 4) or after a sub-task's end [O; R fight13-38644: the boss ogre's
+    // AttackEntity on peasant_house1 at 28975 ms, rotate armed at 29092,
+    // the blow begun at 29465 instead of at 28975].
+    if !swinging {
+        if let Some(point) = w.unfaced(id, f.target, bld.map(|(p, ..)| p)) {
+            if !ended {
+                let mut rt = m2_game::tasks::movement::RotateTask::new(point);
+                let _ = with_mover(w, id, |mv, _| rt.on_start(mv));
+                f.rotate = Some(rt);
+            }
+            return Status::Working;
+        }
     }
     match w.strike(id, f.target, d) {
         super::fight::Strike::Killed => Status::Done,
@@ -1514,9 +1649,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
     // however far (AttackEntityTask's PursueTask has no sight leash).
     if let (Some(f), Body::Scripted(super::orders::Run::AttackZone { center, external, .. })) = (&t.fight, &t.body) {
         if !w.ents.get(&f.target).is_some_and(|e| dist(e.pos, *center) < *external) {
-            if let Some(mut wk) = t.fight.take().and_then(|f| f.walk) {
-                stop_walk(w, id, &mut wk);
-            }
+            drop_fight(w, id, t.fight.take());
         }
     }
     // ProtectEntity's AttackEntityInZone (offer 0x5175d0: centre the
@@ -1526,18 +1659,14 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
     // CastingTask.
     if let Some((c, ext)) = t.fight.as_ref().and_then(|_| protect_zone(w, t)) {
         if !t.fight.as_ref().and_then(|f| w.ents.get(&f.target)).is_some_and(|e| dist(e.pos, c) < ext) {
-            if let Some(mut wk) = t.fight.take().and_then(|f| f.walk) {
-                stop_walk(w, id, &mut wk);
-            }
+            drop_fight(w, id, t.fight.take());
         }
     }
     // PatrolTask's zone drops a target beyond the external radius alike.
     if let (Some(f), Body::Patrol { zone: Some(c), .. }) = (&t.fight, &t.body) {
         let ext = w.ents[&id].unit.as_ref().map_or(10.0, |u| u.guard_point.guard_radius);
         if !w.ents.get(&f.target).is_some_and(|e| dist(e.pos, *c) < ext) {
-            if let Some(mut wk) = t.fight.take().and_then(|f| f.walk) {
-                stop_walk(w, id, &mut wk);
-            }
+            drop_fight(w, id, t.fight.take());
         }
     }
     if let Some(mut f) = t.fight.take() {
@@ -1610,7 +1739,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             let gp = w.ents[&id].unit.as_ref().map(|u| u.guard_point).unwrap_or_default();
             if let Some(c) = *zone {
                 if let Some(e) = super::ability::zone_target(w, id, c, gp.zone_radius, true) {
-                    t.fight = Some(Fight { target: e, walk: None, repath: 0, give_up: now + 30_000, chase: true, pursue_until: 0 });
+                    t.fight = Some(Fight::new(e, now, true, 0));
                     return Status::Working;
                 }
                 *zone = None;
@@ -1630,7 +1759,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                         stop_walk(w, id, &mut wk);
                     }
                     *zone = Some(me);
-                    t.fight = Some(Fight { target: e, walk: None, repath: 0, give_up: now + 30_000, chase: true, pursue_until: 0 });
+                    t.fight = Some(Fight::new(e, now, true, 0));
                     return Status::Working;
                 }
             }
@@ -1823,7 +1952,7 @@ fn quest_attack(w: &mut World, id: Id, t: &mut Task) -> Status {
         return Status::Done;
     }
     let now = w.now();
-    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: true, pursue_until: 0 });
+    t.fight = Some(Fight::new(target, now, true, 0));
     Status::Working
 }
 
@@ -1903,7 +2032,7 @@ fn roam(w: &mut World, id: Id, t: &mut Task, started: Option<Attempt>, enemy: Op
                 });
             }
             let now = w.now();
-            t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false, pursue_until: 0 });
+            t.fight = Some(Fight::new(target, now, false, 0));
             return Status::Working;
         }
     }
@@ -1936,11 +2065,7 @@ impl UnitEnv<'_> {
         if t.started && super::emotion::clears_on_finish(t.kind) {
             self.w.set_emotion(id, None);
         }
-        if let Some(mut f) = t.fight.take() {
-            if let Some(mut wk) = f.walk.take() {
-                stop_walk(self.w, id, &mut wk);
-            }
-        }
+        drop_fight(self.w, id, t.fight.take());
         if matches!(t.kind, TaskKind::AttackQuest | TaskKind::ProtectQuest | TaskKind::ExploreQuest) {
             super::quest::remove_hero(self.w, id);
         }
