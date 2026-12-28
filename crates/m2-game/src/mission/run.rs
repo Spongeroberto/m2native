@@ -150,6 +150,9 @@ pub struct Thread {
     pub owner: String,
     /// Waits for the player to close a message box.
     pub waiting: bool,
+    /// `delay_days`: the new-day count (`MissionWorld::day`) the thread
+    /// waits for (saved from STATE_VERSION 44).
+    wait_day: Option<i64>,
 }
 
 /// Commands run per thread per quant before it is forced to yield (a
@@ -330,6 +333,7 @@ impl Mission {
             subject: None,
             owner,
             waiting: false,
+            wait_day: None,
         };
         self.step(w, &mut t, now);
         if !t.frames.is_empty() {
@@ -341,7 +345,7 @@ impl Mission {
     /// was made: the action list `cmds` goes on at its command `pc`, after
     /// `wait_until`, or once the player closes a message box (`waiting`).
     pub fn resume(&mut self, cmds: Arc<Vec<Cmd>>, owner: String, pc: usize, wait_until: i64, waiting: bool) {
-        self.threads.push(Thread { frames: vec![Frame::Block { cmds, pc }], wait_until, last: None, subject: None, owner, waiting });
+        self.threads.push(Thread { frames: vec![Frame::Block { cmds, pc }], wait_until, last: None, subject: None, owner, waiting, wait_day: None });
     }
 
     /// Start a thread inside nested `if` / `while` bodies: `path` is the
@@ -391,7 +395,7 @@ impl Mission {
             return false;
         }
         frames.push(Frame::Block { cmds: list, pc: last + 1 });
-        self.threads.push(Thread { frames, wait_until, last: None, subject, owner, waiting });
+        self.threads.push(Thread { frames, wait_until, last: None, subject, owner, waiting, wait_day: None });
         true
     }
 
@@ -491,6 +495,12 @@ impl Mission {
         if now < t.wait_until || t.last == Some(now) || t.waiting {
             return;
         }
+        if let Some(d) = t.wait_day {
+            if w.day() < d {
+                return;
+            }
+            t.wait_day = None;
+        }
         t.last = Some(now);
         let mut budget = STEP_BUDGET;
         while let Some(frame) = t.frames.last_mut() {
@@ -560,14 +570,13 @@ impl Mission {
                 // when reached (0x7074a0: on, current 0); the counter adds one
                 // on each new-day event 0x6ad085 (0x707460) and the delay
                 // ends when it reaches `d` [O]. So it waits for `ceil(d)`
-                // new-day events (the next one, then a day length apart
-                // [I: the restart quant is left out]), not `d` whole days: a box closed at 38 s and one closed at once
-                // both give day 3 (135 s) after `delay_days 1` +
-                // `delay_days 2`.
+                // new-day events, not `d` whole days: a box closed at 38 s
+                // and one closed at once both give day 3 after
+                // `delay_days 1` + `delay_days 2`; with `m2LongDay 1`,
+                // `delay_days 3` took 3.23 s (r51-16092) [R].
                 Cmd::DelayDays(d) => {
-                    let day = (w.day_seconds() * 1000.0) as i64;
-                    t.wait_until = if d <= 0.0 { now } else { w.next_day_ms(now) + (d.ceil() as i64 - 1) * day };
-                    if t.wait_until > now {
+                    if d > 0.0 {
+                        t.wait_day = Some(w.day() + d.ceil() as i64);
                         return;
                     }
                 }
@@ -827,6 +836,57 @@ impl Mission {
         }
     }
 
+    /// Per running thread, the new-day count its `delay_days` waits for
+    /// (the save's STATE_VERSION 44 trailer).
+    pub fn day_waits(&self) -> Vec<Option<i64>> {
+        self.threads.iter().map(|t| t.wait_day).collect()
+    }
+
+    /// Put [`Mission::day_waits`] back after [`Mission::restore`].
+    pub fn set_day_waits(&mut self, waits: &[Option<i64>]) {
+        for (t, d) in self.threads.iter_mut().zip(waits) {
+            t.wait_day = *d;
+        }
+    }
+
+    /// Make the last resumed thread wait for new-day count `day` (an
+    /// original save's `delay_days`).
+    pub fn set_last_wait_day(&mut self, day: i64) {
+        if let Some(t) = self.threads.last_mut() {
+            t.wait_day = Some(day);
+            t.wait_until = 0;
+        }
+    }
+
+    /// A save below STATE_VERSION 44 stored a `delay_days` as a time: the
+    /// next day's deadline plus (n − 1) day lengths. Each thread whose last
+    /// command run is a `delay_days` and whose wait is still ahead waits
+    /// for the new day count that time stood for instead.
+    pub fn convert_legacy_day_waits(&mut self, now: i64, day: i64, deadline: i64, day_ms: i64) {
+        for t in &mut self.threads {
+            let at_days = matches!(t.frames.last(), Some(Frame::Block { cmds, pc }) if *pc > 0 && matches!(cmds.get(*pc - 1), Some(Cmd::DelayDays(_))));
+            if at_days && t.wait_until > now {
+                let next = if deadline > 0 { deadline.max(now) } else { now + day_ms };
+                let left = ((t.wait_until - next) as f64 / day_ms.max(1) as f64).round() as i64 + 1;
+                t.wait_day = Some(day + left.max(1));
+                t.wait_until = 0;
+            }
+        }
+    }
+
+    /// The `wait_until` a thread's `delay_days` stands for as a time (the
+    /// next day's deadline plus a day length for each further day), for
+    /// writing an original save; other threads' `wait_until`.
+    pub fn wait_times(&self, now: i64, day: i64, deadline: i64, day_ms: i64) -> Vec<i64> {
+        self.threads
+            .iter()
+            .map(|t| match t.wait_day {
+                Some(d) => (if deadline > 0 { deadline.max(now) } else { now + day_ms }) + (d - day - 1).max(0) * day_ms,
+                None => t.wait_until,
+            })
+            .collect()
+    }
+
     /// Scripts waiting on a message box.
     pub fn messages_open(&self) -> usize {
         self.threads.iter().filter(|t| t.waiting).count()
@@ -897,7 +957,7 @@ impl Mission {
                     FrameSave::ForEach { body, items, next } => Frame::ForEach { body: get(&lists, body)?, items, next },
                 });
             }
-            threads.push(Thread { frames, wait_until: t.wait_until, last: t.last, subject: t.subject, owner: t.owner, waiting: t.waiting });
+            threads.push(Thread { frames, wait_until: t.wait_until, last: t.last, subject: t.subject, owner: t.owner, waiting: t.waiting, wait_day: None });
         }
         self.counters = s.counters;
         self.triggers = s.triggers;

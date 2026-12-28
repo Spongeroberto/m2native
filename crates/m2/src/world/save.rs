@@ -69,7 +69,10 @@ use super::{fight, fog, Ent, Id, World};
 /// 43: then each move's obstacle lookahead (`Move::look`: the polyline and
 /// the interval tables of 0x41f720); a move restored without it tests the
 /// curve's point instead of the polyline's until its next path.
-pub const STATE_VERSION: u32 = 43;
+/// 44: then each script thread's `delay_days` target (the new-day count it
+/// waits for, [`m2_game::mission::run::Mission::day_waits`]); a save below
+/// 44 stored that wait as a time, converted to the day count it stood for.
+pub const STATE_VERSION: u32 = 44;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -317,7 +320,8 @@ impl World {
         let bytes = postcard::to_extend(&self.fades, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.sensors, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.poses, bytes).map_err(|e| anyhow!("save state: {e}"))?;
-        postcard::to_extend(&self.creatures, bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.creatures, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        postcard::to_extend(&self.mission.day_waits(), bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -357,16 +361,28 @@ impl World {
         } else {
             (None, rest)
         };
-        let (poses, creatures): (Option<BTreeMap<Id, super::pose::PoseState>>, Option<BTreeMap<Id, super::creatures::Creature>>) = if s.version >= 42 || s.version >= 36 && !rest.is_empty() {
+        let (poses, creatures, rest): (Option<BTreeMap<Id, super::pose::PoseState>>, Option<BTreeMap<Id, super::creatures::Creature>>, &[u8]) = if s.version >= 42 || s.version >= 36 && !rest.is_empty() {
             let (p, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state poses: {e}"))?;
-            (Some(p), Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state creatures: {e}"))?))
+            let (c, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state creatures: {e}"))?;
+            (Some(p), Some(c), rest)
         } else {
-            (None, None)
+            (None, None, rest)
+        };
+        // The script threads' day waits (44; a world on an older grid
+        // writes them under its grid's version too).
+        let day_waits: Option<Vec<Option<i64>>> = if s.version >= 44 || s.version >= 36 && !rest.is_empty() {
+            Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state day waits: {e}"))?)
+        } else {
+            None
         };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
         self.mission.restore(s.mission).map_err(|e| anyhow!(e))?;
+        match &day_waits {
+            Some(d) => self.mission.set_day_waits(d),
+            None => self.mission.convert_legacy_day_waits(s.clock.time_ms as i64, s.days.day as i64, s.days.deadline, (super::LONG_DAY as f64 * 1000.0) as i64),
+        }
         self.clock = s.clock;
         self.rng = s.rng;
         self.rng_std = s.rng_std;

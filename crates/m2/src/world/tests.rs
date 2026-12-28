@@ -4997,6 +4997,68 @@ fn install_tutorial_hire_and_research_times_as_run_45() {
 /// 0x100ca1a0 BeginSpeed(S, 20)) the behaviour re-arms with k = the ramp's
 /// target, `eQuantControl::Speed` (scene.dll 0x100c9af0), not the ramped
 /// quant speed [O]; at speed 4 that is 400 ms [R r46b-24824].
+/// 13_giant_ogre's `ogre_comes_to_castle` on 1 s days (the game's
+/// `m2LongDay 1`, r51-16092): the woken ogre's attack_castle waypoint ends
+/// three new-day events later, when `update behaviour` stops the
+/// WaypointBoldTask and switches the strategy to everyday in the same
+/// quant (0x6a1670 → 0x4b6100) [O]; the game's took 3.23 s on its 250 ms
+/// quants [R]. The `delay_days` target survives a save and load
+/// (STATE_VERSION 44).
+#[test]
+fn install_update_behaviour_ends_the_castle_waypoint_three_days_on() {
+    use m2_game::behaviour::ids::{Strategy, TaskKind};
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/13_giant_ogre", 0.0, 1).expect("13_giant_ogre loads");
+    let short_days = |w: &mut World| {
+        if w.days.deadline > w.now() + 1000 {
+            w.days.deadline = w.now() + 1000;
+        }
+    };
+    let ogre = |w: &World| w.ents.values().find(|e| e.def.name == "boss_ogre" && e.alive).map(|e| e.id);
+    let state = |w: &World, id: Id| {
+        let u = w.ents[&id].unit.as_ref().unwrap();
+        (u.task.as_ref().map(|t| t.kind), u.behaviour.as_ref().map(|b| b.current_strategy))
+    };
+    // Until the castle trigger fires with the ogre asleep.
+    while !w.mission.triggers[10].on {
+        assert!(w.now() < 200_000, "ogre_comes_to_castle by 200 s");
+        while !w.script.boxes.is_empty() {
+            w.command(&Command::CloseMessage);
+        }
+        short_days(&mut w);
+        w.quant(TICK_MS);
+    }
+    let id = ogre(&w).expect("the ogre");
+    assert_eq!(state(&w, id).0, Some(TaskKind::Sleep));
+    // Wake it, as the game's heroes did.
+    let k = w.player.unwrap();
+    let hero = { let p = w.ents[&id].pos; w.spawn_unit_at("hero_warrior", V2::new(p.x + 3.0, p.y), Some(k), None) }.expect("a hero");
+    let mut hits = 0;
+    while state(&w, id).0 != Some(TaskKind::WaypointBold) {
+        assert!(hits < 400, "the waypoint starts once the ogre is awake");
+        w.hits.push((id, hero, 1.0));
+        short_days(&mut w);
+        w.quant(TICK_MS);
+        hits += 1;
+    }
+    if let Some(h) = w.ents.get_mut(&hero) {
+        h.alive = false;
+    }
+    let start = w.now();
+    let saved = w.state().expect("save");
+    let mut b = World::restore(w.vfs.clone(), 0.0, &saved).expect("load");
+    for w in [&mut w, &mut b] {
+        while state(w, id).0 == Some(TaskKind::WaypointBold) {
+            assert!(w.now() - start < 10_000, "the waypoint ends within three short days");
+            short_days(w);
+            w.quant(TICK_MS);
+        }
+        let took = w.now() - start;
+        assert!((2_000..=3_600).contains(&took), "three new days on: {took} ms");
+        assert_eq!(state(w, id).1, Some(Strategy::Everyday), "switched in the same quant");
+    }
+}
+
 /// The castle guard's GuardTask goes round the same three points lap after
 /// lap, waiting 2 s at each (0x527820, 0x5276d0) [O]. In r50 (13_giant_ogre)
 /// the first guard_veteran's walks went to (58.04, 41.24), (32.92, 55.97),

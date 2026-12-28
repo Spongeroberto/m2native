@@ -912,8 +912,12 @@ fn read_threads(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> Vec<
                 // State = days already counted [S: 1 of 2 two days after it
                 // started]; the rest end on day changes from the next one.
                 let left = (*d as i64 - state.max(0.0) as i64).max(1);
-                let until = w.days.deadline + (left - 1) * (super::LONG_DAY as f64 * 1000.0) as i64;
-                resume(w, until, false);
+                let n = w.mission.day_waits().len();
+                resume(w, 0, false);
+                if w.mission.day_waits().len() > n {
+                    let day = w.days.day as i64 + left;
+                    w.mission.set_last_wait_day(day);
+                }
             }
             Cmd::Delay(d) => {
                 // State = seconds already waited [S: `delay 90` at 17.528 in
