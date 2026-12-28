@@ -1907,9 +1907,11 @@ impl App {
     /// and collect minimums become 25 / 10 (`World::sync_hud_caps`) [R r54,
     /// 13_giant_ogre: listener 0x5d9430 at game t=0, 0.46 s after the click,
     /// via 0x40819c -> 0x623aad -> 0x5d95f8; r53b: minimum 10 from 0.134 s].
-    /// 0x623910 returns before the refresh when `0x77a270(2,0)` is false; what
-    /// that guard tests is not known, and it is taken to pass [I]. Saves and
-    /// multiplayer keep their minimums [U].
+    /// 0x623910 returns before the refresh when `0x77a270(2,0)` is false; it
+    /// passed in 13 and 12_tradepost [R r54, r57], what it tests is not known
+    /// [I]. A loaded save keeps its minimums: the game's refresh after a quick
+    /// load fired no listener [R r57] (saved with the kingdom, STATE_VERSION
+    /// 45). Multiplayer is not recorded [U].
     fn start_from_load_screen(&mut self) {
         self.load_scr = None;
         self.frame_at = std::time::Instant::now();
