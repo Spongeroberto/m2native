@@ -170,8 +170,10 @@ pub fn legacy() -> bool {
 /// a leaf's zones in the order they went in (0x1010ac00 appends). So the
 /// outlines, in load order, sorted by their leaf's Z order [R
 /// loadsteps13g-30768: 13_giant_ogre's 454 polygon obstacles come in this
-/// order, with the world box as the storage's (I: its Create call is not
-/// traced)]. Returns the outline indices in that order.
+/// order; anim13-13568's dump of the storage ('ps'): its root is the world
+/// clipper, leaf level 6, every zone in the port's leaf and in its order
+/// there, the same 454 at 0, 5.0 and 5.2 s]. Returns the outline indices in
+/// that order.
 pub fn storage_order(world: [f32; 4], outlines: &[Outline]) -> Vec<usize> {
     let n = 64.0f32;
     let cell = |p: f32, lo: f32, side: f32| ((n * (p - lo)) / side).trunc().clamp(0.0, n - 1.0) as u32;
