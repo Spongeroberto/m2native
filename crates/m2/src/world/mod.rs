@@ -2515,7 +2515,12 @@ impl World {
             });
             l.add(b);
         }
-        for o in self.ents.values().filter(|o| o.alive && o.inside.is_none() && o.unit.is_some()) {
+        // A unit inside a building keeps its area where it went in, and its
+        // box follows its idle pose: entering (0x716a60 -> 0x4215e0) does
+        // not remove it [O], and in anim13-13568 the peasant woman who went
+        // into the castle at 2.0 s keeps her area, rebuilt as she idles, to
+        // the recording's end at 39.9 s ('su', no 'gone') [R].
+        for o in self.ents.values().filter(|o| o.alive && o.unit.is_some()) {
             l.add(self.unit_area(o));
         }
         l

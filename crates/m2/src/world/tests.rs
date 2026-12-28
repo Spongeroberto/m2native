@@ -4510,7 +4510,7 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
 fn units_box_their_poses_as_the_game_13_anim13() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/anim13-13568/m2oracle-13568-loadsteps.jsonl") else { return };
-    let evs: Vec<serde_json::Value> = text.lines().filter(|l| l.starts_with("{\"ev\":\"nq\"") || l.starts_with("{\"ev\":\"b\"") || l.starts_with("{\"ev\":\"bn\"")).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let evs: Vec<serde_json::Value> = text.lines().filter(|l| ["nq", "b", "bn", "su"].iter().any(|e| l.starts_with(&format!("{{\"ev\":\"{e}\"")))).filter_map(|l| serde_json::from_str(l).ok()).collect();
     let all: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
     let from = (1..all.len()).rev().find(|&k| all[k] < all[k - 1]).unwrap_or(0);
     let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
@@ -4522,7 +4522,8 @@ fn units_box_their_poses_as_the_game_13_anim13() {
     let dir = "map/campaign_01/13_giant_ogre";
     let water = crate::mprun::water(&vfs, dir).unwrap();
     let mut w = World::load(vfs, dir, water, 3_704_265_761).unwrap();
-    let (mut last, mut checked, mut boxes, mut near) = (0u32, 0, 0, 0);
+    let su: BTreeMap<u32, &serde_json::Value> = evs.iter().filter(|v| v["ev"] == "su").map(|v| (v["t"].as_u64().unwrap() as u32, v)).collect();
+    let (mut last, mut checked, mut boxes, mut near, mut areas, mut areas_near, mut inside) = (0u32, 0, 0, 0, 0, 0, 0);
     for &t in &all[from..] {
         if t > 7153 {
             break;
@@ -4548,7 +4549,22 @@ fn units_box_their_poses_as_the_game_13_anim13() {
                 near += 1;
             }
         }
+        // The storage's unit areas that changed in the quant ('su'): each is
+        // the port's unit area, those of the units inside buildings too.
+        for r in su.get(&t).into_iter().flat_map(|v| v["rows"].as_array().unwrap()).filter(|r| r[4] != "boss_ogre") {
+            let gb: Vec<f32> = r[7][1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+            let c = V2::new((gb[0] + gb[3]) / 2.0, (gb[1] + gb[4]) / 2.0);
+            let Some(e) = w.ents.values().filter(|e| e.alive && e.unit.is_some() && e.def.name == r[4].as_str().unwrap()).min_by(|a, b| (a.pos.x - c.x).hypot(a.pos.y - c.y).total_cmp(&(b.pos.x - c.x).hypot(b.pos.y - c.y))) else { continue };
+            areas += 1;
+            inside += e.inside.is_some() as usize;
+            let b = w.unit_area(e);
+            if [b[0] - gb[0], b[1] - gb[1], b[2] - gb[3], b[3] - gb[4]].iter().all(|d| d.abs() < 0.01) {
+                areas_near += 1;
+            }
+        }
     }
+    eprintln!("{areas_near} of {areas} unit areas within 1 cm ({inside} inside)");
+    assert!(inside > 20 && areas_near * 100 >= areas * 90, "{areas_near} of {areas} unit areas within 1 cm ({inside} inside)");
     eprintln!("{near} of {boxes} boxes within 1 cm, {checked} quants checked");
     assert!(checked > 60, "{checked} quants checked");
     assert!(boxes > 200 && near * 100 >= boxes * 97, "{near} of {boxes} boxes within 1 cm");
@@ -4737,7 +4753,10 @@ fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
 }
 
 /// A save in the middle of a Pocket (walking, then inside the lair)
-/// restores and runs on as the world that ran straight on.
+/// restores and runs on as the world that ran straight on. The second
+/// Pocket may start on the very door point the king came out at: a walk to
+/// its own position escapes (5, 5) first (FindPath 0x4bc0c0 [O]), up to
+/// some 20 m out and back, so the inside save is waited for up to 20 s.
 #[test]
 fn install_pocket_save_and_restore_mid_way() {
     let Some((mut w, king)) = ratking_at(V2::new(106.73, 60.65)) else { return };
@@ -4745,7 +4764,7 @@ fn install_pocket_save_and_restore_mid_way() {
     super::script::pocket(&mut w, &[king], "sewers", "sewers");
     let pos = |x: &World| x.ents.values().map(|e| (e.id, e.pos.x.to_bits(), e.pos.y.to_bits(), e.inside)).collect::<Vec<_>>();
     let mut saved = 0;
-    for _ in 0..(8_000 / TICK_MS) {
+    for _ in 0..(26_000 / TICK_MS) {
         w.quant(TICK_MS);
         let walking = w.now() % 2_000 == 0 && saved == 0;
         let inside = saved == 1 && w.ents[&king].inside.is_some();
