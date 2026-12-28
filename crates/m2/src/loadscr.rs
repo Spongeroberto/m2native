@@ -417,16 +417,17 @@ mod tests {
         assert!(label.contains("One Evening on the Edge of the Desert"), "{label}");
         assert!(label.ends_with("surrounded by minotaurs...</font></block>") || label.contains("surrounded by minotaurs..."), "{label}");
         // The texts panel fitted to the screen (0x4083e0): the game gave
-        // PANEL_texts 570 x 411 [R lords13-6436]; the port's text of this
-        // briefing is shorter (395 px at the width where the game's is
-        // 411), so the first width tried, 500, already fits: 500 x 417.
+        // PANEL_texts 570 x 411 [R lords13-6436]. With the tagged-text line
+        // step (Font+0x28) and block right margins (9) the height matches;
+        // the port fits at 550, 20 px (one SCROLLBAR width) narrower than
+        // the game [U: where the extra 20 px of the label's width go].
         let mut gui = gui;
         s.fit_texts(&mut gui, &vfs);
         let pt = s.win.root.find("PANEL_texts").unwrap();
         let (w, h) = (pt.props.int("width"), pt.props.int("height"));
         assert!(h > 0 && h < 725 - 300 && pt.visible(), "{w} x {h}");
         assert_eq!(s.win.root.find("mission_description").unwrap().props.int("width"), w);
-        assert_eq!((w, h), (500, 417));
+        assert_eq!((w, h), (550, 411));
         assert!(s.win.root.find("but_start").unwrap().visible());
         assert!(!s.win.root.find("progress").unwrap().visible());
     }
