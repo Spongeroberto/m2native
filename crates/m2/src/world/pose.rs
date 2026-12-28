@@ -74,6 +74,32 @@ pub struct PoseModel {
     /// `pose_to_move_default` and `pose_to_idle_default`.
     pub to_walk: Option<BlendTo>,
     pub to_idle: Option<BlendTo>,
+    /// The FSM's way to the corpse (`to_death`, `death_anim`, `death`).
+    pub death: Option<DeathModel>,
+}
+
+/// A unit's death in its AnimationsFSM: `to_death`'s blend if its state
+/// has one (the guards' `pose_to_ag_idle` 0.07 s, the skeletons' none),
+/// `death_anim`'s clip at its speed, then the `death` state's blend
+/// (`pose_from_death`, 0.5 s, to the death clip's last frame).
+#[derive(Clone, Copy)]
+pub struct DeathModel {
+    pub to_death: Option<BlendTo>,
+    pub clip: usize,
+    /// Frames a second: the clip's fps times the state's speed.
+    pub rate: f32,
+    pub from_death: Option<BlendTo>,
+}
+
+/// Where a dead unit's death animation is (saved).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub enum DeathAnim {
+    /// `to_death`'s blend: its time and duration.
+    ToDeath { t: f32, dur: f32 },
+    /// The death clip and its next frame.
+    Clip { frame: f32 },
+    /// `pose_from_death`: its time and duration (FINAL_DEATH sent).
+    From { t: f32, dur: f32 },
 }
 
 fn quat_of(m: &Matrix34) -> [f32; 4] {
@@ -158,7 +184,11 @@ impl PoseModel {
         let walk = first("move_default").and_then(|(n, sp)| Some((index(&n)?, sp)));
         let to_walk = blend("pose_to_move_default");
         let to_idle = blend("pose_to_idle_default");
-        Some(PoseModel { sk, mirror, scale, volumes, clips, walk, to_walk, to_idle })
+        let death = first("death_anim").and_then(|(n, sp)| {
+            let clip = index(&n)?;
+            Some(DeathModel { to_death: blend("to_death"), clip, rate: clips[clip].fps * sp, from_death: blend("death") })
+        });
+        Some(PoseModel { sk, mirror, scale, volumes, clips, walk, to_walk, to_idle, death })
     }
 
     pub fn clip_index(&self, name: &str) -> Option<usize> {
@@ -436,4 +466,77 @@ pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>
     }
     st.pre = Some(pre.unwrap_or_else(|| next.clone()));
     st.pose = Some(next);
+}
+
+/// One quant of a dead unit's animation (`World::death_poses`); `None` at
+/// its death quant. The FSM's death requests as run fight13-38644 logs
+/// them [R, 'an'/'aq' of three skeletons and a guard]:
+/// - at the death quant `to_death`'s blend starts (START|TIME, its speed
+///   the time, so the guard's `pose_to_ag_idle` shows `delta` of 0.07 s),
+///   or, with no blend in the state (the skeletons), the death clip starts
+///   at once (START), its frame already a quant on (`rate · delta`);
+/// - a blend whose time passes its duration in the animation system's
+///   quant ends there, and the FSM starts the death clip in the same quant;
+/// - the death clip applies its frame and advances; a frame to apply past
+///   its last stops it inside the animator's quant (0x1001f190: the clip
+///   past its last frame at 116.70 stays a quant, then stops), and the `death`
+///   state's `pose_from_death` starts (START|TIME 0.5, the 0.001 of a
+///   target the bones are already near, 0x1001c020) with FINAL_DEATH: the
+///   skeletons' 3.82 to 3.89 s and the guard's 2.66 s after death.
+pub fn animate_death(m: &PoseModel, st: &mut PoseState, death: Option<DeathAnim>, delta: f32) -> Option<DeathAnim> {
+    let dm = m.death?;
+    let cur = st.pose.clone().unwrap_or_else(|| m.bind());
+    let last = m.clips[dm.clip].last;
+    let start_clip = |st: &mut PoseState| {
+        st.pose = Some(m.clip(dm.clip, 0.0));
+        DeathAnim::Clip { frame: m2_sim::num::st(dm.rate as f64 * delta as f64) }
+    };
+    let next = match death {
+        None => {
+            st.moving = None;
+            st.idle_next = None;
+            match dm.to_death {
+                Some(to) => {
+                    let dur = m.blend_dur(&cur, to);
+                    st.pose = Some(blend(&cur, &m.target(to), (delta / dur).min(1.0)));
+                    st.from = Some(cur);
+                    DeathAnim::ToDeath { t: delta, dur }
+                }
+                None => start_clip(st),
+            }
+        }
+        Some(DeathAnim::ToDeath { t, dur }) => {
+            let t = m2_sim::num::st(t as f64 + delta as f64);
+            match dm.to_death {
+                Some(to) if t < dur => {
+                    st.pose = Some(blend(st.from.as_ref().unwrap_or(&cur), &m.target(to), t / dur));
+                    DeathAnim::ToDeath { t, dur }
+                }
+                _ => start_clip(st),
+            }
+        }
+        Some(DeathAnim::Clip { frame }) => {
+            let nf = m2_sim::num::st(frame as f64 + dm.rate as f64 * delta as f64);
+            let shown = m.clip(dm.clip, frame.min(last));
+            if frame > last {
+                let to = dm.from_death.unwrap_or(BlendTo { clip: dm.clip, begin: false, dur: 0.5 });
+                let dur = m.blend_dur(&shown, to);
+                st.pose = Some(blend(&shown, &m.target(to), (delta / dur).min(1.0)));
+                st.from = Some(shown);
+                DeathAnim::From { t: delta, dur }
+            } else {
+                st.pose = Some(shown);
+                DeathAnim::Clip { frame: nf }
+            }
+        }
+        Some(DeathAnim::From { t, dur }) => {
+            let t = m2_sim::num::st(t as f64 + delta as f64);
+            if let Some(to) = dm.from_death {
+                st.pose = Some(blend(st.from.as_ref().unwrap_or(&cur), &m.target(to), (t / dur).min(1.0)));
+            }
+            DeathAnim::From { t, dur }
+        }
+    };
+    st.dirty = true;
+    Some(next)
 }

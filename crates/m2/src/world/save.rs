@@ -87,7 +87,8 @@ use super::{fight, fog, Ent, Id, World};
 /// attack states, the entities a `Health lock` unlock freed from a
 /// cut-scene's global lock, and the buildings' pieces (their built and
 /// broken parts since a fall, the piece defs whose volumes took their
-/// random points, the zone timers due), each read as empty when absent.
+/// random points, the zone timers due, the falls still to rest) and the
+/// dead units' death animations, each read as empty when absent.
 pub const STATE_VERSION: u32 = 47;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
@@ -346,7 +347,7 @@ impl World {
         let bytes = postcard::to_extend(&self.script.global_unlocked, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         // Only the pieces of buildings still there.
         let memo: BTreeMap<Id, super::build::PieceMemo> = self.piece_memo.iter().filter(|(id, _)| self.ents.contains_key(id)).map(|(k, v)| (*k, v.clone())).collect();
-        postcard::to_extend(&(memo, &self.pieces_sampled, &self.piece_zone_draws), bytes).map_err(|e| anyhow!("save state: {e}"))
+        postcard::to_extend(&(memo, &self.pieces_sampled, &self.piece_zone_draws, &self.piece_rests, &self.death_poses), bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -428,7 +429,7 @@ impl World {
         // global lock (after the swings).
         let (global_unlocked, rest): (std::collections::BTreeSet<Id>, &[u8]) = if rest.is_empty() { (Default::default(), rest) } else { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state unlocked: {e}"))? };
         // The buildings' pieces (after the freed healths).
-        type Pieces = (BTreeMap<Id, super::build::PieceMemo>, std::collections::BTreeSet<String>, Vec<i64>);
+        type Pieces = (BTreeMap<Id, super::build::PieceMemo>, std::collections::BTreeSet<String>, Vec<i64>, Vec<(i64, [f32; 3])>, BTreeMap<Id, super::pose::DeathAnim>);
         let pieces: Pieces = if rest.is_empty() { Default::default() } else { postcard::from_bytes(rest).map_err(|e| anyhow!("save state pieces: {e}"))? };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
@@ -549,7 +550,7 @@ impl World {
         self.magic = s.magic;
         self.script.restore(s.script);
         self.script.global_unlocked = global_unlocked;
-        (self.piece_memo, self.pieces_sampled, self.piece_zone_draws) = pieces;
+        (self.piece_memo, self.pieces_sampled, self.piece_zone_draws, self.piece_rests, self.death_poses) = pieces;
         let c = std::mem::take(&mut self.heroes.c);
         self.heroes = s.heroes;
         self.heroes.c = c;

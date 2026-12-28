@@ -1082,6 +1082,19 @@ impl World {
         for _ in 0..due {
             self.rng.next_raw();
         }
+        // Broken pieces coming to rest: one draw each, bit 8 raising dust
+        // (0x540f60 → 0x541356) [O]. [I, physics] The game's rest is its
+        // rigid body's bounce test (0x540100: a velocity component above
+        // 0.05 flipping sign more than 3 times, each within 0.05 s); the
+        // port has no rigid bodies, so a piece rests when a straight fall
+        // from its bone's height would land ([`piece_fall_ms`]).
+        let rests: Vec<[f32; 3]> = self.piece_rests.iter().filter(|r| r.0 <= now).map(|r| r.1).collect();
+        self.piece_rests.retain(|r| r.0 > now);
+        for at in rests {
+            if (self.rng.next_raw() >> 8) & 1 != 0 {
+                self.events.push(Event::PieceDust(at));
+            }
+        }
         for id in ids {
             self.building_hp_update(id, [0.0; 3], None);
             // The brownie quant 0x4c9150 (from 0x549820): full health sets
@@ -1452,6 +1465,16 @@ mod micropayment_tests {
     }
 }
 
+/// Gravity of the port's piece fall [I: the original's piece is an
+/// eRigidBody of scene.dll's physics, not ported].
+pub const PIECE_G: f32 = 9.81;
+
+/// Milliseconds a broken piece takes to fall `drop` metres to the land
+/// and rest (the renderer's fall, `models::fall_time`, is the same) [I].
+pub fn piece_fall_ms(drop: f32) -> i64 {
+    ((2.0 * drop.max(0.0) / PIECE_G).sqrt() * 1000.0) as i64
+}
+
 /// One piece of a building def, as its damage breaks it: the def, its
 /// flags, the bone's position in the building model and the piece model's
 /// volumes that take random points when its physics starts.
@@ -1600,6 +1623,8 @@ impl World {
             }
             let now = self.now();
             self.piece_zone_draws.push(now);
+            let at = world([p.bone[0], p.bone[1], 0.0]);
+            self.piece_rests.push((now + piece_fall_ms(p.bone[2] * scale), at));
         }
     }
 

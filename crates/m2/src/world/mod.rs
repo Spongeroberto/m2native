@@ -598,6 +598,9 @@ pub enum Event {
     /// Presentation only: where a spell went off and what it touched (its
     /// `player_spell_gfx` and `target_gfx` are shown there).
     SpellFx { spell: String, at: V2, targets: Vec<Id> },
+    /// A broken building piece came to rest and raises its dust
+    /// (`building_broken_parts`, 0x540f60) at this place.
+    PieceDust([f32; 3]),
     /// A player spell went off at a point (its `player_spell_gfx` effect
     /// and that effect's sound play there).
     CastAt { spell: String, at: V2 },
@@ -845,6 +848,11 @@ pub struct World {
     /// Broken pieces whose zone timer polls first in the next quant, by the
     /// quant they broke in (saved).
     pub piece_zone_draws: Vec<i64>,
+    /// Broken pieces falling to the land: when each comes to rest and
+    /// where (saved; `build::PIECE_G`).
+    pub piece_rests: Vec<(i64, [f32; 3])>,
+    /// The dead units' death animations (saved).
+    pub death_poses: BTreeMap<Id, pose::DeathAnim>,
     /// Units fading at a building's door, going in or out ([`ai::Fade`]).
     pub fades: BTreeMap<Id, ai::Fade>,
     /// The m2sensors' InfrequentQuantManager game-time sections
@@ -1560,6 +1568,8 @@ impl World {
             piece_sites: HashMap::new(),
             pieces_sampled: BTreeSet::new(),
             piece_zone_draws: Vec::new(),
+            piece_rests: Vec::new(),
+            death_poses: BTreeMap::new(),
             piece_memo: BTreeMap::new(),
             fades: BTreeMap::new(),
             sensors: Vec::new(),
@@ -1989,6 +1999,7 @@ impl World {
         self.heroes_quant(now);
         self.units(now, delta, new_from, &early);
         self.unattended_swings(now);
+        self.death_animations(delta);
         self.towers();
         self.building_pieces();
         self.construction();
@@ -2620,6 +2631,22 @@ impl World {
         let pose = st.pose.clone().unwrap_or_else(|| m.bind());
         st.local = Some(m.local_box(&pose));
         st.dirty = false;
+    }
+
+    /// The dead units' death animations ([`pose::animate_death`]), in id
+    /// order, a unit killed this quant starting its own [I: after every
+    /// unit's quant; the requests make no draws].
+    fn death_animations(&mut self, delta: f32) {
+        let ids: Vec<Id> = self.ents.values().filter(|e| !e.alive && e.unit.as_ref().is_some_and(|u| u.died.is_some()) && e.def.pose.as_ref().is_some_and(|m| m.death.is_some())).map(|e| e.id).collect();
+        self.death_poses.retain(|id, _| self.ents.contains_key(id));
+        for id in ids {
+            let Some(m) = self.ents.get(&id).and_then(|e| e.def.pose.clone()) else { continue };
+            let was = self.death_poses.get(&id).cloned();
+            let st = self.poses.entry(id).or_default();
+            if let Some(next) = pose::animate_death(&m, st, was, delta) {
+                self.death_poses.insert(id, next);
+            }
+        }
     }
 
     /// One quant of the unit's animation ([`pose::animate`]).

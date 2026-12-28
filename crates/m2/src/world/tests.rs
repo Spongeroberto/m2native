@@ -5399,7 +5399,8 @@ fn fight_clips_box_as_the_game_13_fight13() {
 /// in each of their 9 boxes) and whose eZones timers start in the next
 /// quant (eight scene 0x1001330a draws at 30709). They part at 31095 ms,
 /// where the first piece's rigid body comes to rest (0x541356, one draw):
-/// the pieces' physics is not modelled. A save and load at 30639 keeps the
+/// the pieces' rigid bodies are not modelled (the port's pieces rest
+/// when a straight fall from their height lands, two by 31095). A save and load at 30639 keeps the
 /// pieces' state (the zone draws still due). Past that the ogre's swings still follow the game's FSM rows:
 /// the hit at 30639, the clip stopped at 33203 (a quant past its last
 /// frame), the next blow restarted in the attack state with its pick at
@@ -5449,7 +5450,7 @@ fn fight13_draws_follow_the_game() {
             assert_eq!(w.piece_zone_draws.len(), 8);
             let rng = w.rng.counter;
             w = World::restore(w.vfs.clone(), water, &w.state().expect("save")).expect("load");
-            assert_eq!((w.piece_zone_draws.len(), w.pieces_sampled.len(), w.rng.counter), (8, 8, rng));
+            assert_eq!((w.piece_zone_draws.len(), w.pieces_sampled.len(), w.piece_rests.len(), w.rng.counter), (8, 8, 8, rng));
         }
         // The ogre's swing, as its FSM rows have it.
         let ogre = w.ents.values().find(|e| e.def.name == "boss_ogre").unwrap();
@@ -5538,9 +5539,9 @@ fn install_treasury_row_steps_xrnd_std_in_every_mode() {
     assert_eq!(v45[0] as u32, super::save::STATE_VERSION);
     v45[0] = 45;
     // Drop the day and the 47 trailers after it (no fights, swings,
-    // freed healths or pieces here: one empty-collection byte each).
+    // freed healths, pieces or deaths here: one empty-collection byte each).
     let day = postcard::to_allocvec(&headless.treasury_row_day).unwrap().len();
-    v45.truncate(v45.len() - day - 6);
+    v45.truncate(v45.len() - day - 8);
     assert_eq!(World::restore(vfs, 0.0, &v45).expect("load v45").treasury_row_day, 0);
 }
 
@@ -5567,4 +5568,105 @@ fn install_corpse_stays_match_run_r60() {
     for (&(raw, ms), want) in got.iter().zip([29_763, 4_260, 4_450, 8_790]) {
         assert!((ms - want).abs() <= 160, "{raw} {ms} against {want}: {got:?}");
     }
+}
+
+
+/// fight13-38644 [R]: the death animations of three skeletons and a guard,
+/// replayed from each one's death quant with the run's quant lengths
+/// (`pose::animate_death`): the guard's `pose_to_ag_idle` blend (0.07 s)
+/// at its death quant, the death clip started in the quant its blend ends
+/// (the skeletons': at their death quant, a quant's frames on), every
+/// recorded frame of the clip ('aq', after the animation system's quant)
+/// within 0.01, and `pose_from_death` started in the quant the clip passes
+/// its last frame, with no time to blend (the bones are at its target).
+#[test]
+fn death_animations_follow_the_game_13_fight13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/fight13-38644/m2oracle-38644-loadsteps.jsonl") else { return };
+    use std::collections::HashMap;
+    let mut quants = Vec::new();
+    let mut dt: HashMap<u32, f32> = HashMap::new();
+    let mut aq: HashMap<(String, u32), serde_json::Value> = HashMap::new();
+    let mut an: Vec<(String, String, u32, serde_json::Value)> = Vec::new();
+    for l in text.lines() {
+        let tag = |ev: &str| l.starts_with(&format!("{{\"ev\":\"{ev}\""));
+        if !(tag("nq") || tag("mv") || tag("aq") || tag("an")) {
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["t"].as_u64().unwrap() as u32;
+        if tag("nq") {
+            quants.push(t);
+        } else if tag("mv") {
+            dt.insert(t, v["dt"].as_f64().unwrap() as f32);
+        } else if tag("aq") {
+            aq.insert((v["e"].as_str().unwrap().to_owned(), t), v["a"].clone());
+        } else {
+            an.push((v["e"].as_str().unwrap().to_owned(), v["n"].as_str().unwrap().to_owned(), t, v.clone()));
+        }
+    }
+    let vfs = Arc::new(vfs);
+    let mut defs = super::defs::Defs::new(&vfs);
+    let mut units = 0;
+    for (k, (e, n, t_death, _)) in an.iter().enumerate().filter(|(_, r)| r.3["tag"] == "death") {
+        let def = defs.get(&vfs, n).unwrap();
+        let m = def.pose.clone().unwrap();
+        let dm = m.death.unwrap();
+        // The death quant: the guard's blend's, else the clip's.
+        let blend_at = an[..k].iter().rev().find(|r| r.0 == *e).filter(|r| r.3["tag"] == "pose_to_ag_idle").map(|r| r.2);
+        assert_eq!(blend_at.is_some(), dm.to_death.is_some(), "{n}: a to_death blend as the FSM has it");
+        let from_at = an[k..].iter().find(|r| r.0 == *e && r.3["tag"] == "pose_from_death").unwrap().2;
+        let start = blend_at.unwrap_or(*t_death);
+        // The pose the death found: the one clip the animation system had.
+        let mut st = super::pose::PoseState::default();
+        if let Some(a) = aq.get(&(e.clone(), start)).and_then(|a| a.as_array().cloned()).filter(|a| a.len() == 1) {
+            st.pose = Some(m.clip(m.clip_index(a[0][1].as_str().unwrap()).unwrap(), a[0][2].as_f64().unwrap() as f32));
+        }
+        let mut state = None;
+        let from = quants.iter().position(|&q| q == start).unwrap();
+        for &q in &quants[from..] {
+            state = super::pose::animate_death(&m, &mut st, state, dt[&q]);
+            let s = state.clone().unwrap();
+            match s {
+                super::pose::DeathAnim::ToDeath { t, dur } => {
+                    assert!(q < *t_death, "{n} {e}: still blending at {q}");
+                    assert!((dur - 0.07).abs() < 1e-6 && (t - dt[&q]).abs() < 1e-6, "{n}: {s:?}");
+                }
+                super::pose::DeathAnim::Clip { frame } => {
+                    assert!(q >= *t_death && q < from_at, "{n} {e}: the clip at {q} ({t_death}..{from_at})");
+                    if let Some(f) = aq.get(&(e.clone(), q)).and_then(|a| a.as_array().and_then(|a| a.first().cloned())).filter(|a| a[1] == "death").and_then(|a| a[2].as_f64()) {
+                        assert!((frame - f as f32).abs() < 0.01, "{n} {e} at {q}: frame {frame}, game {f}");
+                    }
+                }
+                super::pose::DeathAnim::From { t, dur } => {
+                    assert_eq!(q, from_at, "{n} {e}: pose_from_death");
+                    assert!((t - dt[&q]).abs() < 1e-6 && dur < 0.01, "{n}: {s:?}");
+                    break;
+                }
+            }
+        }
+        assert!(matches!(state, Some(super::pose::DeathAnim::From { .. })), "{n} {e}: {state:?}");
+        units += 1;
+    }
+    assert_eq!(units, 4);
+}
+
+/// A unit killed in a world plays its death and keeps where it is in it
+/// across a save (`World::death_poses`).
+#[test]
+fn install_death_animation_is_saved_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs.clone(), dir, water, 3_680_542_645).unwrap();
+    w.quant(60);
+    let id = w.ents.values().find(|e| e.alive && e.unit.is_some() && e.def.pose.as_ref().is_some_and(|m| m.death.is_some())).map(|e| e.id).expect("a unit with a death");
+    w.kill(id, None);
+    w.quant(60);
+    assert!(w.death_poses.contains_key(&id));
+    w.quant(60);
+    let before = w.death_poses[&id].clone();
+    let b = World::restore(vfs, water, &w.state().expect("save")).expect("load");
+    assert_eq!(b.death_poses.get(&id), Some(&before));
 }
