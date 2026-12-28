@@ -274,7 +274,7 @@ marked [R] below).
 | Feature | Status | Evidence | Effort |
 |---|---|---|---|
 | Rooms on MQTT, STUN, hole punching, relay, server browser (m2online-compatible) | done-unverified | net.md; loopback tests | – |
-| Lockstep session, state-hash desync detection; World implements `Simulation` | done-unverified | net.md; world tests compare hashes | – |
+| Lockstep session, state-hash desync detection; World implements `Simulation` | done-unverified | net.md; world tests compare hashes; the host seals each tick on time without a late player's input, whose commands run at the next unsealed tick (net.md "Late commands"; lockstep_mem tests `a_player_with_late_input_does_not_hold_up_the_others`, `a_lagging_player_catches_up`, `a_late_command_is_never_dropped`) | – |
 | Driving the world tick through a session from the game | done-unverified | game.rs, mprun.rs; mp_local.rs (3 processes, 3,600 ticks, same hashes) | – |
 | Lobby, room, server-list, faction-select and wait screens | done-unverified | mpmenu.rs, waiting.rs (kick in the lobby and the waiting window); exe@0x5e8620, 0x5ee5d0, 0x5edb90, 0x5f0540; no recording of the original's MP | – |
 | Multiplayer missions (12), MP rules (places, flag limit, start gold, no pause, menu and aftermath variants) | done-unverified | world/mp.rs; kick and MP statistics on the end screen done; races are never applied and no team or alliance setting exists in the original either [O]; the host steps the flag-limit counter (15..30, value handler 0x5eaf70 parses its text into 0x9b40e0 [O]) and the clients follow the shared setup (test `install_two_players_through_the_windows`) | S |

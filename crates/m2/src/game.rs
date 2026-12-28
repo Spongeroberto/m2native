@@ -565,7 +565,7 @@ impl Game {
                     Some(_) => net.submit(b),
                 }
             }
-            let frames = crate::mprun::step(net, &mut self.world, &mut self.mp_last, None);
+            let frames = crate::mprun::step_within(net, &mut self.world, &mut self.mp_last, None, Some(crate::mprun::CATCH_UP_BUDGET));
             net.hashes.clear();
             if !frames.is_empty() {
                 let from = self.events.len();
@@ -575,7 +575,8 @@ impl Game {
                 }
             }
             // The waiting window (0x5e48a0): the host lists the players
-            // whose input holds the tick up, a client the other players
+            // lagging behind (it seals without them, so it shows only when
+            // the host itself stalls), a client the other players
             // [I]; the host's kicks go out.
             let Some(net) = &mut self.mp else { return };
             let host = net.is_host();

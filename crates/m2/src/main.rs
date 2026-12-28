@@ -91,7 +91,7 @@ const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--wind
                      m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F] [--stall-minutes N] [--no-desync] [--no-save-check]\n       \
                      m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S] [--wall S]\n       \
                      m2 --headless --mp host|join [--map MP] [--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T] [--sync-restore yes|no]\n       \
-                        [--room CODE] [--name N] [--brokers A,B] [--stun A,B] [--relay H:P] [--net-fast] [--tick-ms MS] [--stall-secs S]";
+                        [--room CODE] [--name N] [--brokers A,B] [--stun A,B] [--relay H:P] [--net-fast] [--tick-ms MS] [--stall-secs S] [--seal-ms MS]";
 
 struct Opts {
     game: Option<PathBuf>,
@@ -165,8 +165,8 @@ struct Opts {
     mp_desync_at: Option<u32>,
     mp_sync_restore: Option<bool>,
     /// The network: `--room`, `--name`, `--brokers A,B`, `--stun A,B`,
-    /// `--relay H:P`, `--bind`, `--net-fast`, `--tick-ms`, `--stall-secs`
-    /// (else m2native.ini).
+    /// `--relay H:P`, `--bind`, `--net-fast`, `--tick-ms`, `--stall-secs`,
+    /// `--seal-ms` (else m2native.ini).
     net: mpnet::NetOpts,
     /// `--autoplay` and `--playthrough` (docs/playthrough.md).
     ap: AutoArgs,
@@ -329,6 +329,7 @@ fn parse() -> Result<Opts> {
             "--net-fast" => o.net.fast = true,
             "--tick-ms" => o.net.tick = std::time::Duration::from_millis(args.next().context("--tick-ms MS")?.parse()?),
             "--stall-secs" => o.net.stall = std::time::Duration::from_secs(args.next().context("--stall-secs S")?.parse()?),
+            "--seal-ms" => o.net.seal_slack = std::time::Duration::from_millis(args.next().context("--seal-ms MS")?.parse()?),
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
