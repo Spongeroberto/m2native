@@ -5127,3 +5127,36 @@ fn install_behaviour_delay_uses_the_speed_ramps_target() {
     }
     assert!(seen > 0, "no behaviour re-armed during the ramp");
 }
+
+/// CollectDutyTestFunctor 0x5109b0: a building another taxer is visiting
+/// (on its Home visitor list, 0x5101c0 / 0x522c90 -> 0x56be80) is no
+/// CollectDuty target; the taxer's own visit does not block it, and the
+/// claim ends with the visit (0x522770 -> 0x56bc00) [O].
+#[test]
+fn install_collect_duty_skips_a_building_another_taxer_visits() {
+    use m2_game::behaviour::ids::TaskKind;
+    use m2_game::behaviour::ports::TaskParams;
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
+    for e in w.ents.values_mut() {
+        if e.kind == Kind::Building {
+            e.gold = if e.id == guild { 500.0 } else { 0.0 };
+        }
+    }
+    let gp = w.ents[&guild].pos;
+    let a = w.spawn_unit_at("taxer", near_spot(&w, gp, 8.0), Some(k), None).unwrap();
+    let b = w.spawn_unit_at("taxer", near_spot(&w, gp, 10.0), Some(k), None).unwrap();
+    let p = TaskParams::None;
+    assert_eq!(super::ai::evaluate(&w, a, TaskKind::CollectDuty, &p).flatten(), Some(guild));
+    assert_eq!(super::ai::evaluate(&w, b, TaskKind::CollectDuty, &p).flatten(), Some(guild));
+    let mut t = super::ai::Task::scripted(TaskKind::CollectDuty, super::ai::Body::Visit { purpose: super::ai::Purpose::Collect, walk: None, until: 0 });
+    t.target = Some(guild);
+    w.ents.get_mut(&a).unwrap().unit.as_mut().unwrap().task = Some(t);
+    assert_eq!(super::ai::evaluate(&w, a, TaskKind::CollectDuty, &p).flatten(), Some(guild), "its own visit");
+    assert_eq!(super::ai::evaluate(&w, b, TaskKind::CollectDuty, &p).flatten(), None, "claimed by the other taxer");
+    w.ents.get_mut(&a).unwrap().unit.as_mut().unwrap().task = None;
+    assert_eq!(super::ai::evaluate(&w, b, TaskKind::CollectDuty, &p).flatten(), Some(guild), "claim ends with the visit");
+}

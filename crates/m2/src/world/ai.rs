@@ -400,7 +400,19 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
         }
         K::CollectDuty => {
             let min = k.map_or(100.0, |k| k.min_collect_money);
-            nearest_building(w, id, |b| b.gold >= min && !b.has_class("castle")).map(Some)
+            // 0x5109b0 skips a building whose Home visitor list (+0x3c) holds
+            // a unit tagged `taxer` other than this one (0x56b7a0 / 0x56ba50).
+            // Taxers join that list when CollectDutyTask picks the building
+            // (0x5101c0 -> 0x56be80) or any UseBuilding starts (0x522c90) and
+            // leave it when the UseBuilding stops (0x522770 -> 0x56bc00) [O];
+            // here: another taxer's current visit to it.
+            let claimed = |b: Id| {
+                w.ents.values().any(|e| {
+                    e.alive && e.id != id && e.has_class("taxer")
+                        && e.unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.target == Some(b) && matches!(t.body, Body::Visit { .. }))
+                })
+            };
+            nearest_building(w, id, |b| b.gold >= min && !b.has_class("castle") && !claimed(b.id)).map(Some)
         }
         K::PayDuty => {
             let TaskParams::PayDuty { tags, .. } = params else { return None };
