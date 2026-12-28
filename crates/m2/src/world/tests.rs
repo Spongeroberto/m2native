@@ -5322,3 +5322,59 @@ fn the_boss_ogre_walks_as_the_game_13_anim13() {
 }
 
 
+
+/// Run fight13-38644 on 13_giant_ogre (159 s; the ogre's blows from 29 s,
+/// the skeletons' and a guard's fights and deaths): every unit box the game
+/// made from one clip playing ('bn' with a single state animator in that
+/// quant's and the last quant's 'aq', no request between) is the port's
+/// box of that clip at the frame the last quant left (`PoseModel::clip`),
+/// within 1 cm: blow, death and ag_walk too, for every kind on the map [R].
+/// When the FSM starts those clips is not ported yet (gaps row 105).
+#[test]
+fn fight_clips_box_as_the_game_13_fight13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/fight13-38644/m2oracle-38644-loadsteps.jsonl") else { return };
+    use std::collections::HashMap;
+    let mut aq: HashMap<String, Vec<(u32, serde_json::Value)>> = HashMap::new();
+    let mut an: std::collections::HashSet<(String, u32)> = Default::default();
+    let mut bn = Vec::new();
+    for l in text.lines() {
+        let k = if l.starts_with("{\"ev\":\"aq\"") { 0 } else if l.starts_with("{\"ev\":\"an\"") { 1 } else if l.starts_with("{\"ev\":\"bn\"") { 2 } else { continue };
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["t"].as_u64().unwrap() as u32;
+        let e = v["e"].as_str().unwrap().to_string();
+        match k { 0 => aq.entry(e).or_default().push((t, v["a"].clone())), 1 => { an.insert((e, t)); } _ => bn.push((t, e, v["n"].as_str().unwrap().to_string(), v["box"].clone())) }
+    }
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs.clone(), dir, water, 3_680_542_645).unwrap();
+    let mut stats: BTreeMap<String, (u32, u32, f32)> = BTreeMap::new();
+    for (t, e, n, gb) in &bn {
+        if gb.is_null() || an.contains(&(e.clone(), *t)) { continue }
+        let Some(rows) = aq.get(e) else { continue };
+        let Some(i) = rows.iter().position(|r| r.0 == *t) else { continue };
+        if i == 0 { continue }
+        let (cur, prev) = (&rows[i].1, &rows[i - 1].1);
+        let one = |a: &serde_json::Value| a.as_array().filter(|a| a.len() == 1 && a[0][0] == "s").map(|a| (a[0][1].as_str().unwrap_or("").to_string(), a[0][2].as_f64().unwrap() as f32));
+        let (Some((tag, _)), Some((ptag, pf))) = (one(cur), one(prev)) else { continue };
+        if tag != ptag { continue }
+        let Some(def) = w.defs.get(&vfs, n) else { continue };
+        let Some(m) = def.pose.clone() else { continue };
+        let ci = m.clip_index(&tag).unwrap_or_else(|| panic!("{n} has no clip {tag}"));
+        let b = m.local_box(&m.clip(ci, pf.min(m.clips[ci].last)));
+        let g: Vec<f32> = gb.as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+        let dmax = (0..6).map(|k| (b[k] - g[k]).abs()).fold(0.0, f32::max);
+        let s = stats.entry(format!("{n} {tag}")).or_insert((0, 0, 0.0));
+        s.0 += 1;
+        if dmax < 0.01 { s.1 += 1 } else { s.2 = s.2.max(dmax) }
+    }
+    let all: u32 = stats.values().map(|s| s.0).sum();
+    let miss: Vec<_> = stats.iter().filter(|(_, s)| s.1 < s.0).collect();
+    eprintln!("{all} boxes, {} clips of {} kinds", stats.len(), stats.keys().map(|k| k.split(' ').next().unwrap()).collect::<std::collections::BTreeSet<_>>().len());
+    assert!(miss.is_empty(), "boxes off: {miss:?}");
+    for k in ["boss_ogre blow", "guard_veteran blow_01", "guard_veteran death", "undead_skeleton blow_2", "undead_skeleton death", "undead_skeleton ag_walk"] {
+        assert!(stats.get(k).is_some_and(|s| s.0 > 10), "{k}: {:?}", stats.get(k));
+    }
+    assert!(all > 15000, "{all} boxes");
+}
