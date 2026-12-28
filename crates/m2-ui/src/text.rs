@@ -80,16 +80,19 @@ pub struct Run {
     pub kerning: Option<i32>,
     /// The right margin of the run's tagged-text block: every TextBlock
     /// reads `rightMargin` (taggedtext.xml Defaults: 3) and adds its
-    /// parent's (0x7da820), the root block the Defaults' own (0x7dad80),
-    /// so text outside any `<block>` has 6 and a `<block>` 9 [O]. Line
+    /// parent's (0x7da820) [O]; a top-level `<block>` has 6 [R run
+    /// r60-40840] (see [`ROOT_RIGHT_MARGIN`]). Line
     /// breaking (0x7d8ba0) fits a line in the block's width less its
     /// left and right margins (0x7da120) [O]. Used in `formatted` mode.
     pub right: i32,
 }
 
-/// The right margin of the root TextBlock (taggedtext.xml Defaults
-/// `rightMargin` 3, plus the Defaults again, 0x7dad80) [O].
-pub const ROOT_RIGHT_MARGIN: i32 = 6;
+/// The right margin a top-level `<block>` adds its own to: single_01's
+/// briefing blocks (rightMargin 3 by the taggedtext.xml Defaults) had 6
+/// [R run r60-40840, record_text181.js on 0x7da120 exit, +0x6c], not the
+/// 9 that adding the root's Defaults twice (0x7dad80) would give, so the
+/// root counts 3. Text outside any block is taken to have 3 too [I].
+pub const ROOT_RIGHT_MARGIN: i32 = 3;
 
 impl Run {
     /// The kerning this run is drawn with in a component of `kerning`.
@@ -222,6 +225,21 @@ pub fn line_width(l: &Line, fonts: &HashMap<String, Font>, kerning: i32) -> f32 
     l.runs.iter().map(|r| font(fonts, &r.font).map_or(0.0, |f| r.text.chars().map(|c| f.advance(c, r.kerning(kerning))).sum())).sum::<f32>() + l.indent
 }
 
+/// The kerning line breaking measures a run with. A formatted (tagged
+/// text) line's width is its glyph widths plus the component's kerning,
+/// whatever a `<font>` tag says (0x7d7ed0 adds its style record's +8 to
+/// each glyph): with the tag's -1, single_01's briefing would break into
+/// 1/5/5 lines in its 500 px label, with 0 into the 1/6/5 lines (text
+/// height 309) the game gave [R run r60-40840, record_text181.js on
+/// 0x7da120]. A plain line uses the run's kerning.
+fn measure_kerning(r: &Run, o: &Options) -> i32 {
+    if o.formatted { o.kerning } else { r.kerning(o.kerning) }
+}
+
+fn measured_width(l: &Line, fonts: &HashMap<String, Font>, o: &Options) -> f32 {
+    l.runs.iter().map(|r| font(fonts, &r.font).map_or(0.0, |f| r.text.chars().map(|c| f.advance(c, measure_kerning(r, o))).sum())).sum::<f32>() + l.indent
+}
+
 /// Break pieces into lines; with `wrap`, also at spaces to fit `width`.
 pub fn layout(pieces: &[Piece], fonts: &HashMap<String, Font>, o: &Options, width: f32) -> Vec<Line> {
     let mut lines = vec![Line::default()];
@@ -245,10 +263,10 @@ pub fn layout(pieces: &[Piece], fonts: &HashMap<String, Font>, o: &Options, widt
                     continue;
                 }
                 let f = font(fonts, &r.font);
-                let adv = |s: &str| f.map_or(0.0, |f| s.chars().map(|c| f.advance(c, r.kerning(o.kerning))).sum::<f32>());
+                let adv = |s: &str| f.map_or(0.0, |f| s.chars().map(|c| f.advance(c, measure_kerning(r, o))).sum::<f32>());
                 let avail = if o.formatted { width - r.right as f32 } else { width };
                 for word in split_keep_spaces(&r.text) {
-                    let used = line_width(lines.last().unwrap(), fonts, o.kerning);
+                    let used = measured_width(lines.last().unwrap(), fonts, o);
                     if used > 0.0 && used + adv(word.trim_end()) > avail && !lines.last().unwrap().runs.is_empty() {
                         lines.last_mut().unwrap().wrapped = true;
                         lines.push(Line { align: cur_align, ..Default::default() });

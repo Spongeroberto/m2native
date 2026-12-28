@@ -256,13 +256,16 @@ impl LoadScreen {
         // The caption may sit on the ScrollText's label.
         let label = desc.children.iter().find(|c| c.name.eq_ignore_ascii_case("label") && !c.props.str("caption").is_empty()).cloned().unwrap_or_else(|| desc.clone());
         gui.caption_height(vfs, &label);
-        let inset = desc.frame.w - label.client.w;
         let bw = gui.skin.defaults.get("SCROLLBAR").and_then(|d| d.get("width")).map_or(20, m2_ui::Value::as_int);
         let bar = desc.props.bool_or("scroll_bar_visible", true);
         let box_h = label.client.h;
-        // 0x795d10: the label narrowed by the bar when the text overflows.
+        // 0x795d10: the label takes the ScrollText's own width, narrowed
+        // by the bar when `scroll_bar_visible` is set and the text
+        // overflows: single_01's label rect was 500 wide in a 500 px
+        // ScrollText, no frame taken off [R run r60-40840,
+        // record_text181.js on 0x7bcb50 from 0x7da137].
         let height = |w: i32| {
-            let cw = w - inset;
+            let cw = w;
             let narrow = if bar { gui.text_height_in(&label, cw - bw) } else { 0 };
             if bar && narrow > box_h { narrow } else { gui.text_height_in(&label, cw) }
         };
@@ -417,18 +420,34 @@ mod tests {
         assert!(label.contains("One Evening on the Edge of the Desert"), "{label}");
         assert!(label.ends_with("surrounded by minotaurs...</font></block>") || label.contains("surrounded by minotaurs..."), "{label}");
         // The texts panel fitted to the screen (0x4083e0): the game gave
-        // PANEL_texts 570 x 411 [R lords13-6436]. With the tagged-text line
-        // step (Font+0x28) and block right margins (9) the height matches;
-        // the port fits at 550, 20 px (one SCROLLBAR width) narrower than
-        // the game [U: where the extra 20 px of the label's width go].
+        // PANEL_texts 570 x 411 [R lords13-6436], as the port does with
+        // the tagged-text line step (Font+0x28), a top-level block's right
+        // margin of 6, lines measured with the label's kerning and the
+        // label as wide as the ScrollText [R run r60-40840].
         let mut gui = gui;
         s.fit_texts(&mut gui, &vfs);
         let pt = s.win.root.find("PANEL_texts").unwrap();
         let (w, h) = (pt.props.int("width"), pt.props.int("height"));
         assert!(h > 0 && h < 725 - 300 && pt.visible(), "{w} x {h}");
         assert_eq!(s.win.root.find("mission_description").unwrap().props.int("width"), w);
-        assert_eq!((w, h), (550, 411));
+        assert_eq!((w, h), (570, 411));
         assert!(s.win.root.find("but_start").unwrap().visible());
         assert!(!s.win.root.find("progress").unwrap().visible());
+    }
+
+    /// single_01's loading screen [R run r60-40840, record_text181.js]: the
+    /// briefing's blocks break into 1, 6 and 5 lines in the 500 px label,
+    /// text height 309, so PANEL_texts stays 500 wide.
+    #[test]
+    fn install_loading_screen_fits_single_01_like_r60() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let what = What::Mission { title: "#single_01_name".into(), description: "#single_01_briefing".into(), campaign: true };
+        let mut s = LoadScreen::new(&gui, &vfs, &what, (1280, 725), 1).unwrap();
+        s.loaded();
+        s.win.layout(1280, 725);
+        s.fit_texts(&mut gui, &vfs);
+        let pt = s.win.root.find("PANEL_texts").unwrap();
+        assert_eq!((pt.props.int("width"), pt.props.int("height")), (500, 309));
     }
 }
