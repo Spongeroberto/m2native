@@ -147,6 +147,12 @@ pub struct DefData {
     /// the scale AllowedZone rejects four of the game's places; why the
     /// probe's zone is unscaled is not traced [I]].
     pub build_ext_raw: Option<[f32; 2]>,
+    /// The model's `{zones {area NAME {obb2 {center} {extent} {axis}}}}`
+    /// zones: centre x, y and extents scaled by the def's scale, axis x, y
+    /// (centre x, y, axis x, y, extent x, y). Each is a scene storage area
+    /// of category 0 (an eObb2, geometry.dll vtable 0x10021ea0) [R
+    /// anim13-13568 'st'; O].
+    pub zone_obbs: Vec<[f32; 6]>,
     /// The model's `{"volumes" ...}` boxes the cursor picks by (`VA_SELECT`,
     /// 0x577cd0).
     pub sel_volumes: Vec<SelVolume>,
@@ -526,6 +532,23 @@ fn zone_area(doc: &m2_sdl::Document, name: &str) -> Option<[f32; 4]> {
     })
 }
 
+/// Every `{area NAME {obb2 ...}}` zone of a model: centre and extents
+/// times `scale`, the axis (default (1, 0)).
+fn zone_obbs(doc: &m2_sdl::Document, scale: f32) -> Vec<[f32; 6]> {
+    doc.nodes()
+        .filter(|n| n.name.eq_ignore_ascii_case("zones"))
+        .flat_map(|z| z.children())
+        .filter(|a| a.name.eq_ignore_ascii_case("area"))
+        .filter_map(|a| {
+            let b = a.child("obb2")?;
+            let get = |k: &str| b.child(k).map(floats).filter(|v| v.len() >= 2);
+            let (c, e) = (get("center")?, get("extent")?);
+            let ax = get("axis").unwrap_or(vec![1.0, 0.0]);
+            Some([c[0] * scale, c[1] * scale, ax[0], ax[1], e[0] * scale, e[1] * scale])
+        })
+        .collect()
+}
+
 /// The `axis` of zone area `name`'s obb2.
 fn zone_axis(doc: &m2_sdl::Document, name: &str) -> Option<[f32; 2]> {
     doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("zones")).flat_map(|z| z.children()).find_map(|a| {
@@ -845,6 +868,7 @@ impl Defs {
         let build_area = mdl.as_ref().and_then(|doc| zone_area(doc, "build_area")).map(|a| a.map(|v| v * scale));
         let build_axis = mdl.as_ref().and_then(|doc| zone_axis(doc, "build_area")).unwrap_or([1.0, 0.0]);
         let build_ext_raw = mdl.as_ref().and_then(|doc| zone_area(doc, "build_area")).map(|a| [a[2], a[3]]);
+        let zone_obbs = mdl.as_ref().map_or_else(Vec::new, |doc| zone_obbs(doc, scale));
         let spawner = def.component("spawner_extender").map(|n| {
             let s = |k: &str| n.child(k).and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("").to_owned();
             (s("spawn_progs"), s("global_spawn_progs"))
@@ -963,6 +987,7 @@ impl Defs {
             build_area,
             build_axis,
             build_ext_raw,
+            zone_obbs,
             sel_volumes: volumes,
             boundary,
             pose: pose_model,
