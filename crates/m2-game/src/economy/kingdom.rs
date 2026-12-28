@@ -102,8 +102,10 @@ pub struct Kingdom {
     /// The HUD's tax counters have pushed their captions into this kingdom
     /// (see [`HUD_TAXER_CAP`]); not a game field but GUI state: the game's
     /// counters are new with every game window (MainGameWindow ctor 0x6247e0
-    /// -> EntityCardPanel 0x5d9d70), so after a load they sync again; not
-    /// saved.
+    /// -> EntityCardPanel 0x5d9d70), but a loaded game's refresh pushes no
+    /// caption [R r57: quick load, Start, no listener], so a load keeps the
+    /// player's minimums: saved apart from the kingdom (STATE_VERSION 45
+    /// trailer).
     #[serde(skip)]
     pub caps_synced: bool,
     /// Income bonus percent (+0x40568).
