@@ -855,11 +855,17 @@ pub struct SensorSection {
 
 /// A unit the AnimationsFSM idles: alive, on the ground, legs idle (300
 /// ms after a move ended, FootAnimFoot 0x420320/0x420540 [O]), not
-/// swinging or repairing. A unit inside a building idles on [R
+/// swinging or repairing. The legs' request does not ask the mover: the
+/// quant that reaches the 300 ms sends 'idle' (notify 0x36) unless the
+/// legs' FSM is in its move state, current and pending (0x531020 and
+/// 0x531060) [O], so a unit turning on the spot for its next walk idles
+/// until its MoveStep asks for 'move' again [R anim13-13568: the boss
+/// ogre's `pose_to_idle` at 4864 and 11906 ms, `pose_to_walk` a quant
+/// later]. A unit inside a building idles on [R
 /// anim13-13568: peasant_female 0x42d01e80, in the guild from 3.2 s, plays
 /// its idle clip on and starts it again at 8229 ms].
 fn idle_standing(e: &Ent, u: &Unit, repairing: bool) -> bool {
-    e.alive && u.flight.is_none() && !u.motion.moving && !u.motion.is_moving() && u.motion.legs_idle() && e.fighter.swing.is_none() && !repairing
+    e.alive && u.flight.is_none() && !u.motion.moving && u.motion.legs_idle() && e.fighter.swing.is_none() && !repairing
 }
 
 /// Subscribe (0x48f450) joins a section of the same interval with
@@ -2157,8 +2163,8 @@ impl World {
                 // makes its box before the FSM's requests (`PoseState::pre`)
                 // [R anim13-13568: 'aq' comes before 'an', and the 'bn'
                 // boxes at a request are those of the poses before it].
-                self.idle_anims(id, delta);
-                self.pose_animate(id, delta);
+                let was = self.idle_anims(id, delta);
+                self.pose_animate(id, delta, was.as_ref());
                 self.zone_quant(id, now);
                 ai::walk_timer(self, id);
                 self.unit_think(id, now, &hits);
@@ -2396,10 +2402,12 @@ impl World {
         }
     }
 
-    pub(crate) fn idle_anims(&mut self, id: Id, delta: f32) {
-        let Some(e) = self.ents.get(&id) else { return };
-        let Some(anims) = e.def.idle.clone() else { return };
-        let Some(u) = e.unit.as_ref() else { return };
+    /// Returns the idle state the quant began with.
+    pub(crate) fn idle_anims(&mut self, id: Id, delta: f32) -> Option<IdleAnim> {
+        let Some(e) = self.ents.get(&id) else { return None };
+        let Some(anims) = e.def.idle.clone() else { return None };
+        let Some(u) = e.unit.as_ref() else { return None };
+        let was = u.idle.clone();
         let repairing = u.task.as_ref().is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::RepairBuilding);
         // The legs' 'idle' request comes 300 ms after a walk ends
         // (FootAnimFoot 0x420320/0x420540) [O]; the FSM blends in from then
@@ -2411,7 +2419,7 @@ impl World {
         u.fsm_new = false;
         if !standing {
             u.idle = None;
-            return;
+            return was;
         }
         let mut st = u.idle.clone().unwrap_or(IdleAnim { pose: Some(-1.0), clip: None, frame: 0.0 });
         let step = |c: &m2_game::combat::IdleClip, frame: f32| m2_sim::num::st(frame as f64 + c.fps as f64 * delta as f64 * c.speed as f64);
@@ -2452,6 +2460,7 @@ impl World {
         if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
             u.idle = Some(st);
         }
+        was
     }
 
     /// Unit avoidance after a step (m2-sim `avoid`, Majesty2.exe 0x41f760):
@@ -2496,13 +2505,13 @@ impl World {
     }
 
     /// One quant of the unit's animation ([`pose::animate`]).
-    fn pose_animate(&mut self, id: Id, delta: f32) {
+    fn pose_animate(&mut self, id: Id, delta: f32, was: Option<&IdleAnim>) {
         let Some(e) = self.ents.get(&id) else { return };
         let Some(m) = e.def.pose.clone() else { return };
         let idles = e.def.idle.clone();
         let idle = e.unit.as_ref().and_then(|u| u.idle.clone());
         let st = self.poses.entry(id).or_default();
-        pose::animate(&m, st, idle.as_ref(), idles.as_ref(), delta);
+        pose::animate(&m, st, idle.as_ref(), was, idles.as_ref(), delta);
     }
 
     /// The main storage's leaf boxes: the map's static areas and the units'
@@ -3128,8 +3137,8 @@ impl World {
                 }
                 defs::QuantSlot::Zones => {}
                 defs::QuantSlot::Anims if unit => {
-                    self.idle_anims(id, delta);
-                    self.pose_animate(id, delta);
+                    let was = self.idle_anims(id, delta);
+                    self.pose_animate(id, delta, was.as_ref());
                 }
                 defs::QuantSlot::Behaviour if unit => self.unit_think(id, now, hits),
                 defs::QuantSlot::Behaviour if tower_behaviour(&self.ents[&id].def).is_some() => self.tower_think(id, now),
