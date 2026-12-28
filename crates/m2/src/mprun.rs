@@ -36,12 +36,27 @@ pub fn load_world(vfs: Arc<Vfs>, setup: &Setup, seed: u64, local: Option<u8>, wa
 /// Run the sealed ticks that are ready (at most up to tick `until`);
 /// returns the frames run. `last` is the last tick run.
 pub fn step(net: &mut MpNet, w: &mut World, last: &mut Option<u32>, until: Option<u32>) -> Vec<m2_net::lockstep::Frame> {
+    step_within(net, w, last, until, None)
+}
+
+/// Real time a screen frame spends on catching up sealed ticks: a player
+/// behind (a hitch, a slow link) runs ticks as fast as this allows until it is
+/// back at the head, and its screen and input go on meanwhile.
+pub const CATCH_UP_BUDGET: Duration = Duration::from_millis(30);
+
+/// [`step`], stopping (after at least one tick) once `budget` of real time
+/// is spent; the other ticks wait for the next call.
+pub fn step_within(net: &mut MpNet, w: &mut World, last: &mut Option<u32>, until: Option<u32>, budget: Option<Duration>) -> Vec<m2_net::lockstep::Frame> {
+    let start = Instant::now();
     let mut n = Vec::new();
     loop {
         if let (Some(u), Some(l)) = (until, *last) {
             if l >= u {
                 break;
             }
+        }
+        if budget.is_some_and(|b| !n.is_empty() && start.elapsed() >= b) {
+            break;
         }
         let Some(f) = net.next_frame() else { break };
         w.run_tick(&f);

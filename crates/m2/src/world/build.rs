@@ -415,7 +415,10 @@ pub fn updated_cell(hm: &m2_terrain::Heightmap, pp: &[u8; 256], i: usize, drawn:
 /// 13_giant_ogre's logovo_skeleton dummy 2477, whose box reaches the
 /// lake's shallow water at (-171.5, 84), leaves those samples shallow
 /// water; all 10,815 terrain regions then match, single_01's 5,520 and
-/// single_03's still match; which of the two the game runs is [I]].
+/// single_03's still match]. Rebuild is not called (no code reference in
+/// scene.dll, not imported by the exe); the empty-map Include is
+/// `eLand::Create` (0x100a4850, from LoadLocal 0x100a4b1e) [O, REA].
+/// Whether the dummies flatten before it is [I].
 /// Returns the samples whose height or type changed and their rectangle
 /// (normals rebuilt there).
 pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::Heightmap, drawn: &std::collections::BTreeSet<usize>, area: [f32; 4], load: bool) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {

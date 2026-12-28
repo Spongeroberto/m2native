@@ -51,6 +51,10 @@ pub struct NetOpts {
     pub input_delay: u32,
     /// A player without input this long is dropped.
     pub stall: Duration,
+    /// Host: how long past a tick's time it waits for a late player's input
+    /// before sealing the tick without it (the input runs a later tick); the
+    /// game never freezes for one slow player (docs/net.md "Late commands").
+    pub seal_slack: Duration,
 }
 
 impl NetOpts {
@@ -69,6 +73,7 @@ impl NetOpts {
             tick: Duration::from_millis(crate::world::TICK_MS as u64),
             input_delay: 4,
             stall: Duration::from_secs(30),
+            seal_slack: Duration::from_millis(100),
         }
     }
 
@@ -286,6 +291,7 @@ impl MpNet {
             input_delay: self.opts.input_delay,
             max_players: places.max(1),
             stall_timeout: self.opts.stall,
+            seal_slack: self.opts.seal_slack,
             build: build_string(),
             password: password.to_owned(),
         }
@@ -628,7 +634,7 @@ impl MpNet {
         }
     }
 
-    /// Host: the players holding up the next tick.
+    /// Host: the players lagging behind (the game does not wait for them).
     pub fn waiting_for(&self) -> Vec<String> {
         let Some(s) = &self.session else { return Vec::new() };
         s.waiting_for().iter().filter_map(|w| self.setup.seat(*w).map(|s| s.name.clone())).collect()

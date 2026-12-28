@@ -1592,7 +1592,7 @@ impl Gui {
             l.runs
                 .iter()
                 .filter_map(|run| fonts.get(&run.font.to_ascii_uppercase()).map(|f| (run, f)))
-                .map(|(run, f)| if formatted { run.text.chars().filter_map(|ch| f.glyph(ch)).map(|g| g[3] - g[1]).fold(f.line_height(), f32::max) } else { f.line_height() })
+                .map(|(_run, f)| if formatted { f.max_height() } else { f.line_height() })
                 .fold(0.0f32, f32::max)
         };
         let step = |l: &text::Line| if formatted { line_h(l) } else { plain_step(l, &fonts) };
@@ -1618,13 +1618,7 @@ impl Gui {
             l.runs
                 .iter()
                 .filter_map(|run| fonts.get(&run.font.to_ascii_uppercase()).map(|f| (run, f)))
-                .map(|(run, f)| {
-                    if formatted {
-                        run.text.chars().filter_map(|ch| f.glyph(ch)).map(|g| g[3] - g[1]).fold(f.line_height(), f32::max)
-                    } else {
-                        f.line_height()
-                    }
-                })
+                .map(|(_run, f)| if formatted { f.max_height() } else { f.line_height() })
                 .fold(0.0f32, f32::max)
         };
         // A plain text steps by the font's tallest glyph (0x7c6b80) [O]; the
@@ -1654,7 +1648,7 @@ impl Gui {
                     let n = l.runs.iter().map(|run| run.text.chars().filter(|&c| c == ' ').count()).sum::<usize>() as i32;
                     let sw = l.runs.iter().find_map(|run| fonts.get(&run.font.to_ascii_uppercase())).map_or(0, |f| f.glyph_width(' '));
                     if n > 0 {
-                        space = Some(((r.w + sw * n - width as i32) / n) as f32);
+                        space = Some(((r.w - l.right as i32 + sw * n - width as i32) / n) as f32);
                     }
                 }
                 _ => {}

@@ -58,8 +58,11 @@ pub struct Options {
     pub underline: bool,
     /// `formatted_mode`: the tagged-text engine lays it out, with the
     /// `interface/enguine/common/taggedtext.xml` Defaults (read at
-    /// 0x7d7030): `TAL_WIDTH` blocks, and lines as tall as their tallest
-    /// glyph (the real quest log's 22 px lines of 17-22 px glyphs).
+    /// 0x7d7030): `TAL_WIDTH` blocks, lines fitted in the block's width
+    /// less its margins ([`Run::right`]), and a line step of the tallest
+    /// Font+0x28 of its glyphs times `lineInterval` 1.0 (GlyphLine
+    /// height 0x7d7970 is the largest CharacterGlyph height 0x7d7e00,
+    /// which is its font's +0x28; 0x7d8ba0 steps by it) [O].
     pub formatted: bool,
 }
 
@@ -75,7 +78,18 @@ pub struct Run {
     /// glyph than the label's kerning 0, docs/visual-compare.md). None:
     /// the component's kerning.
     pub kerning: Option<i32>,
+    /// The right margin of the run's tagged-text block: every TextBlock
+    /// reads `rightMargin` (taggedtext.xml Defaults: 3) and adds its
+    /// parent's (0x7da820), the root block the Defaults' own (0x7dad80),
+    /// so text outside any `<block>` has 6 and a `<block>` 9 [O]. Line
+    /// breaking (0x7d8ba0) fits a line in the block's width less its
+    /// left and right margins (0x7da120) [O]. Used in `formatted` mode.
+    pub right: i32,
 }
+
+/// The right margin of the root TextBlock (taggedtext.xml Defaults
+/// `rightMargin` 3, plus the Defaults again, 0x7dad80) [O].
+pub const ROOT_RIGHT_MARGIN: i32 = 6;
 
 impl Run {
     /// The kerning this run is drawn with in a component of `kerning`.
@@ -96,23 +110,25 @@ pub struct Line {
     /// The line ended because the next word did not fit (TAL_WIDTH
     /// justifies only such lines).
     pub wrapped: bool,
+    /// Right margin of the line's block ([`Run::right`]; formatted mode).
+    pub right: f32,
 }
 
 /// Split tagged text into runs. Text without `<` is one run.
 pub fn parse_tagged(s: &str, font: &str, color: u32, skin: &Skin) -> Vec<Piece> {
     let mut out = Vec::new();
     let mut stack: Vec<(String, u32, &'static str, Option<i32>)> = vec![(font.to_owned(), color, "", None)];
-    let mut block: Vec<(Option<Align>, f32, f32)> = Vec::new();
+    let mut block: Vec<(Option<Align>, f32, f32, i32)> = Vec::new();
     let mut rest = s;
     while !rest.is_empty() {
         let Some(lt) = rest.find('<') else {
-            push_text(&mut out, rest, &stack);
+            push_text(&mut out, rest, &stack, right_of(&block));
             break;
         };
-        push_text(&mut out, &rest[..lt], &stack);
+        push_text(&mut out, &rest[..lt], &stack, right_of(&block));
         let tail = &rest[lt..];
         let Some(gt) = tail.find('>') else {
-            push_text(&mut out, tail, &stack);
+            push_text(&mut out, tail, &stack, right_of(&block));
             break;
         };
         let tag = &tail[..=gt];
@@ -139,11 +155,12 @@ pub fn parse_tagged(s: &str, font: &str, color: u32, skin: &Skin) -> Vec<Piece> 
                 let a = e.attr("align").map(Align::parse);
                 let indent = e.attr("indent").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
                 let after = e.attr("bottommargin").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+                let right = e.attr("rightmargin").and_then(|v| v.trim().parse().ok()).unwrap_or(3) + right_of(&block);
                 out.push(Piece::Break { align: a, indent, after: 0.0 });
-                block.push((a, indent, after));
+                block.push((a, indent, after, right));
             }
             ("block", true) => {
-                let (_, _, after) = block.pop().unwrap_or((None, 0.0, 0.0));
+                let (_, _, after, _) = block.pop().unwrap_or((None, 0.0, 0.0, 0));
                 out.push(Piece::Break { align: block.last().and_then(|b| b.0), indent: 0.0, after });
             }
             ("br", _) => out.push(Piece::Break { align: block.last().and_then(|b| b.0), indent: 0.0, after: 0.0 }),
@@ -174,7 +191,12 @@ pub enum Piece {
     Break { align: Option<Align>, indent: f32, after: f32 },
 }
 
-fn push_text(out: &mut Vec<Piece>, t: &str, stack: &[(String, u32, &'static str, Option<i32>)]) {
+/// The right margin inside the innermost open `<block>` ([`Run::right`]).
+fn right_of(block: &[(Option<Align>, f32, f32, i32)]) -> i32 {
+    block.last().map_or(ROOT_RIGHT_MARGIN, |b| b.3)
+}
+
+fn push_text(out: &mut Vec<Piece>, t: &str, stack: &[(String, u32, &'static str, Option<i32>)], right: i32) {
     if t.is_empty() {
         return;
     }
@@ -186,7 +208,7 @@ fn push_text(out: &mut Vec<Piece>, t: &str, stack: &[(String, u32, &'static str,
         }
         let part = part.trim_end_matches('\r');
         if !part.is_empty() {
-            out.push(Piece::Run(Run { text: part.to_owned(), font: f.clone(), color: *c, kerning: *k }));
+            out.push(Piece::Run(Run { text: part.to_owned(), font: f.clone(), color: *c, kerning: *k, right }));
         }
     }
 }
@@ -224,9 +246,10 @@ pub fn layout(pieces: &[Piece], fonts: &HashMap<String, Font>, o: &Options, widt
                 }
                 let f = font(fonts, &r.font);
                 let adv = |s: &str| f.map_or(0.0, |f| s.chars().map(|c| f.advance(c, r.kerning(o.kerning))).sum::<f32>());
+                let avail = if o.formatted { width - r.right as f32 } else { width };
                 for word in split_keep_spaces(&r.text) {
                     let used = line_width(lines.last().unwrap(), fonts, o.kerning);
-                    if used > 0.0 && used + adv(word.trim_end()) > width && !lines.last().unwrap().runs.is_empty() {
+                    if used > 0.0 && used + adv(word.trim_end()) > avail && !lines.last().unwrap().runs.is_empty() {
                         lines.last_mut().unwrap().wrapped = true;
                         lines.push(Line { align: cur_align, ..Default::default() });
                         if word.trim().is_empty() {
@@ -234,9 +257,12 @@ pub fn layout(pieces: &[Piece], fonts: &HashMap<String, Font>, o: &Options, widt
                         }
                     }
                     let last = lines.last_mut().unwrap();
+                    if o.formatted {
+                        last.right = r.right as f32;
+                    }
                     match last.runs.last_mut() {
-                        Some(lr) if lr.font == r.font && lr.color == r.color && lr.kerning == r.kerning => lr.text.push_str(word),
-                        _ => last.runs.push(Run { text: word.to_owned(), font: r.font.clone(), color: r.color, kerning: r.kerning }),
+                        Some(lr) if lr.font == r.font && lr.color == r.color && lr.kerning == r.kerning && lr.right == r.right => lr.text.push_str(word),
+                        _ => last.runs.push(Run { text: word.to_owned(), font: r.font.clone(), color: r.color, kerning: r.kerning, right: r.right }),
                     }
                 }
             }
