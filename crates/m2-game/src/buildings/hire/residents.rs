@@ -136,9 +136,13 @@ impl Home {
         }
     }
 
-    /// AddVisitor 0x56be80 [O] ([I] no duplicate check traced).
-    pub fn add_visitor(&mut self, unit: EntityId) {
+    /// AddVisitor 0x56be80 [O]: a unit already listed is not added again (returns false).
+    pub fn add_visitor(&mut self, unit: EntityId) -> bool {
+        if self.is_visitor(unit) {
+            return false;
+        }
         self.visitors.push(Some(unit));
+        true
     }
 
     /// RemoveVisitor 0x56bc00 [O].

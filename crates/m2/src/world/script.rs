@@ -734,12 +734,7 @@ impl MissionWorld for Adapter<'_> {
             "update behaviour" => {
                 for id in self.targets(p, subject) {
                     self.w.script.orders.remove(&id);
-                    if let Some(b) = self.w.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).and_then(|u| u.behaviour.as_mut()) {
-                        if b.current_strategy != m2_game::behaviour::ids::Strategy::Everyday {
-                            b.new_strategy = m2_game::behaviour::ids::Strategy::Everyday;
-                            b.has_order = false;
-                        }
-                    }
+                    set_everyday(self.w, id);
                 }
             }
             // SC_Eperience: LevelExt::AddXP(count) with its level-ups (0x56a460) [O].
@@ -1205,5 +1200,44 @@ mod tests {
         // A first construction counts only without `completely_built`.
         assert!(!counts_as_built(true, 0, true));
         assert!(counts_as_built(true, 0, false));
+    }
+}
+
+/// SetStrategy(Everyday) as the script's `update behaviour` calls it
+/// (0x6a1670 → 0x4b6100): the request is stored (+0x60), and when the
+/// current task can stop (vt+0x30) it is stopped (0x427bf0) and the
+/// strategy switched (0x4b5870) at once, in the action's own run; else the
+/// behaviour's update switches when the task allows [O]. r51-16092: the
+/// ogre's WaypointBoldTask stopped (status 1) and its SleepTask started in
+/// the quant of the update [R].
+fn set_everyday(w: &mut World, id: Id) {
+    use m2_game::behaviour::ids::Strategy;
+    use m2_game::behaviour::ports::TaskPort;
+    let Some(cur) = w.ents.get(&id).and_then(|e| e.unit.as_ref()).and_then(|u| u.behaviour.as_ref()).map(|b| b.current_strategy) else { return };
+    if cur == Strategy::Everyday {
+        return;
+    }
+    let now = {
+        let mut env = ai::UnitEnv { w: &mut *w, id };
+        if !env.has_group(Strategy::Everyday) {
+            return;
+        }
+        let now = env.current().is_none() || env.can_stop();
+        if now && env.current().is_some() {
+            env.stop();
+        }
+        now
+    };
+    let Some(u) = w.ents.get_mut(&id).and_then(|e| e.unit.as_deref_mut()) else { return };
+    let Some(b) = u.behaviour.as_mut() else { return };
+    b.has_order = false;
+    if now {
+        b.current_strategy = Strategy::Everyday;
+        b.new_strategy = Strategy::None;
+        if let Some(m) = u.motivator.as_mut() {
+            m.set_refresh(true);
+        }
+    } else {
+        b.new_strategy = Strategy::Everyday;
     }
 }

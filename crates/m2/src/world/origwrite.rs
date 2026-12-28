@@ -1175,7 +1175,10 @@ impl World {
         let mut th = String::new();
         let mut lost = Vec::new();
         let subjects = self.mission.thread_subjects();
-        for ((owner, path, waiting, until), subjects) in self.mission.thread_paths().into_iter().zip(subjects) {
+        // A `delay_days` waits for a day count: written as the time it
+        // stands for, which `thread_state` turns back into days.
+        let times = self.mission.wait_times(self.now(), self.days.day as i64, self.days.deadline, (super::LONG_DAY as f64 * 1000.0) as i64);
+        for (((owner, path, waiting, _), subjects), until) in self.mission.thread_paths().into_iter().zip(subjects).zip(times) {
             let made = path.as_deref().and_then(|path| {
                 // The template thread of the same list standing at or before
                 // this command: its frames, cut to this command's depth.
