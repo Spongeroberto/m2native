@@ -4528,13 +4528,13 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
 }
 
 /// Run anim13-13568 on 13_giant_ogre (seed 3,704,265,761 at counter 2)
-/// draws as the game's quant for quant to 10.55 s (the chicken's hop at
+/// draws as the game's quant for quant to its last quant, 14.95 s (the chicken's hop at
 /// 5490 ms, [`super::creatures`]; at 5834 ms a peasant's blocked step
 /// tested at the polyline point, [`super::nav::Lookahead`]; the wave
 /// peasants' neighbours through the buildings' obb2 areas,
 /// [`super::areas::obb_box`], and each unit's step right after its own
-/// behaviour, `World::units`); at 10612 ms the game makes one behaviour
-/// draw pair more than the port, not yet traced. To 7.15 s the units' boundary
+/// behaviour, `World::units`; from 10.55 s the guard waiting at its patrol
+/// point thinks every quant, `Body::Patrol`). To 7.15 s the units' boundary
 /// boxes ('bn', each eZones::ConstructBoundary) are the port's posed boxes
 /// ([`super::pose`]): of the boxes the game made after the first quant,
 /// all but the boss ogre's (whose fight and other states the port does not
@@ -4563,16 +4563,13 @@ fn units_box_their_poses_as_the_game_13_anim13() {
     let su: BTreeMap<u32, &serde_json::Value> = evs.iter().filter(|v| v["ev"] == "su").map(|v| (v["t"].as_u64().unwrap() as u32, v)).collect();
     let (mut last, mut checked, mut boxes, mut near, mut areas, mut areas_near, mut inside) = (0u32, 0, 0, 0, 0, 0, 0);
     for &t in &all[from..] {
-        if t > 10551 {
-            break;
-        }
         w.quant(if last == 0 { t } else { t - last });
         last = t;
         if let Some(c) = counter.get(&t) {
             assert_eq!(w.rng.counter as u64 + 2, *c, "counter after quant {t}");
             checked += 1;
         }
-        // The boxes are checked to 7153 ms, the draws to 10551 ms.
+        // The boxes are checked to 7153 ms, the draws to the end.
         if t > 7153 {
             continue;
         }
@@ -5159,8 +5156,9 @@ fn install_castle_guard_patrol_goes_round_its_points() {
         w.quant(TICK_MS);
         let g = *guard.get_or_insert_with(|| w.ents.values().find(|e| e.def.name == "guard_veteran").map(|e| e.id).expect("the castle's guard"));
         let e = &w.ents[&g];
-        let Some(super::ai::Body::Patrol { route, i, walk, .. }) = e.unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| &t.body) else { continue };
-        let walking = walk.is_some();
+        let Some(super::ai::Body::Patrol { route, i, walk, until, .. }) = e.unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| &t.body) else { continue };
+        // The ended walk stays the task's sub-task through the wait.
+        let walking = walk.is_some() && *until == 0;
         if was != Some(walking) {
             if walking {
                 let p = route[*i % route.len()];
@@ -5251,4 +5249,38 @@ fn install_collect_duty_skips_a_building_another_taxer_visits() {
     assert_eq!(t.target, Some(guild));
     assert!(matches!(t.body, super::ai::Body::Visit { walk: Some(_), .. }), "walking to the door");
     assert_eq!(super::ai::evaluate(&w, b, TaskKind::CollectDuty, &p).flatten(), None, "claimed during the walk");
+}
+
+/// anim13-13568's boss ogre ('mv' rows of 0x42d00440, seed 3,704,265,761):
+/// its spawn point (a seeded pick: the game's r52-25228 put it 8 m away,
+/// at (-169.80, 161.04)), its turn on the spot at each waypoint (0.74 s at
+/// the first, 4485 to 5224 ms), its walks and its short stop at 11.9 s are
+/// the port's within 2 cm every quant to the recording's last, 14.95 s [R].
+#[test]
+fn the_boss_ogre_walks_as_the_game_13_anim13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/anim13-13568/m2oracle-13568-loadsteps.jsonl") else { return };
+    let evs: Vec<serde_json::Value> = text.lines().filter(|l| l.starts_with("{\"ev\":\"nq\"") || (l.starts_with("{\"ev\":\"mv\"") && l.contains("0x42d00440"))).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let all: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
+    let from = (1..all.len()).rev().find(|&k| all[k] < all[k - 1]).unwrap_or(0);
+    let mv: BTreeMap<u32, &serde_json::Value> = evs.iter().filter(|v| v["ev"] == "mv").map(|v| (v["t"].as_u64().unwrap() as u32, v)).collect();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 3_704_265_761).unwrap();
+    let mut last = 0u32;
+    let (mut worst, mut n) = (0f32, 0);
+    for &t in &all[from..] {
+        w.quant(if last == 0 { t } else { t - last });
+        last = t;
+        let Some(o) = w.ents.values().find(|e| e.def.name == "boss_ogre") else { continue };
+        if let Some(v) = mv.get(&t) {
+            let a: Vec<f32> = v["after"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+            let d = ((o.pos.x - a[0]).powi(2) + (o.pos.y - a[1]).powi(2)).sqrt();
+            assert!(d < 0.02, "the ogre at {t} ms is {d} m off: port ({}, {}), game ({}, {})", o.pos.x, o.pos.y, a[0], a[1]);
+            worst = worst.max(d);
+            n += 1;
+        }
+    }
+    assert!(n > 200, "{n} rows checked (worst {worst} m)");
 }

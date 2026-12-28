@@ -1622,16 +1622,23 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                     return Status::Working;
                 }
             }
-            if let Some(wk) = walk {
-                match walk_status(w, id, wk) {
-                    Status::Working => Status::Working,
-                    _ => {
-                        *walk = None;
+            // GuardTask Process 0x527820 [O]: a failed walk ends the task
+            // ([I] here it is taken as done, as before); a done one stays its sub-task while the 2 s timer (+0xc4,
+            // 0x420760(2.0)) set on the first update that sees it done runs,
+            // then 0x5276d0 starts the next. So the ended walk's tick timer
+            // (`walk_timer`) forces the behaviour every quant of the wait
+            // [R anim13-13568: guard_veteran 0x42d01c40, at its point at
+            // 10486 ms, draws its update pair every quant to its next walk
+            // at 12600 ms, where it had drawn every second quant walking].
+            let walking = walk.as_ref().is_some_and(|_| *until == 0);
+            if walking {
+                if let Some(wk) = walk {
+                    if walk_status(w, id, wk) != Status::Working {
                         *until = now + 2000;
                         *i += 1;
-                        Status::Working
                     }
                 }
+                Status::Working
             } else if *until != 0 && now < *until {
                 Status::Working
             } else if route.is_empty() {
@@ -1647,6 +1654,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 let mut wk = WalkTask::new(WalkParams::to(route[*i]));
                 with_mover(w, id, |mv, _| wk.on_start(mv));
                 *walk = Some(wk);
+                *until = 0;
                 Status::Working
             }
         }
