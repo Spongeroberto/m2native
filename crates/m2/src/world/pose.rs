@@ -311,7 +311,7 @@ pub struct PoseState {
 /// - a walk that ends stops and starts `pose_to_idle` when the port's idle
 ///   blend has its first time (`IdleAnim::pose` above 0, a quant after its
 ///   START), and the idle clip follows when it ends, as `idle_anims` has it.
-pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>, idles: Option<&m2_game::combat::IdleAnims>, delta: f32) {
+pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>, was: Option<&super::IdleAnim>, idles: Option<&m2_game::combat::IdleAnims>, delta: f32) {
     let first = st.pose.is_none();
     let cur = st.pose.clone().unwrap_or_else(|| m.bind());
     let idle_clip = |anims: &m2_game::combat::IdleAnims| anims.clips.iter().position(|c| c.name.eq_ignore_ascii_case("idle")).or((!anims.clips.is_empty()).then_some(0)).and_then(|k| m.clip_index(&anims.clips[k].name));
@@ -322,6 +322,14 @@ pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>
         if let Some((c, f)) = st.idle_next {
             let c = c as usize;
             return m.clip(c, f.min(m.clips.get(c).map_or(0.0, |x| x.last)));
+        }
+        // `pose_to_idle` playing, a quant on from where the last quant
+        // left it [R anim13-13568: the boss ogre's 'aq' at 4925 ms, the
+        // blend at 0.123 before the FSM's move request].
+        if let (None, Some(from), Some(t), Some(anims)) = (&st.moving, &st.from, was.and_then(|i| i.pose).filter(|t| *t > 0.0), idles) {
+            let to = m.to_idle.unwrap_or(BlendTo { clip: idle_clip(anims).unwrap_or(0), begin: true, dur: anims.pose });
+            let w = if anims.pose > 0.0 { ((t + delta) / anims.pose).clamp(0.0, 1.0) } else { 1.0 };
+            return blend(from, &m.target(to), w);
         }
         match (&st.moving, m.walk) {
             (Some(Moving::Walk { frame }), Some((wc, _))) => m.clip(wc, frame.min(m.clips[wc].last)),

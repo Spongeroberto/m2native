@@ -4566,9 +4566,10 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
 /// behaviour, `World::units`; from 10.55 s the guard waiting at its patrol
 /// point thinks every quant, `Body::Patrol`). To 7.15 s the units' boundary
 /// boxes ('bn', each eZones::ConstructBoundary) are the port's posed boxes
-/// ([`super::pose`]): of the boxes the game made after the first quant,
-/// all but the boss ogre's (whose fight and other states the port does not
-/// pose) are within 1 cm, and so are all the unit areas: the clips sampled
+/// ([`super::pose`]): every box the game made after each unit's first
+/// (its bind box, made as it is created) is within 1 cm, the boss ogre's
+/// too (its legs' idle request while it turns for its next waypoint,
+/// `idle_standing`), and so are all the unit areas: the clips sampled
 /// as the loader keeps them (`m2_anim::Clip`), the walk's wrap quant at
 /// frame 0 (`pose::animate`) [R].
 #[test]
@@ -4593,6 +4594,7 @@ fn units_box_their_poses_as_the_game_13_anim13() {
     let water = crate::mprun::water(&vfs, dir).unwrap();
     let mut w = World::load(vfs, dir, water, 3_704_265_761).unwrap();
     let su: BTreeMap<u32, &serde_json::Value> = evs.iter().filter(|v| v["ev"] == "su").map(|v| (v["t"].as_u64().unwrap() as u32, v)).collect();
+    let mut created = std::collections::HashSet::new();
     let (mut last, mut checked, mut boxes, mut near, mut areas, mut areas_near, mut inside) = (0u32, 0, 0, 0, 0, 0, 0);
     for &t in &all[from..] {
         w.quant(if last == 0 { t } else { t - last });
@@ -4605,7 +4607,9 @@ fn units_box_their_poses_as_the_game_13_anim13() {
         if t > 7153 {
             continue;
         }
-        for v in bn.get(&t).into_iter().flatten().filter(|v| v["n"] != "boss_ogre") {
+        // Each unit's first box, made as it is created, is its bind box;
+        // the boxes after it are its poses'.
+        for v in bn.get(&t).into_iter().flatten().filter(|v| !created.insert(v["e"].as_str().unwrap().to_string())) {
             let m: Vec<f32> = v["m"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
             let gb: Vec<f32> = v["box"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
             // The unit of that name nearest the recorded matrix.
@@ -4622,7 +4626,7 @@ fn units_box_their_poses_as_the_game_13_anim13() {
         }
         // The storage's unit areas that changed in the quant ('su'): each is
         // the port's unit area, those of the units inside buildings too.
-        for r in su.get(&t).into_iter().flat_map(|v| v["rows"].as_array().unwrap()).filter(|r| r[4] != "boss_ogre") {
+        for r in su.get(&t).into_iter().flat_map(|v| v["rows"].as_array().unwrap()) {
             let gb: Vec<f32> = r[7][1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
             let c = V2::new((gb[0] + gb[3]) / 2.0, (gb[1] + gb[4]) / 2.0);
             let Some(e) = w.ents.values().filter(|e| e.alive && e.unit.is_some() && e.def.name == r[4].as_str().unwrap()).min_by(|a, b| (a.pos.x - c.x).hypot(a.pos.y - c.y).total_cmp(&(b.pos.x - c.x).hypot(b.pos.y - c.y))) else { continue };
@@ -5316,4 +5320,5 @@ fn the_boss_ogre_walks_as_the_game_13_anim13() {
     }
     assert!(n > 200, "{n} rows checked (worst {worst} m)");
 }
+
 
