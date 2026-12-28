@@ -1066,7 +1066,9 @@ impl World {
         if let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) {
             if t.kind == super::Kind::Building && !killed {
                 let hit = [t.pos.x - a.pos.x, t.pos.y - a.pos.y, 0.0];
-                self.building_hp_update(target, hit);
+                // The pieces break nearest the attacker first (+0x54..+0x5c).
+                let at = [a.pos.x, a.pos.y, a.z];
+                self.building_hp_update(target, hit, Some(at));
             }
         }
         self.hits.push((target, id, h.dmg));

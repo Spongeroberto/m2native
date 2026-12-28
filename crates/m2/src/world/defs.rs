@@ -761,6 +761,11 @@ impl Defs {
         self.cache.get(&name.to_ascii_lowercase()).cloned().flatten()
     }
 
+    /// The `.def` path of a def name.
+    pub fn def_path(&self, name: &str) -> Option<String> {
+        self.index.path(name).map(str::to_owned)
+    }
+
     pub fn get(&mut self, vfs: &Vfs, name: &str) -> Option<Rc<DefData>> {
         let key = name.to_ascii_lowercase();
         if let Some(d) = self.cache.get(&key) {

@@ -835,6 +835,16 @@ pub struct World {
     /// Trees a building's WoodCutter spawn effect felled (0x42f8f0, see
     /// m2_game::buildings::spawn::effects), by map id (saved).
     pub felled: BTreeMap<i64, Fall>,
+    /// The building defs' pieces as their damage breaks them (def data,
+    /// not saved; `build::PieceSite`).
+    pub piece_sites: HashMap<String, Option<Rc<build::PieceSite>>>,
+    /// Piece defs whose volumes have taken their random points (saved).
+    pub pieces_sampled: BTreeSet<String>,
+    /// Buildings' pieces since their first fall (saved).
+    pub piece_memo: BTreeMap<Id, build::PieceMemo>,
+    /// Broken pieces whose zone timer polls first in the next quant, by the
+    /// quant they broke in (saved).
+    pub piece_zone_draws: Vec<i64>,
     /// Units fading at a building's door, going in or out ([`ai::Fade`]).
     pub fades: BTreeMap<Id, ai::Fade>,
     /// The m2sensors' InfrequentQuantManager game-time sections
@@ -1547,6 +1557,10 @@ impl World {
             drag_props,
             tree_kind,
             felled: Default::default(),
+            piece_sites: HashMap::new(),
+            pieces_sampled: BTreeSet::new(),
+            piece_zone_draws: Vec::new(),
+            piece_memo: BTreeMap::new(),
             fades: BTreeMap::new(),
             sensors: Vec::new(),
             poses: BTreeMap::new(),

@@ -5393,11 +5393,14 @@ fn fight_clips_box_as_the_game_13_fight13() {
 /// 29157, turns at 29218 and 29274, the end at 29339), the Attacker's blow
 /// the quant after the forced update that saw the turn end (`pose_to_blow`
 /// requested at 29465) and its clip picked as the 0.1 s blend ends (29525).
-/// They part at 30639 ms, at the blow's hit (frame 35): it knocks eight
-/// dust pieces off peasant_house1, whose fall draws 432 times
-/// (CalculateRandomPoints, traceable 0x1000b768) and whose eZones timers
-/// start in the next quant (eight scene 0x1001330a draws); the port does
-/// not model the pieces. Past that the ogre's swings still follow the game's FSM rows:
+/// The blow's hit at 30639 ms (frame 35) knocks the eight dust pieces
+/// nearest the ogre off peasant_house1 (0x5485c0), whose physics start
+/// draws 432 times (CalculateRandomPoints, traceable 0x1000b768, 16 points
+/// in each of their 9 boxes) and whose eZones timers start in the next
+/// quant (eight scene 0x1001330a draws at 30709). They part at 31095 ms,
+/// where the first piece's rigid body comes to rest (0x541356, one draw):
+/// the pieces' physics is not modelled. A save and load at 30639 keeps the
+/// pieces' state (the zone draws still due). Past that the ogre's swings still follow the game's FSM rows:
 /// the hit at 30639, the clip stopped at 33203 (a quant past its last
 /// frame), the next blow restarted in the attack state with its pick at
 /// 33268 and its hit at 34420 (frame 34.59 at 34355, 36.57 at 34420).
@@ -5440,6 +5443,14 @@ fn fight13_draws_follow_the_game() {
         }
         w.quant(frames[&t]);
         assert_eq!(w.now(), t as i64, "the clock follows the run's");
+        if t == 30_639 {
+            // The broken pieces' zone timers, due next quant, and the
+            // sampled piece models are saved.
+            assert_eq!(w.piece_zone_draws.len(), 8);
+            let rng = w.rng.counter;
+            w = World::restore(w.vfs.clone(), water, &w.state().expect("save")).expect("load");
+            assert_eq!((w.piece_zone_draws.len(), w.pieces_sampled.len(), w.rng.counter), (8, 8, rng));
+        }
         // The ogre's swing, as its FSM rows have it.
         let ogre = w.ents.values().find(|e| e.def.name == "boss_ogre").unwrap();
         let sw = ogre.fighter.swing.as_ref().map(|s| (s.fsm.and_then(|f| f.blend), s.hit_done, s.fsm.map(|f| f.time)));
@@ -5467,13 +5478,13 @@ fn fight13_draws_follow_the_game() {
         let Some(&c) = counters.get(&t) else { continue };
         let mine = w.rng.counter as u64 + 2;
         if mine != c {
-            assert!(t >= 30_639, "the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
+            assert!(t >= 31_095, "the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
             parted = true;
             continue;
         }
         matched += 1;
     }
-    assert!(matched >= 489, "{matched} quants matched");
+    assert!(matched >= 497, "{matched} quants matched");
 }
 
 /// The event log's low-treasury row (0x5cc510) is decided by the world,
@@ -5526,10 +5537,10 @@ fn install_treasury_row_steps_xrnd_std_in_every_mode() {
     let mut v45 = headless.state().expect("save");
     assert_eq!(v45[0] as u32, super::save::STATE_VERSION);
     v45[0] = 45;
-    // Drop the day and the 47 trailers after it (no fights, swings or
-    // freed healths here: one empty-map byte each).
+    // Drop the day and the 47 trailers after it (no fights, swings,
+    // freed healths or pieces here: one empty-collection byte each).
     let day = postcard::to_allocvec(&headless.treasury_row_day).unwrap().len();
-    v45.truncate(v45.len() - day - 3);
+    v45.truncate(v45.len() - day - 6);
     assert_eq!(World::restore(vfs, 0.0, &v45).expect("load v45").treasury_row_day, 0);
 }
 

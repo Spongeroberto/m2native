@@ -27,6 +27,7 @@ use m2_sim::loco::V2;
 
 use super::spawn::SpawnAdapter;
 use super::{Event, Id, Kind, World};
+use std::rc::Rc;
 use m2_game::buildings::spawn::PlaceWorld;
 
 /// Health a bought building starts with, as a share of its max: the
@@ -1040,7 +1041,11 @@ impl World {
     /// single_03 makes 2,078 such triples in 221 s, rng-single_03-54328).
     /// The fire-threshold effect draws (0x71bcc0, one per effect node with
     /// variants at 25/50/75 %) are not made: the effect data is not modelled.
-    pub(super) fn building_hp_update(&mut self, id: Id, hit: [f32; 3]) {
+    ///
+    /// A fall breaks pieces off (0x5485c0, [`World::building_piece_fall`]):
+    /// the hit handler sorts them around the attacker's position (`point`),
+    /// the per-quant check around the building's raised by 1000.
+    pub(super) fn building_hp_update(&mut self, id: Id, hit: [f32; 3], point: Option<[f32; 3]>) {
         let Some(e) = self.ents.get_mut(&id) else { return };
         if e.kind != Kind::Building || !e.alive || e.ruined.is_some() || !(e.max_hp > 0.0) {
             return;
@@ -1053,8 +1058,13 @@ impl World {
             return;
         }
         let mut t = m2_game::buildings::building::HpTracker { last: e.hp_last };
-        t.update(&hp, e.in_build, hit, false, &mut |_, _, _| {}, &mut self.rng);
+        let u = t.update(&hp, e.in_build, hit, false, &mut |_, _, _| {}, &mut self.rng);
         e.hp_last = t.last;
+        match u.change {
+            m2_game::buildings::building::HpChange::Falling => self.building_piece_fall(id, u.prev, u.percent, point),
+            m2_game::buildings::building::HpChange::Rising => self.building_piece_rise(id, u.prev, u.percent),
+            _ => {}
+        }
     }
 
     /// The per-quant health check of every building (0x549820), in id order.
@@ -1062,8 +1072,18 @@ impl World {
         let ids: Vec<Id> = self.ents.values().filter(|e| e.kind == Kind::Building && e.alive && e.ruined.is_none()).map(|e| e.id).collect();
         let set = m2_game::buildings::consts::BuildingSettings::default();
         let delta = self.clock.delta as f32;
+        // The pieces broken last quant: each one's eZones timer makes its
+        // first poll's draw (scene 0x1001330a) [R fight13-38644: 8 at
+        // 30709 after the 8 pieces of 30639]; [I] here, before the
+        // buildings' checks.
+        let now = self.now();
+        let due = self.piece_zone_draws.iter().filter(|&&t| t < now).count();
+        self.piece_zone_draws.retain(|&t| t >= now);
+        for _ in 0..due {
+            self.rng.next_raw();
+        }
         for id in ids {
-            self.building_hp_update(id, [0.0; 3]);
+            self.building_hp_update(id, [0.0; 3], None);
             // The brownie quant 0x4c9150 (from 0x549820): full health sets
             // the mood to 100, else it falls with the missing health. [I]
             // the visual state 5 that skips it is not modelled.
@@ -1429,5 +1449,220 @@ mod micropayment_tests {
         assert!(!micropayment_shown_in(None, "guild_ice_mage"));
         assert!(micropayment_shown_in(None, "guild_warrior"));
         assert!(parse_micropayment("guild_ice_mage 0x1013")[0].shown);
+    }
+}
+
+/// One piece of a building def, as its damage breaks it: the def, its
+/// flags, the bone's position in the building model and the piece model's
+/// volumes that take random points when its physics starts.
+#[derive(Debug, Clone)]
+pub struct SitePiece {
+    pub def: String,
+    pub flags: m2_world::pieces::PieceFlags,
+    pub bone: [f32; 3],
+    /// Box volumes (half sizes) of the piece's model.
+    pub boxes: Vec<[f32; 3]>,
+    /// Its trunk cylinder, if it has one.
+    pub cylinder: Option<[f32; 2]>,
+}
+
+/// A building's pieces as its falls and rises left them (saved).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PieceMemo {
+    pub built: Vec<bool>,
+    pub broken: Vec<bool>,
+}
+
+/// A building def's pieces (its `structure` places in order) and what
+/// decides which are drawn.
+#[derive(Debug, Clone)]
+pub struct PieceSite {
+    pub has_static: bool,
+    pub upgrades: bool,
+    pub health: bool,
+    pub pieces: Vec<SitePiece>,
+}
+
+/// xTraceable CalculateRandomPoints (traceable.dll 0x1000b710) for an eBox
+/// of half sizes `h`: until 16 points are inside, three synced draws (z, y,
+/// x) make a point in the box's bounds, kept when strictly inside [O for
+/// the loop, as the cylinder's; I: the box test is strict, so a draw on
+/// the lower face (probability 2^-24) is retried]. Returns the draws.
+pub fn box_random_points(h: [f32; 3], mut next: impl FnMut() -> u32) -> u32 {
+    let axis = |s: u32, k: usize| ((s >> 8) as f64 * (h[k] as f64 * 2.0) as f32 as f64 * 5.960_464_5e-8 - h[k] as f64) as f32;
+    let (mut kept, mut draws) = (0, 0);
+    while kept < 16 {
+        let (s1, s2, s3) = (next(), next(), next());
+        draws += 3;
+        let p = [axis(s3, 0), axis(s2, 1), axis(s1, 2)];
+        if (0..3).all(|k| -h[k] < p[k] && p[k] < h[k]) {
+            kept += 1;
+        }
+    }
+    draws
+}
+
+impl World {
+    /// A building def's pieces (cached): the `structure` places with their
+    /// bones in the building's model and their defs' `BuildingPiece` keys
+    /// (the map's per-piece blocks are not read [I]).
+    pub(super) fn piece_site(&mut self, name: &str) -> Option<Rc<PieceSite>> {
+        let key = name.to_ascii_lowercase();
+        if let Some(s) = self.piece_sites.get(&key) {
+            return s.clone();
+        }
+        let vfs = self.vfs.clone();
+        let site = (|| {
+            let path = self.defs.def_path(&key)?;
+            let info = m2_render::scene::DefInfo::load(&vfs, Some(&path));
+            let b = info.building?;
+            let bdef = self.defs.get(&vfs, &key)?;
+            let mut pieces = Vec::new();
+            for (bone, piece) in &b.places {
+                let Some(m) = bdef.bones.get(&bone.to_ascii_lowercase()) else { continue };
+                let pname = piece.to_ascii_lowercase();
+                let Some(ppath) = self.defs.def_path(&pname) else { continue };
+                let pinfo = m2_render::scene::DefInfo::load(&vfs, Some(&ppath));
+                let keys = pinfo.piece.map(|p| p.keys).unwrap_or_default();
+                let pd = self.defs.get(&vfs, &pname);
+                let boxes = pd.as_ref().map(|d| d.sel_volumes.iter().map(|v| v.half).collect()).unwrap_or_default();
+                let cylinder = pd.as_ref().and_then(|d| d.fall_cylinder);
+                pieces.push(SitePiece { flags: m2_world::pieces::PieceFlags::new(&pname, keys), def: pname, bone: m.pos, boxes, cylinder });
+            }
+            Some(Rc::new(PieceSite { has_static: b.has_static, upgrades: b.upgrades, health: b.health, pieces }))
+        })();
+        self.piece_sites.insert(key, site.clone());
+        site
+    }
+
+    /// Health falling from `last` to `pct` (0x5485c0) [O]: of the intact,
+    /// built, breakable pieces, `intact_kept(last) - intact_kept(pct)`
+    /// break, nearest to `point` first (none: the building's position
+    /// raised by 1000). Each goes to 0x53fdb0: a piece not shown is
+    /// deleted; a shown one starts its physics (flag 0x20000), whose
+    /// rigid body samples 16 random points in each of its model's volumes
+    /// once per model (as a felled tree's trunk) [R fight13-38644: 432
+    /// traceable draws at 30639 for 8 pieces of peasant_house1 with 9
+    /// boxes]; its zone timer polls in the next quant. [I] The pieces'
+    /// state is taken from the building's health and stage (all
+    /// built, as the renderer starts them) until its first fall, then kept
+    /// ([`PieceMemo`]); the pieces' later fall,
+    /// rest and dust (0x540f60, whose draw at 0x541356 waits on the rigid
+    /// body coming to rest) are not modelled.
+    pub(super) fn building_piece_fall(&mut self, id: Id, last: f32, pct: f32, point: Option<[f32; 3]>) {
+        use m2_world::pieces::{self, BuildingState};
+        let Some(e) = self.ents.get(&id) else { return };
+        let (name, pos, z, fwd, upgrade, from, in_build, scale) = (e.def.name.clone(), e.pos, e.z, e.fwd, e.upgrade.unwrap_or(0) as i32, e.site.unwrap_or(100.0), e.in_build, e.def.scale);
+        let Some(site) = self.piece_site(&name) else { return };
+        // The piece's world position: the bone's, turned and scaled with
+        // the building [R fight13-38644: with it the eight pieces nearest
+        // the ogre are the eight the game breaks, in its draw order].
+        let f = {
+            let l = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
+            if l > 0.0 { [fwd.x / l, fwd.y / l] } else { [1.0, 0.0] }
+        };
+        let world = |b: [f32; 3]| {
+            let (x, y, zz) = (b[0] * scale, b[1] * scale, b[2] * scale);
+            [pos.x + f[0] * x - f[1] * y, pos.y + f[1] * x + f[0] * y, z + zz]
+        };
+        let mut parts = self.piece_parts(id, &site, upgrade, from, last, in_build, &world);
+        let top = [pos.x, pos.y, z + 1000.0];
+        let before: Vec<bool> = parts.iter().map(|p| p.flags.broken).collect();
+        let shown_flags: Vec<_> = parts.iter().map(|p| p.flags).collect();
+        let point = point.unwrap_or(top);
+        pieces::fall(&mut parts, upgrade, last, pct, point, &mut -1.0);
+        let mut broke: Vec<usize> = (0..parts.len()).filter(|&i| parts[i].flags.broken && !before[i]).collect();
+        broke.sort_by(|&a, &b| {
+            if pieces::breaks_before(&parts[a], &parts[b], point) {
+                std::cmp::Ordering::Less
+            } else if pieces::breaks_before(&parts[b], &parts[a], point) {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        });
+        self.piece_memo.insert(id, PieceMemo { built: parts.iter().map(|p| p.flags.built).collect(), broken: parts.iter().map(|p| p.flags.broken).collect() });
+        let mut state = BuildingState::first_quant(site.upgrades, site.health, site.has_static, upgrade, 100.0);
+        state.set_health(pct as f64);
+        for i in broke {
+            if !pieces::drawn(&state, &shown_flags[i]) {
+                continue;
+            }
+            let p = &site.pieces[i];
+            if self.pieces_sampled.insert(p.def.clone()) {
+                let rng = &mut self.rng;
+                for h in &p.boxes {
+                    box_random_points(*h, || rng.next_raw());
+                }
+                if let Some([r, hh]) = p.cylinder {
+                    m2_game::buildings::spawn::effects::cylinder_random_points(r, hh, || rng.next_raw());
+                }
+            }
+            let now = self.now();
+            self.piece_zone_draws.push(now);
+        }
+    }
+
+    /// The building's pieces before a change: as kept since its first fall,
+    /// or as the renderer starts them (the levels below the upgrade built,
+    /// the rise from the start health to `last` built, scaffolds gone once
+    /// complete) [I].
+    fn piece_parts(&self, id: Id, site: &PieceSite, upgrade: i32, from: f32, last: f32, in_build: bool, world: &dyn Fn([f32; 3]) -> [f32; 3]) -> Vec<m2_world::pieces::Part> {
+        use m2_world::pieces::{self, Part};
+        let mut parts: Vec<Part> = site
+            .pieces
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut flags = p.flags;
+                if flags.level < upgrade {
+                    flags.built = true;
+                }
+                Part { flags, id: i as u32, pos: world(p.bone) }
+            })
+            .collect();
+        match self.piece_memo.get(&id) {
+            Some(m) if m.built.len() == parts.len() => {
+                for (i, p) in parts.iter_mut().enumerate() {
+                    p.flags.built = m.built[i];
+                    p.flags.broken = m.broken[i];
+                }
+            }
+            _ => {
+                let start = if in_build { from.min(last) } else { super::build::START_HEALTH * 100.0 };
+                pieces::rise(&mut parts, upgrade, start, if in_build { last } else { 100.0 }, &mut -1.0);
+                if !in_build {
+                    pieces::complete(&mut parts, upgrade);
+                }
+            }
+        }
+        parts
+    }
+
+    /// Health rising again after a fall (0x547a30): the broken pieces are
+    /// rebuilt in build order, kept for the next fall [I: the price is
+    /// recomputed each rise, the game keeps it between rises].
+    pub(super) fn building_piece_rise(&mut self, id: Id, last: f32, pct: f32) {
+        let Some(m) = self.piece_memo.get(&id).cloned() else { return };
+        let Some(e) = self.ents.get(&id) else { return };
+        let name = e.def.name.clone();
+        let upgrade = e.upgrade.unwrap_or(0) as i32;
+        let Some(site) = self.piece_site(&name) else { return };
+        if m.built.len() != site.pieces.len() {
+            return;
+        }
+        let mut parts: Vec<m2_world::pieces::Part> = site
+            .pieces
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut flags = p.flags;
+                flags.built = m.built[i];
+                flags.broken = m.broken[i];
+                m2_world::pieces::Part { flags, id: i as u32, pos: p.bone }
+            })
+            .collect();
+        m2_world::pieces::rise(&mut parts, upgrade, last, pct, &mut -1.0);
+        self.piece_memo.insert(id, PieceMemo { built: parts.iter().map(|p| p.flags.built).collect(), broken: parts.iter().map(|p| p.flags.broken).collect() });
     }
 }
