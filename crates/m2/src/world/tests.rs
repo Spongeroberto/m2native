@@ -4498,20 +4498,19 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
 }
 
 /// Run anim13-13568 on 13_giant_ogre (seed 3,704,265,761 at counter 2)
-/// draws as the game's quant for quant to 5.77 s (the chicken's hop at
-/// 5490 ms, [`super::creatures`]), and the units' boundary
+/// draws as the game's quant for quant to its last quant, 7.15 s (the
+/// chicken's hop at 5490 ms, [`super::creatures`]; at 5834 ms a peasant's
+/// blocked step tested at the polyline point, [`super::nav::Lookahead`]),
+/// and the units' boundary
 /// boxes ('bn', each eZones::ConstructBoundary) are the port's posed boxes
 /// ([`super::pose`]): of the boxes the game made after the first quant,
 /// all but the boss ogre's (whose fight and other states the port does not
 /// pose) and a few at walk restarts and idle starts are within 1 cm [R].
-/// [Open: at 5834 ms the port's peasant 0x42d01940 meets a blocked path
-/// point one quant early (its step at 5765 ms) and repaths: the curve's
-/// point stands in for the polyline point the game tests (0x41f040) [I].]
 #[test]
 fn units_box_their_poses_as_the_game_13_anim13() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/anim13-13568/m2oracle-13568-loadsteps.jsonl") else { return };
-    let evs: Vec<serde_json::Value> = text.lines().filter(|l| l.starts_with("{\"ev\":\"nq\"") || l.starts_with("{\"ev\":\"b\"") || l.starts_with("{\"ev\":\"bn\"")).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let evs: Vec<serde_json::Value> = text.lines().filter(|l| ["nq", "b", "bn", "su"].iter().any(|e| l.starts_with(&format!("{{\"ev\":\"{e}\"")))).filter_map(|l| serde_json::from_str(l).ok()).collect();
     let all: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
     let from = (1..all.len()).rev().find(|&k| all[k] < all[k - 1]).unwrap_or(0);
     let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
@@ -4523,9 +4522,10 @@ fn units_box_their_poses_as_the_game_13_anim13() {
     let dir = "map/campaign_01/13_giant_ogre";
     let water = crate::mprun::water(&vfs, dir).unwrap();
     let mut w = World::load(vfs, dir, water, 3_704_265_761).unwrap();
-    let (mut last, mut checked, mut boxes, mut near) = (0u32, 0, 0, 0);
+    let su: BTreeMap<u32, &serde_json::Value> = evs.iter().filter(|v| v["ev"] == "su").map(|v| (v["t"].as_u64().unwrap() as u32, v)).collect();
+    let (mut last, mut checked, mut boxes, mut near, mut areas, mut areas_near, mut inside) = (0u32, 0, 0, 0, 0, 0, 0);
     for &t in &all[from..] {
-        if t > 5765 {
+        if t > 7153 {
             break;
         }
         w.quant(if last == 0 { t } else { t - last });
@@ -4549,10 +4549,92 @@ fn units_box_their_poses_as_the_game_13_anim13() {
                 near += 1;
             }
         }
+        // The storage's unit areas that changed in the quant ('su'): each is
+        // the port's unit area, those of the units inside buildings too.
+        for r in su.get(&t).into_iter().flat_map(|v| v["rows"].as_array().unwrap()).filter(|r| r[4] != "boss_ogre") {
+            let gb: Vec<f32> = r[7][1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+            let c = V2::new((gb[0] + gb[3]) / 2.0, (gb[1] + gb[4]) / 2.0);
+            let Some(e) = w.ents.values().filter(|e| e.alive && e.unit.is_some() && e.def.name == r[4].as_str().unwrap()).min_by(|a, b| (a.pos.x - c.x).hypot(a.pos.y - c.y).total_cmp(&(b.pos.x - c.x).hypot(b.pos.y - c.y))) else { continue };
+            areas += 1;
+            inside += e.inside.is_some() as usize;
+            let b = w.unit_area(e);
+            if [b[0] - gb[0], b[1] - gb[1], b[2] - gb[3], b[3] - gb[4]].iter().all(|d| d.abs() < 0.01) {
+                areas_near += 1;
+            }
+        }
     }
+    eprintln!("{areas_near} of {areas} unit areas within 1 cm ({inside} inside)");
+    assert!(inside > 20 && areas_near * 100 >= areas * 90, "{areas_near} of {areas} unit areas within 1 cm ({inside} inside)");
     eprintln!("{near} of {boxes} boxes within 1 cm, {checked} quants checked");
     assert!(checked > 60, "{checked} quants checked");
     assert!(boxes > 200 && near * 100 >= boxes * 97, "{near} of {boxes} boxes within 1 cm");
+}
+
+/// The path storage ('ps', xSpatial::PathStorage, the zones a network
+/// build gathers, 0x100fad50) of anim13-13568 at its first filled quant and
+/// at 5.0 and 5.2 s, before and after the houses let their peasants out [R]:
+/// a quadtree over the world clipper (-200, -200, side 400; leaf level 6),
+/// whose 454 zones are 13_giant_ogre's polygon obstacles, each in the leaf
+/// of its box's centre, each leaf's zones in the order the port's networks
+/// take them ([`super::nav::storage_order`]), and the same 454 at all three
+/// times: no unit, door fade or peasant adds a zone.
+#[test]
+fn path_storage_is_the_game_13_anim13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/anim13-13568/m2oracle-13568-loadsteps.jsonl") else { return };
+    let ps: Vec<serde_json::Value> = text.lines().filter(|l| l.starts_with("{\"ev\":\"ps\"")).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    assert_eq!(ps.len(), 3);
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let w = World::load(vfs, dir, water, 3_704_265_761).unwrap();
+    let cw = w.clip_world;
+    for v in &ps {
+        let root: Vec<f32> = v["root"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+        assert_eq!(root, vec![cw[0], cw[1], cw[2] - cw[0], cw[3] - cw[1]], "the storage spans the world clipper");
+        assert_eq!(v["lvl"], 6);
+    }
+    let rows = |v: &serde_json::Value| -> Vec<(u32, u32, f32, f32)> {
+        v["rows"].as_array().unwrap().iter().map(|r| (r[0].as_u64().unwrap() as u32, r[1].as_u64().unwrap() as u32, r[9][5].as_f64().unwrap() as f32, r[9][6].as_f64().unwrap() as f32)).collect()
+    };
+    let game = rows(&ps[0]);
+    for v in &ps[1..] {
+        assert_eq!(rows(v), game, "the path storage changed at {}", v["t"]);
+    }
+    // The port's zones (by obstacle, in load order) in the order its
+    // networks took them.
+    let cell = |p: f32, lo: f32, side: f32| ((64.0 * (p - lo)) / side).trunc().clamp(0.0, 63.0) as u32;
+    let outlines: Vec<super::nav::Outline> = w.nav.areas.values().map(|vs| super::nav::Outline { name: String::new(), radius: 0.0, verts: vs.clone(), class: 0 }).collect();
+    let port: Vec<(u32, u32, f32, f32)> = super::nav::storage_order(cw, &outlines)
+        .into_iter()
+        .map(|i| &outlines[i].verts)
+        .map(|vs| {
+            let (mut lo, mut hi) = (V2::new(f32::MAX, f32::MAX), V2::new(f32::MIN, f32::MIN));
+            for v in vs {
+                lo = V2::new(lo.x.min(v.x), lo.y.min(v.y));
+                hi = V2::new(hi.x.max(v.x), hi.y.max(v.y));
+            }
+            let c = V2::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5);
+            (cell(c.x, cw[0], cw[2] - cw[0]), cell(c.y, cw[1], cw[3] - cw[1]), c.x, c.y)
+        })
+        .collect();
+    // The recorder walks the leaves row by row (y, then x), each leaf's
+    // zones in the order they went in.
+    let mut port = port;
+    port.sort_by_key(|p| (p.1, p.0));
+    assert_eq!(port.len(), game.len());
+    let mut leaf_miss = 0;
+    for (k, (p, g)) in port.iter().zip(&game).enumerate() {
+        if (p.0, p.1) != (g.0, g.1) {
+            leaf_miss += 1;
+        }
+        // The recorded bound's floats 5 and 6 are taken to be its owner's
+        // position (the map's two decimals) [I]: within 3 m of the zone's
+        // box centre in the same place of the sequence (the town buildings'
+        // zones are off their positions by up to 2.7 m).
+        assert!((p.2 - g.2).hypot(p.3 - g.3) < 3.0, "zone {k}: port {p:?}, game {g:?}");
+    }
+    assert_eq!(leaf_miss, 0);
 }
 
 /// 13_giant_ogre's elf trigger gives the three spawned elves (tag elf_hero)
@@ -4647,7 +4729,8 @@ fn install_lich_doubles_spawn_lose_fx_as_run_28b() {
 }
 
 /// The 14_ratking king on the map at 55 s (spawned at 50 s), on its Pocket
-/// 1 spot of run 27.
+/// 1 spot of run 27 and facing as it walked there: west, from (112.30,
+/// 59.43) at 55.11 s to the spot at 57.10 s [R r27-16956 'pos'].
 fn ratking_at(spot: V2) -> Option<(World, Id)> {
     let vfs = m2_game::install::vfs()?;
     let mut w = World::load(Arc::new(vfs), "map/campaign_01/14_ratking", 0.0, 1).unwrap();
@@ -4655,7 +4738,11 @@ fn ratking_at(spot: V2) -> Option<(World, Id)> {
         w.quant(TICK_MS);
     }
     let king = w.ents.values().find(|e| e.alive && e.def.name == "boss_ratman_king").map(|e| e.id).expect("the king");
-    w.ents.get_mut(&king).unwrap().pos = spot;
+    let e = w.ents.get_mut(&king).unwrap();
+    e.pos = spot;
+    let d = V2::new(spot.x - 112.30, spot.y - 59.43);
+    let n = d.x.hypot(d.y);
+    e.fwd = V2::new(d.x / n, d.y / n);
     Some((w, king))
 }
 
@@ -4733,7 +4820,10 @@ fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
 }
 
 /// A save in the middle of a Pocket (walking, then inside the lair)
-/// restores and runs on as the world that ran straight on.
+/// restores and runs on as the world that ran straight on. The second
+/// Pocket may start on the very door point the king came out at: a walk to
+/// its own position escapes (5, 5) first (FindPath 0x4bc0c0 [O]), up to
+/// some 20 m out and back, so the inside save is waited for up to 20 s.
 #[test]
 fn install_pocket_save_and_restore_mid_way() {
     let Some((mut w, king)) = ratking_at(V2::new(106.73, 60.65)) else { return };
@@ -4741,7 +4831,7 @@ fn install_pocket_save_and_restore_mid_way() {
     super::script::pocket(&mut w, &[king], "sewers", "sewers");
     let pos = |x: &World| x.ents.values().map(|e| (e.id, e.pos.x.to_bits(), e.pos.y.to_bits(), e.inside)).collect::<Vec<_>>();
     let mut saved = 0;
-    for _ in 0..(8_000 / TICK_MS) {
+    for _ in 0..(26_000 / TICK_MS) {
         w.quant(TICK_MS);
         let walking = w.now() % 2_000 == 0 && saved == 0;
         let inside = saved == 1 && w.ents[&king].inside.is_some();

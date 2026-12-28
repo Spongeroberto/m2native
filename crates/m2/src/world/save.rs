@@ -66,7 +66,10 @@ use super::{fight, fog, Ent, Id, World};
 /// none: its units keep their bind boxes until their zone timers, started
 /// then, first fire, and its creatures start afresh from the map in state
 /// 4 [I].
-pub const STATE_VERSION: u32 = 42;
+/// 43: then each move's obstacle lookahead (`Move::look`: the polyline and
+/// the interval tables of 0x41f720); a move restored without it tests the
+/// curve's point instead of the polyline's until its next path.
+pub const STATE_VERSION: u32 = 43;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
