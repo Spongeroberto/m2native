@@ -41,6 +41,11 @@
 //   starts), 'sub' (infrequent quant subscriptions), 'bn' (unit boundary
 //   rebuilds), 'an' / 'aq' / 'anf' (named units' animations): see their
 //   blocks below.
+//   Longer runs: <tmp>/m2oracle-<pid>-loadsteps-cfg.json (written before
+//   loading) may set the game-time limits in ms, {"mv", "st", "tk", "sub",
+//   "bn", "an"}, and {"units": "REGEX"} for the def names the 'bn', 'an' and
+//   'aq' lines follow (default the six map-13 kinds below). Without it the
+//   limits are those of run anim13-13568.
 //   {ev:"nq", t}   every quant's end up to game time MV_UNTIL ms, drawn or
 //      not, so the port can replay the game's frames.
 //   {ev:"mv", t, o, dt, before, after, fwd, moving, speed, mode}  each FootMover
@@ -66,7 +71,10 @@
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-loadsteps.jsonl', 'w');
-out.write(JSON.stringify({ ev: 'start', frida: Frida.version }) + '\n');
+const CFG = (() => { try { return JSON.parse(File.readAllText(dir + '/m2oracle-' + Process.id + '-loadsteps-cfg.json')); } catch (e) { return {}; } })();
+const lim = (k, v) => (typeof CFG[k] === 'number' ? CFG[k] : v);
+const UNITS_RE = CFG.units ? new RegExp(CFG.units) : /^(guard_veteran|peasant_male|peasant_female|taxer|boss_ogre|hero_elf)$/;
+out.write(JSON.stringify({ ev: 'start', frida: Frida.version, cfg: CFG }) + '\n');
 out.flush();
 const nowPtr = ptr(0x87d090);
 const now = () => { const q = nowPtr.readPointer(); return q.isNull() ? -1 : q.readU32(); };
@@ -299,7 +307,7 @@ Interceptor.attach(nq, {
     }
   },
 });
-const MV_UNTIL = 15000;
+const MV_UNTIL = lim('mv', 15000);
 const v3 = (p) => [p.readFloat(), p.add(4).readFloat(), p.add(8).readFloat()];
 const qdelta = gem.getExportByName('?delta@eQuantImpl@@1MA');
 Interceptor.attach(ptr(0x4ebb90), {
@@ -406,7 +414,7 @@ try {
   const ename = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
   const mat = (e) => { const f = []; for (let k = 0; k < 12; k++) f.push(e.add(0x30 + 4 * k).readFloat()); return f; };
   let dumped = false;
-  const ST_UNTIL = 40000;
+  const ST_UNTIL = lim('st', 40000);
   const seen = new Map();
   let now_ = new Set();
   const walk = (units) => {
@@ -491,7 +499,7 @@ try {
 // guard_veteran or peasant_*): the time, the entity, its name, position,
 // the task's name literal (vt+0x10) and, for a stop, its status (+0x38).
 try {
-  const TK_UNTIL = 15000;
+  const TK_UNTIL = lim('tk', 15000);
   const tkName = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
   const tkIds = {};
   const tkId = (task) => {
@@ -528,7 +536,7 @@ try {
 // and after (a new section's Periodic draws its random start, 0x48f6da,
 // at its first tick).
 try {
-  const SUB_UNTIL = 15000;
+  const SUB_UNTIL = lim('sub', 15000);
   const nsec = (m, rt) => { try { const v = m.add(rt ? 0x18 : 8); const b = v.add(4).readPointer(), e = v.add(8).readPointer(); return b.isNull() ? 0 : e.sub(b).toInt32() >> 2; } catch (x) { return -1; } };
   Interceptor.attach(ptr(0x48f450), {
     onEnter() {
@@ -560,7 +568,7 @@ try {
     },
   });
 } catch (e) { out.write(JSON.stringify({ ev: 'err', at: 'subscribe', e: String(e) }) + '\n'); }
-const ST_UNTIL2 = 40000;
+const ST_UNTIL2 = lim('bn', 40000);
 // Each boundary rebuild of a named unit to 40 s ('bn', scene.dll
 // eZones::ConstructBoundary(box) 0x100978f0): the time, the entity, its name
 // and matrix, the box it leaves in its argument, and per volume (eVolumes
@@ -573,7 +581,7 @@ try {
   const cbx = scm.getExportByName('?ConstructBoundary@eZones@xEntity@@IAEXAAV?$eBoxGeneric@UVec3@@@xGeometry@@@Z');
   const fl = (p, n) => { const f = []; for (let k = 0; k < n; k++) f.push(p.add(4 * k).readFloat()); return f; };
   const nm = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
-  const UNITS = /^(guard_veteran|peasant_male|peasant_female|taxer|boss_ogre|hero_elf)$/;
+  const UNITS = UNITS_RE;
   Interceptor.attach(cbx, {
     onEnter(args) { this.z = this.context.ecx; this.box = args[0]; },
     onLeave() {
@@ -603,12 +611,12 @@ try {
 // (+0x10..+0x14): vtable (scene-relative), tag, and for a state animator
 // (vt 0x1011bde8) frame +0x14 / speed +0x18, for a blend (vt 0x1011bc44)
 // time +0x40 / duration +0x44. 'anf' once: the ANM_* flag values.
-const AN_UNTIL = 12000;
+const AN_UNTIL = lim('an', 12000);
 try {
   const scm = Process.getModuleByName('scene.dll');
   const owner = new NativeFunction(scm.getExportByName('?Owner@xBone@@YAPAVeEntity@xEntity@@PAVeBone@1@@Z'), 'pointer', ['pointer']);
   const nm = (e) => { try { const p = e.add(0x84); return (p.add(0x18).readU32() >= 16 ? p.add(4).readPointer() : p.add(4)).readCString(); } catch (x) { return null; } };
-  const UNITS = /^(guard_veteran|peasant_male|peasant_female|taxer|boss_ogre|hero_elf)$/;
+  const UNITS = UNITS_RE;
   const tagStr = (rec) => {
     for (const off of [0x0, 0x4, 0x8, 0xc, 0x10, 0x14]) {
       try {

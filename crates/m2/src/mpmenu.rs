@@ -944,6 +944,7 @@ mod tests {
             tick: std::time::Duration::from_millis(5),
             input_delay: 2,
             stall: std::time::Duration::from_secs(10),
+            seal_slack: std::time::Duration::from_millis(100),
         };
         let size = (1280, 720);
         let mut a = MpMenu::open(&mut gui, &vfs, size, opts("Alice")).unwrap();

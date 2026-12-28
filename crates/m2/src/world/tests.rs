@@ -4566,9 +4566,10 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
 /// behaviour, `World::units`; from 10.55 s the guard waiting at its patrol
 /// point thinks every quant, `Body::Patrol`). To 7.15 s the units' boundary
 /// boxes ('bn', each eZones::ConstructBoundary) are the port's posed boxes
-/// ([`super::pose`]): of the boxes the game made after the first quant,
-/// all but the boss ogre's (whose fight and other states the port does not
-/// pose) are within 1 cm, and so are all the unit areas: the clips sampled
+/// ([`super::pose`]): every box the game made after each unit's first
+/// (its bind box, made as it is created) is within 1 cm, the boss ogre's
+/// too (its legs' idle request while it turns for its next waypoint,
+/// `idle_standing`), and so are all the unit areas: the clips sampled
 /// as the loader keeps them (`m2_anim::Clip`), the walk's wrap quant at
 /// frame 0 (`pose::animate`) [R].
 #[test]
@@ -4593,6 +4594,7 @@ fn units_box_their_poses_as_the_game_13_anim13() {
     let water = crate::mprun::water(&vfs, dir).unwrap();
     let mut w = World::load(vfs, dir, water, 3_704_265_761).unwrap();
     let su: BTreeMap<u32, &serde_json::Value> = evs.iter().filter(|v| v["ev"] == "su").map(|v| (v["t"].as_u64().unwrap() as u32, v)).collect();
+    let mut created = std::collections::HashSet::new();
     let (mut last, mut checked, mut boxes, mut near, mut areas, mut areas_near, mut inside) = (0u32, 0, 0, 0, 0, 0, 0);
     for &t in &all[from..] {
         w.quant(if last == 0 { t } else { t - last });
@@ -4605,7 +4607,9 @@ fn units_box_their_poses_as_the_game_13_anim13() {
         if t > 7153 {
             continue;
         }
-        for v in bn.get(&t).into_iter().flatten().filter(|v| v["n"] != "boss_ogre") {
+        // Each unit's first box, made as it is created, is its bind box;
+        // the boxes after it are its poses'.
+        for v in bn.get(&t).into_iter().flatten().filter(|v| !created.insert(v["e"].as_str().unwrap().to_string())) {
             let m: Vec<f32> = v["m"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
             let gb: Vec<f32> = v["box"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
             // The unit of that name nearest the recorded matrix.
@@ -4622,7 +4626,7 @@ fn units_box_their_poses_as_the_game_13_anim13() {
         }
         // The storage's unit areas that changed in the quant ('su'): each is
         // the port's unit area, those of the units inside buildings too.
-        for r in su.get(&t).into_iter().flat_map(|v| v["rows"].as_array().unwrap()).filter(|r| r[4] != "boss_ogre") {
+        for r in su.get(&t).into_iter().flat_map(|v| v["rows"].as_array().unwrap()) {
             let gb: Vec<f32> = r[7][1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
             let c = V2::new((gb[0] + gb[3]) / 2.0, (gb[1] + gb[4]) / 2.0);
             let Some(e) = w.ents.values().filter(|e| e.alive && e.unit.is_some() && e.def.name == r[4].as_str().unwrap()).min_by(|a, b| (a.pos.x - c.x).hypot(a.pos.y - c.y).total_cmp(&(b.pos.x - c.x).hypot(b.pos.y - c.y))) else { continue };
@@ -5317,3 +5321,60 @@ fn the_boss_ogre_walks_as_the_game_13_anim13() {
     assert!(n > 200, "{n} rows checked (worst {worst} m)");
 }
 
+
+
+/// Run fight13-38644 on 13_giant_ogre (159 s; the ogre's blows from 29 s,
+/// the skeletons' and a guard's fights and deaths): every unit box the game
+/// made from one clip playing ('bn' with a single state animator in that
+/// quant's and the last quant's 'aq', no request between) is the port's
+/// box of that clip at the frame the last quant left (`PoseModel::clip`),
+/// within 1 cm: blow, death and ag_walk too, for every kind on the map [R].
+/// When the FSM starts those clips is not ported yet (gaps row 105).
+#[test]
+fn fight_clips_box_as_the_game_13_fight13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/fight13-38644/m2oracle-38644-loadsteps.jsonl") else { return };
+    use std::collections::HashMap;
+    let mut aq: HashMap<String, Vec<(u32, serde_json::Value)>> = HashMap::new();
+    let mut an: std::collections::HashSet<(String, u32)> = Default::default();
+    let mut bn = Vec::new();
+    for l in text.lines() {
+        let k = if l.starts_with("{\"ev\":\"aq\"") { 0 } else if l.starts_with("{\"ev\":\"an\"") { 1 } else if l.starts_with("{\"ev\":\"bn\"") { 2 } else { continue };
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["t"].as_u64().unwrap() as u32;
+        let e = v["e"].as_str().unwrap().to_string();
+        match k { 0 => aq.entry(e).or_default().push((t, v["a"].clone())), 1 => { an.insert((e, t)); } _ => bn.push((t, e, v["n"].as_str().unwrap().to_string(), v["box"].clone())) }
+    }
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs.clone(), dir, water, 3_680_542_645).unwrap();
+    let mut stats: BTreeMap<String, (u32, u32, f32)> = BTreeMap::new();
+    for (t, e, n, gb) in &bn {
+        if gb.is_null() || an.contains(&(e.clone(), *t)) { continue }
+        let Some(rows) = aq.get(e) else { continue };
+        let Some(i) = rows.iter().position(|r| r.0 == *t) else { continue };
+        if i == 0 { continue }
+        let (cur, prev) = (&rows[i].1, &rows[i - 1].1);
+        let one = |a: &serde_json::Value| a.as_array().filter(|a| a.len() == 1 && a[0][0] == "s").map(|a| (a[0][1].as_str().unwrap_or("").to_string(), a[0][2].as_f64().unwrap() as f32));
+        let (Some((tag, _)), Some((ptag, pf))) = (one(cur), one(prev)) else { continue };
+        if tag != ptag { continue }
+        let Some(def) = w.defs.get(&vfs, n) else { continue };
+        let Some(m) = def.pose.clone() else { continue };
+        let ci = m.clip_index(&tag).unwrap_or_else(|| panic!("{n} has no clip {tag}"));
+        let b = m.local_box(&m.clip(ci, pf.min(m.clips[ci].last)));
+        let g: Vec<f32> = gb.as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+        let dmax = (0..6).map(|k| (b[k] - g[k]).abs()).fold(0.0, f32::max);
+        let s = stats.entry(format!("{n} {tag}")).or_insert((0, 0, 0.0));
+        s.0 += 1;
+        if dmax < 0.01 { s.1 += 1 } else { s.2 = s.2.max(dmax) }
+    }
+    let all: u32 = stats.values().map(|s| s.0).sum();
+    let miss: Vec<_> = stats.iter().filter(|(_, s)| s.1 < s.0).collect();
+    eprintln!("{all} boxes, {} clips of {} kinds", stats.len(), stats.keys().map(|k| k.split(' ').next().unwrap()).collect::<std::collections::BTreeSet<_>>().len());
+    assert!(miss.is_empty(), "boxes off: {miss:?}");
+    for k in ["boss_ogre blow", "guard_veteran blow_01", "guard_veteran death", "undead_skeleton blow_2", "undead_skeleton death", "undead_skeleton ag_walk"] {
+        assert!(stats.get(k).is_some_and(|s| s.0 > 10), "{k}: {:?}", stats.get(k));
+    }
+    assert!(all > 15000, "{all} boxes");
+}
