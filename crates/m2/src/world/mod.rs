@@ -2538,11 +2538,10 @@ impl World {
         }
         let map_box: HashMap<i64, [f32; 4]> = self.static_areas.iter().filter(|a| !a.obb).map(|a| (a.id, a.b)).collect();
         for o in self.ents.values().filter(|o| o.alive && o.unit.is_none() && o.def.has_zones) {
-            let b = map_box.get(&(o.id as i64)).copied().unwrap_or_else(|| {
-                let f = o.fwd;
-                let m = m2_world::Matrix34 { rows: [[f.x, f.y, 0.0], [-f.y, f.x, 0.0], [0.0, 0.0, 1.0]], pos: [o.pos.x, o.pos.y, o.z] };
-                areas::bounds(&o.def.boundary, &m)
-            });
+            let b = map_box.get(&(o.id as i64)).copied().unwrap_or_else(|| areas::bounds(&o.def.boundary, &Self::placed_matrix(o)));
+            l.add(b);
+        }
+        for (_, b) in self.placed_obb_areas() {
             l.add(b);
         }
         // A unit inside a building keeps its area where it went in, and its
@@ -2554,6 +2553,35 @@ impl World {
             l.add(self.unit_area(o));
         }
         l
+    }
+
+    /// The world matrix of an entity placed during play (no map matrix).
+    fn placed_matrix(o: &Ent) -> m2_world::Matrix34 {
+        let f = o.fwd;
+        m2_world::Matrix34 { rows: [[f.x, f.y, 0.0], [-f.y, f.x, 0.0], [0.0, 0.0, 1.0]], pos: [o.pos.x, o.pos.y, o.z] }
+    }
+
+    /// The obb2 zone areas (category 0, [`areas::obb_box`]) of the living
+    /// entities put down during play, which the map's static areas do not
+    /// hold. The entity's spawn puts them in the scene storage
+    /// (`eZones::Spawn` scene 0x100981c0 -> `UpdateAreas` -> `UpdateArea`
+    /// 0x10096af0 -> `eArea::Insert` for each enabled zone), so a building
+    /// has them from the start of its construction; nothing in
+    /// Majesty2.exe enables or disables areas (it imports neither
+    /// `EnableAreas` nor `ActivateAreas`; scene.dll's own tag calls are
+    /// the land's, 0x100b1e00 / 0x100b2610), and they leave with the
+    /// entity (`DeleteAreas` 0x10098000) [O, REA decompiles]. [I] An
+    /// upgrade keeps the zones of the def's model.
+    fn placed_obb_areas(&self) -> Vec<(Id, [f32; 4])> {
+        let mapped: std::collections::HashSet<i64> = self.static_areas.iter().map(|a| a.id).collect();
+        let mut out = Vec::new();
+        for o in self.ents.values().filter(|o| o.alive && o.unit.is_none() && !o.def.zone_obbs.is_empty() && !mapped.contains(&(o.id as i64))) {
+            let m = Self::placed_matrix(o);
+            for z in &o.def.zone_obbs {
+                out.push((o.id, areas::obb_box(z, &m)));
+            }
+        }
+        out
     }
 
     fn avoid(&mut self, id: Id, radius: f32, old: V2, new: V2, offset: V2, delta: f32) {

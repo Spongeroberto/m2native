@@ -4007,6 +4007,36 @@ fn install_house_put_down_in_play_flattens_as_the_game_13() {
     assert_eq!(land_diffs(&w, &format!("{REC}60s-dest.bin")), Some((0, 0, 0)));
 }
 
+/// A building put down during play has its model's obb2 zone areas in the
+/// scene storage from the start of its construction, through its matrix
+/// (`World::placed_obb_areas`), and loses them when it is gone [O].
+#[test]
+fn install_building_put_down_in_play_has_its_obb_areas_13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 401_382_555).unwrap();
+    assert!(w.placed_obb_areas().is_empty(), "the map's own are static areas");
+    w.quant(TICK_MS);
+    let k = w.player;
+    let (p, f) = (m2_sim::loco::V2::new(53.42, 5.25), m2_sim::loco::V2::new(0.827_043_35, 0.562_138_1));
+    let id = w.spawn_building_at("peasant_house1", p, f, k).unwrap();
+    let e = &w.ents[&id];
+    let zones = e.def.zone_obbs.clone();
+    assert!(!zones.is_empty(), "peasant_house1 has a build_area obb2");
+    let g = e.fwd;
+    assert!((g.x - f.x).abs() < 1e-5 && (g.y - f.y).abs() < 1e-5);
+    let m = m2_world::Matrix34 { rows: [[g.x, g.y, 0.0], [-g.y, g.x, 0.0], [0.0, 0.0, 1.0]], pos: [e.pos.x, e.pos.y, e.z] };
+    let want: Vec<(Id, [f32; 4])> = zones.iter().map(|z| (id, super::areas::obb_box(z, &m))).collect();
+    assert_eq!(w.placed_obb_areas(), want);
+    // The build_area box holds the building's position.
+    let b = want[0].1;
+    assert!(b[0] < p.x && p.x < b[2] && b[1] < p.y && p.y < b[3], "{b:?}");
+    w.ents.get_mut(&id).unwrap().alive = false;
+    assert!(w.placed_obb_areas().is_empty());
+}
+
 /// A hero whose guild falls (0x4e6890: FindHome fails) goes to the castle
 /// with GoSafetyBuilding {+4 = 1} (0x4e61e0): OnEnter 0x514340 heals it to
 /// full and IsDone 0x514450 keeps it inside until DeleteTime (450 s)
