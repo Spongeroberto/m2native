@@ -1491,15 +1491,65 @@ fn fight_step(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
             return Status::Working;
         }
     }
-    match w.strike(id, f.target, d) {
-        super::fight::Strike::Killed => Status::Done,
-        super::fight::Strike::Busy => {
-            f.give_up = f.give_up.max(now + 5000);
-            Status::Working
-        }
-        // No usable action (cooling down or out of reach for all of them).
-        super::fight::Strike::Idle => Status::Working,
+    // In reach and facing: the strike is the Attacker's, from its own
+    // quant ([`attacker_quant`]); Process only waits [O 0x50c790: status 0
+    // and 4 start no sub-task].
+    let _ = d;
+    if swinging {
+        f.give_up = f.give_up.max(now + 5000);
     }
+    Status::Working
+}
+
+/// The Attacker's quant (notify 9, 0x52c680 → 0x52c170), each quant
+/// before the unit's behaviour: with a target set by AttackEntity, no
+/// sub-task holding it, the target in reach (edge to edge, or from the
+/// held force point at a building) and faced, it starts the action
+/// itself (0x52bb80) [O]. So a strike comes the quant after the behaviour
+/// update that ended the sub-task in its way [R fight13-38644: the boss
+/// ogre's rotate seen ended by the forced update at 29403 ms, its blow
+/// requested at 29465; the guard_veteran's PursueTask stopped at 110180
+/// and RotateTask at 120548, `pose_to_blow_01` at 110245 and 120611]. [I]
+/// a running walk holds the Attacker like the rotate's busy flag (+0x28):
+/// the ogre stops walking at 40314, its blow comes at 40444. The
+/// attack state ends (the next swing blends again) when the unit moves or
+/// has no fight on that target.
+pub(super) fn attacker_quant(w: &mut World, id: Id) {
+    let Some(e) = w.ents.get(&id) else { return };
+    let Some(u) = e.unit.as_ref() else { return };
+    let fight = u.task.as_ref().and_then(|t| t.fight.as_ref()).map(|f| (f.target, f.walk.is_none() && f.rotate.is_none() && f.pursue_until >= 0));
+    let moving = u.motion.moving;
+    let swinging = e.fighter.swing.is_some();
+    let (alive, inside) = (e.alive, e.inside.is_some());
+    if let Some(at) = e.fighter.in_attack {
+        if moving || fight.is_none_or(|(t, _)| t != at) {
+            w.ents.get_mut(&id).unwrap().fighter.in_attack = None;
+        }
+    }
+    let Some((target, free)) = fight else { return };
+    if swinging || !free || !alive || inside {
+        return;
+    }
+    let Some(t) = w.ents.get(&target).filter(|t| attackable(t)) else { return };
+    let tp = t.pos;
+    let t_radius = if t.is_unit() { t.unit.as_ref().map_or(0.5, |u| u.motion.radius) } else { t.def.radius };
+    let at_building = t.kind == super::Kind::Building;
+    let (melee, ranged) = w.reach(id);
+    let reach = melee.max(ranged);
+    let bld = if at_building { w.building_reach(id, target, m2_game::combat::Alignment::Harm) } else { None };
+    let me = &w.ents[&id];
+    let my_radius = me.unit.as_ref().map_or(0.5, |u| u.motion.radius);
+    let (d, out) = match bld {
+        Some((_, edge, limit)) => ((edge - my_radius).max(0.0), edge > limit),
+        None => {
+            let d = (dist(me.pos, tp) - t_radius - my_radius).max(0.0);
+            (d, d > reach)
+        }
+    };
+    if out || w.unfaced(id, target, bld.map(|(p, ..)| p)).is_some() {
+        return;
+    }
+    let _ = w.attacker_strike(id, target, d);
 }
 
 /// HealEntity / BuffEntity Process (0x5091a0 / 0x50de60) with the

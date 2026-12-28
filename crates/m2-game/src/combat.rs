@@ -306,6 +306,13 @@ pub struct AttackAnims {
     /// The tags whose work state is `{random}` (+0x11): StartAnim 0x4c8930
     /// picks the clip with one synced draw (0x4c87b0) [O].
     pub random: std::collections::HashSet<String>,
+    /// Per tag: the length (s) of the `{pose}` blend state the tagged state
+    /// is entered from (its `from` state whose StateWork is `{pose}`, the
+    /// AnimName's speed being the blend time), e.g. the boss ogre's
+    /// `pose_to_attack_fight` (pose_to_blow 0.1) into `attack_fight` [O:
+    /// FSM data; R fight13-38644: the ogre's blow requested at 29465 ms
+    /// blends 0.1 s and starts at 29525].
+    pub pose: HashMap<String, f32>,
 }
 
 impl AttackAnims {
@@ -391,6 +398,18 @@ impl AttackAnims {
                 clips.push(AttackClip { clip: clip.to_owned(), hit, duration: dur, frames: fc, fps, speed: es, count: sdl_f(e, "count").unwrap_or(1.0) as f32 });
             }
             if !clips.is_empty() {
+                let named = |kind: &str, n: &str| fsm.children().find(move |c| c.name.eq_ignore_ascii_case(kind) && c.value(0).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case(n)));
+                let blend = named("State", state).into_iter().flat_map(|s| s.children().filter(|c| c.name.eq_ignore_ascii_case("from")).filter_map(|c| c.value(0).and_then(Value::as_str))).find_map(|from| {
+                    let w = named("StateWork", from)?;
+                    if !w.children().any(|c| c.name.eq_ignore_ascii_case("pose")) {
+                        return None;
+                    }
+                    let a = w.children().find(|c| c.name.eq_ignore_ascii_case("AnimName"))?;
+                    Some(sdl_f(a, "speed").unwrap_or(1.0) as f32)
+                });
+                if let Some(b) = blend {
+                    out.pose.insert(tag.clone(), b);
+                }
                 if work.children().any(|c| c.name.eq_ignore_ascii_case("random")) {
                     out.random.insert(tag.clone());
                 }

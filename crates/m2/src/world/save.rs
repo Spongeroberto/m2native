@@ -332,7 +332,8 @@ impl World {
         let bytes = postcard::to_extend(&self.mission.day_waits(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let caps: Vec<bool> = self.kingdoms.list.iter().map(|k| k.caps_synced).collect();
         let bytes = postcard::to_extend(&caps, bytes).map_err(|e| anyhow!("save state: {e}"))?;
-        postcard::to_extend(&self.fight_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.fight_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        postcard::to_extend(&self.swing_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -396,11 +397,13 @@ impl World {
             (None, rest)
         };
         // The fights' rotates and elixir timers (47; likewise under an older grid's version).
-        let rotates: BTreeMap<Id, super::ai::FightExtra> = if s.version >= 47 || s.version >= 36 && !rest.is_empty() {
-            postcard::from_bytes(rest).map_err(|e| anyhow!("save state rotates: {e}"))?
+        let (rotates, rest): (BTreeMap<Id, super::ai::FightExtra>, &[u8]) = if s.version >= 47 || s.version >= 36 && !rest.is_empty() {
+            postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state rotates: {e}"))?
         } else {
-            BTreeMap::new()
+            (BTreeMap::new(), rest)
         };
+        // The swings' blends and attack states (47, after the rotates).
+        let swings: BTreeMap<Id, super::fight::SwingExtra> = if rest.is_empty() { BTreeMap::new() } else { postcard::from_bytes(rest).map_err(|e| anyhow!("save state swings: {e}"))? };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
@@ -415,6 +418,7 @@ impl World {
         self.task_rng = s.task_rng;
         self.ents = s.ents;
         self.set_fight_extras(rotates);
+        self.set_swing_extras(swings);
         self.felled = s.felled;
         self.markers = s.markers;
         self.randomization = s.randomization;

@@ -33,6 +33,31 @@ pub struct Swing {
     /// The clip duration ComputeHit reads for the experience.
     pub duration: f64,
     pub hit_done: bool,
+    /// A swing the Attacker started: its AnimationsFSM state's time, so
+    /// the hit and the end are timed on the clip and not on the clock.
+    /// Saved after the entities (STATE_VERSION 47, [`World::swing_extras`]).
+    #[serde(skip)]
+    pub fsm: Option<SwingFsm>,
+}
+
+/// The FSM time of an Attacker's swing ([`World::swing_anim`]).
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct SwingFsm {
+    /// The attack state's `{pose}` blend still running, its length (s):
+    /// the clip is picked once `time` reaches it (`hit_at` and `end_at`
+    /// are `i64::MAX` until then).
+    pub blend: Option<f32>,
+    /// Seconds into the blend, else into the clip: the sum of the quants'
+    /// deltas, the one it started in included. The clock advances by the
+    /// truncated delta, so the clip runs ahead of it [R fight13-38644: the
+    /// ogre's blow at 110.67 frames (30 fps) at 33143 ms, 3678 ms after
+    /// its clock origin].
+    pub time: f32,
+    /// The clip's `ATTACK` frame (s).
+    pub hit: f32,
+    /// The time of the clip's last frame, `(frames - 1) / (fps × speed)`:
+    /// the animator stops a clip past it at the start of the next quant.
+    pub last: f32,
 }
 
 /// A missile in flight (the `Game::Missile` extender, ctor 0x723de0,
@@ -184,6 +209,41 @@ pub struct Fighter {
     /// taken when the target is set (0x52bf90 → 0x5488b0) [O].
     #[serde(default)]
     pub force_point: Option<ForcePoint>,
+    /// The AnimationsFSM is in the attack state (a clip was picked there
+    /// and no other request has come since): the next swing restarts the
+    /// state without its blend. Saved with [`Swing::fsm`].
+    #[serde(skip)]
+    pub in_attack: Option<Id>,
+}
+
+/// The skipped swing state, saved after the entities (STATE_VERSION 47).
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+pub struct SwingExtra {
+    pub fsm: Option<SwingFsm>,
+    pub in_attack: Option<Id>,
+}
+
+impl World {
+    pub(super) fn swing_extras(&self) -> std::collections::BTreeMap<Id, SwingExtra> {
+        self.ents
+            .iter()
+            .filter_map(|(&id, e)| {
+                let x = SwingExtra { fsm: e.fighter.swing.as_ref().and_then(|s| s.fsm), in_attack: e.fighter.in_attack };
+                (x.fsm.is_some() || x.in_attack.is_some()).then_some((id, x))
+            })
+            .collect()
+    }
+
+    pub(super) fn set_swing_extras(&mut self, extras: std::collections::BTreeMap<Id, SwingExtra>) {
+        for (id, x) in extras {
+            if let Some(e) = self.ents.get_mut(&id) {
+                e.fighter.in_attack = x.in_attack;
+                if let Some(s) = e.fighter.swing.as_mut() {
+                    s.fsm = x.fsm;
+                }
+            }
+        }
+    }
 }
 
 /// A held building force point (Attacker +0x2c/+0x30) [O].
@@ -219,6 +279,7 @@ impl Fighter {
             active: d.actions_on.clone(),
             pets: Vec::new(),
             force_point: None,
+            in_attack: None,
         }
     }
 
@@ -356,35 +417,117 @@ impl World {
         }
         let reach = self.max_reach(id, target);
         let Some(i) = self.choose_action(id, target, dist, reach, align) else { return Strike::Idle };
-        let e = &self.ents[&id];
-        let a = &e.def.actions[i];
-        // The attack state's clip, as StartAnim 0x4c8930 starts it: a
-        // `{random}` state (most melee `attack_fight`s) draws from the
-        // synced generator (0x4c87b0, site 0x4c87b8) [O]; otherwise the
-        // clips take turns [I].
-        let tag = a.animation.to_ascii_lowercase();
-        let tag = if e.def.anims.by_tag.contains_key(&tag) { tag } else { "attack".to_owned() };
-        let (hit, dur) = if e.def.anims.random.contains(&tag) {
-            let anims = e.def.clone();
-            match anims.anims.start_clip(&tag, &mut self.rng) {
-                Some(c) => (c.hit as f64, c.duration),
-                None => (0.5, 1.0),
-            }
-        } else {
-            match e.def.anims.by_tag.get(&tag) {
-                Some(c) if !c.is_empty() => {
-                    let c = &c[e.fighter.swings as usize % c.len()];
-                    (c.hit as f64, c.duration)
-                }
-                // [I] no clip: one hit a second.
-                _ => (0.5, 1.0),
-            }
-        };
+        let (hit, dur, _) = self.swing_clip(id, i);
         // Mana and cooldown are charged at the ATTACK frame ([`World::release`]).
         let f = &mut self.ents.get_mut(&id).unwrap().fighter;
         f.swings = f.swings.wrapping_add(1);
-        f.swing = Some(Swing { action: i, target, hit_at: start + (hit * 1000.0) as i64, end_at: start + (dur * 1000.0).max(100.0) as i64, duration: dur, hit_done: false });
+        f.swing = Some(Swing { action: i, target, hit_at: start + (hit * 1000.0) as i64, end_at: start + (dur * 1000.0).max(100.0) as i64, duration: dur, hit_done: false, fsm: None });
         Strike::Busy
+    }
+
+    /// The animation tag action `i` plays (`attack` when the def has no
+    /// state for its own).
+    fn swing_tag(e: &super::Ent, i: usize) -> String {
+        let tag = e.def.actions[i].animation.to_ascii_lowercase();
+        if e.def.anims.by_tag.contains_key(&tag) { tag } else { "attack".to_owned() }
+    }
+
+    /// The hit and length (s) of the clip action `i` starts. The attack
+    /// state's clip, as StartAnim 0x4c8930 starts it: a `{random}` state
+    /// (most melee `attack_fight`s) draws from the synced generator
+    /// (0x4c87b0, site 0x4c87b8) [O]; otherwise the clips take turns [I].
+    fn swing_clip(&mut self, id: Id, i: usize) -> (f64, f64, f32) {
+        let e = &self.ents[&id];
+        let tag = Self::swing_tag(e, i);
+        let of = |c: &m2_game::combat::AttackClip| (c.hit as f64, c.duration, m2_sim::num::st(c.frames.saturating_sub(1) as f64 / (c.fps as f64 * c.speed as f64)));
+        if e.def.anims.random.contains(&tag) {
+            let anims = e.def.clone();
+            match anims.anims.start_clip(&tag, &mut self.rng) {
+                Some(c) => of(c),
+                None => (0.5, 1.0, 1.0),
+            }
+        } else {
+            match e.def.anims.by_tag.get(&tag) {
+                Some(c) if !c.is_empty() => of(&c[e.fighter.swings as usize % c.len()]),
+                // [I] no clip: one hit a second.
+                _ => (0.5, 1.0, 1.0),
+            }
+        }
+    }
+
+    /// The Attacker's start of an action from its quant (0x52c170 status
+    /// in reach and facing → 0x52bb80 → ActionManager 0x70d6f0, the 'attack'
+    /// request to the AnimationsFSM) [O]. Entering the attack state from
+    /// another one goes through the state's `{pose}` blend first, and the
+    /// clip is picked when the blend's time reaches its length
+    /// ([`World::swing_anim`]); a swing in the attack state already (the
+    /// last clip ended there, no request since) restarts it at once, its
+    /// pick now, with no blend [O: ogre fsm.inc, `pose_to_attack_fight` is
+    /// not entered from `attack_fight`; R fight13-38644: the boss ogre's
+    /// blow requested at 29465 ms with `pose_to_blow` 0.1, picked at 29525;
+    /// its clip ended at 33203 and the next started, picked, at 33268 with
+    /// no blend]. A state started in a quant has that quant's delta as its
+    /// time when the quant ends [R the same rows: the blend at 0.062 s in
+    /// its first quant, the blow at 1.8 frames (0.060 s) in its].
+    pub(super) fn attacker_strike(&mut self, id: Id, target: Id, dist: f32) -> Strike {
+        let reach = self.max_reach(id, target);
+        let Some(i) = self.choose_action(id, target, dist, reach, Alignment::Harm) else { return Strike::Idle };
+        let e = &self.ents[&id];
+        let blend = if e.fighter.in_attack == Some(target) { None } else { e.def.anims.pose.get(&Self::swing_tag(e, i)).copied() };
+        let f = &mut self.ents.get_mut(&id).unwrap().fighter;
+        f.swing = Some(Swing { action: i, target, hit_at: i64::MAX, end_at: i64::MAX, duration: 0.0, hit_done: false, fsm: Some(SwingFsm { blend: Some(blend.unwrap_or(0.0)), time: 0.0, hit: 0.0, last: 0.0 }) });
+        Strike::Busy
+    }
+
+    /// The unit's AnimationsFSM quant for its swing. A clip already past
+    /// its last frame stops first (the animator's pass, ANM_STOP, before it
+    /// steps: the clip plays a quant past its last frame) [R fight13-38644:
+    /// the ogre's 110-frame blow last seen at frame 110.67 at 33143 ms and
+    /// stopped at 33203; the guard's 58-frame blow_02 seen at 57.54 and at
+    /// 59.68 (from 56.98), each stopped the quant after]. Then the time
+    /// runs: a blend that reaches its length picks the attack clip, whose
+    /// time starts with this quant's delta, and the clip's `ATTACK` frame
+    /// is passed when the time reaches it [R the same run: the ogre's
+    /// first hit on peasant_house1, frame 35 of its blow, makes the house's
+    /// dust pieces fall at 30639 ms]. Before the unit's behaviour, after
+    /// its Attacker. The clock times `hit_at` and `end_at` stay for
+    /// [`World::unattended_swings`] [I].
+    pub(super) fn swing_anim(&mut self, id: Id, now: i64, delta: f32) {
+        let Some(mut sw) = self.ents.get(&id).and_then(|e| e.fighter.swing.clone()) else { return };
+        let Some(mut fsm) = sw.fsm else {
+            self.swing_due(id, now);
+            return;
+        };
+        if fsm.blend.is_none() && fsm.time > fsm.last {
+            self.ents.get_mut(&id).unwrap().fighter.swing = None;
+            return;
+        }
+        fsm.time = m2_sim::num::st(fsm.time as f64 + delta as f64);
+        if let Some(b) = fsm.blend {
+            if fsm.time >= b {
+                let (hit, dur, last) = self.swing_clip(id, sw.action);
+                let origin = now - (delta as f64 * 1000.0).round() as i64;
+                fsm = SwingFsm { blend: None, time: delta, hit: hit as f32, last };
+                sw.hit_at = origin + (hit * 1000.0) as i64;
+                sw.end_at = origin + (dur * 1000.0).max(100.0) as i64;
+                sw.duration = dur;
+                let f = &mut self.ents.get_mut(&id).unwrap().fighter;
+                f.swings = f.swings.wrapping_add(1);
+                f.in_attack = Some(sw.target);
+            }
+        }
+        sw.fsm = Some(fsm);
+        self.ents.get_mut(&id).unwrap().fighter.swing = Some(sw.clone());
+        if fsm.blend.is_none() && !sw.hit_done && fsm.time >= fsm.hit {
+            if let Some(s) = self.ents.get_mut(&id).and_then(|e| e.fighter.swing.as_mut()) {
+                s.hit_done = true;
+            }
+            if self.release(id, sw.target, sw.action, sw.duration) {
+                if let Some(e) = self.ents.get_mut(&id) {
+                    e.fighter.swing = None;
+                }
+            }
+        }
     }
 
     /// Swings their unit's task did not step this quant (it was blacked
@@ -401,26 +544,33 @@ impl World {
         let due: Vec<Id> = self
             .ents
             .iter()
-            .filter(|(_, e)| e.fighter.swing.as_ref().is_some_and(|s| (!s.hit_done && now >= s.hit_at) || now >= s.end_at))
+            // An Attacker's swing is the unit's FSM's (`swing_anim`) while
+            // the unit quants.
+            .filter(|(_, e)| e.fighter.swing.as_ref().is_some_and(|s| !(s.fsm.is_some() && e.alive && e.inside.is_none()) && ((!s.hit_done && now >= s.hit_at) || now >= s.end_at)))
             .map(|(&i, _)| i)
             .collect();
         for id in due {
-            let Some(sw) = self.ents.get(&id).and_then(|e| e.fighter.swing.clone()) else { continue };
-            if !sw.hit_done && now >= sw.hit_at {
-                if let Some(s) = self.ents.get_mut(&id).and_then(|e| e.fighter.swing.as_mut()) {
-                    s.hit_done = true;
-                }
-                if self.release(id, sw.target, sw.action, sw.duration) {
-                    if let Some(e) = self.ents.get_mut(&id) {
-                        e.fighter.swing = None;
-                    }
-                    continue;
-                }
+            self.swing_due(id, now);
+        }
+    }
+
+    /// A swing's `ATTACK` frame and end, when due.
+    fn swing_due(&mut self, id: Id, now: i64) {
+        let Some(sw) = self.ents.get(&id).and_then(|e| e.fighter.swing.clone()) else { return };
+        if !sw.hit_done && now >= sw.hit_at {
+            if let Some(s) = self.ents.get_mut(&id).and_then(|e| e.fighter.swing.as_mut()) {
+                s.hit_done = true;
             }
-            if now >= sw.end_at {
+            if self.release(id, sw.target, sw.action, sw.duration) {
                 if let Some(e) = self.ents.get_mut(&id) {
                     e.fighter.swing = None;
                 }
+                return;
+            }
+        }
+        if now >= sw.end_at {
+            if let Some(e) = self.ents.get_mut(&id) {
+                e.fighter.swing = None;
             }
         }
     }

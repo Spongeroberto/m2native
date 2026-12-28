@@ -5390,11 +5390,17 @@ fn fight_clips_box_as_the_game_13_fight13() {
 /// ogre's AttackEntity offer draws on peasant_house1 (28975 ms), its elixir
 /// timer's first poll, and its turn to the force point it holds (Attacker
 /// status 3: the RotateTask armed at 29092 ms, the legs asked for at
-/// 29157, turns at 29218 and 29274, the end at 29339). They part at 29403
-/// ms, where the turn's end forces the ogre's update: the port strikes and
-/// picks its blow clip there, the game's Attacker starts the blow a quant
-/// later (pose_to_blow at 29465) and picks the clip as the blend ends
-/// (29525).
+/// 29157, turns at 29218 and 29274, the end at 29339), the Attacker's blow
+/// the quant after the forced update that saw the turn end (`pose_to_blow`
+/// requested at 29465) and its clip picked as the 0.1 s blend ends (29525).
+/// They part at 30639 ms, at the blow's hit (frame 35): it knocks eight
+/// dust pieces off peasant_house1, whose fall draws 432 times
+/// (CalculateRandomPoints, traceable 0x1000b768) and whose eZones timers
+/// start in the next quant (eight scene 0x1001330a draws); the port does
+/// not model the pieces. Past that the ogre's swings still follow the game's FSM rows:
+/// the hit at 30639, the clip stopped at 33203 (a quant past its last
+/// frame), the next blow restarted in the attack state with its pick at
+/// 33268 and its hit at 34420 (frame 34.59 at 34355, 36.57 at 34420).
 #[test]
 fn fight13_draws_follow_the_game() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -5427,9 +5433,31 @@ fn fight13_draws_follow_the_game() {
     let water = crate::mprun::water(&vfs, dir).unwrap();
     let mut w = World::load(vfs, dir, water, 3_680_542_645).unwrap();
     let mut matched = 0;
+    let mut parted = false;
     for &t in &quants[from..] {
+        if t > 34_420 {
+            break;
+        }
         w.quant(frames[&t]);
         assert_eq!(w.now(), t as i64, "the clock follows the run's");
+        // The ogre's swing, as its FSM rows have it.
+        let ogre = w.ents.values().find(|e| e.def.name == "boss_ogre").unwrap();
+        let sw = ogre.fighter.swing.as_ref().map(|s| (s.fsm.and_then(|f| f.blend), s.hit_done, s.fsm.map(|f| f.time)));
+        match t {
+            29_403 => assert_eq!(sw, None, "no blow before the Attacker's quant"),
+            29_465 => assert_eq!(sw.map(|s| s.0), Some(Some(0.1)), "the blow requested, its blend running"),
+            29_525 | 30_574 | 34_355 => assert!(sw.is_some_and(|s| s.0.is_none() && !s.1), "{t}: the clip playing, no hit yet: {sw:?}"),
+            30_639 => assert!(sw.is_some_and(|s| s.1), "the hit at frame 35: {sw:?}"),
+            33_143 => assert!(sw.is_some(), "the clip still on at 33143"),
+            33_203 => assert_eq!(sw, None, "the clip stopped a quant past its last frame"),
+            33_268 => assert!(sw.is_some_and(|s| s.0.is_none() && s.2.is_some_and(|x| (x - 0.065).abs() < 1e-4)), "restarted without a blend: {sw:?}"),
+            // The second hit leaves the house at no health: the swing ends with it.
+            34_420 => assert_eq!(sw, None, "the second hit at 34420"),
+            _ => {}
+        }
+        if parted {
+            continue;
+        }
         // The boss ogre's turn faces as the game's, quant by quant.
         if (29_092..=29_339).contains(&t) {
             let e = w.ents.values().find(|e| e.def.name == "boss_ogre").unwrap();
@@ -5439,10 +5467,11 @@ fn fight13_draws_follow_the_game() {
         let Some(&c) = counters.get(&t) else { continue };
         let mine = w.rng.counter as u64 + 2;
         if mine != c {
-            assert!(t >= 29_403, "the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
-            break;
+            assert!(t >= 30_639, "the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
+            parted = true;
+            continue;
         }
         matched += 1;
     }
-    assert!(matched >= 469, "{matched} quants matched");
+    assert!(matched >= 489, "{matched} quants matched");
 }

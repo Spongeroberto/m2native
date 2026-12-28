@@ -176,7 +176,7 @@ impl ScriptState {
     }
 
     pub fn hp_locked(&self, id: Id) -> bool {
-        self.health_locked.contains(&id) || self.cinematic.is_some()
+        self.health_locked.contains(&id)
     }
 }
 

@@ -865,7 +865,7 @@ pub struct SensorSection {
 /// anim13-13568: peasant_female 0x42d01e80, in the guild from 3.2 s, plays
 /// its idle clip on and starts it again at 8229 ms].
 fn idle_standing(e: &Ent, u: &Unit, repairing: bool) -> bool {
-    e.alive && u.flight.is_none() && !u.motion.moving && u.motion.legs_idle() && e.fighter.swing.is_none() && !repairing
+    e.alive && u.flight.is_none() && !u.motion.moving && u.motion.legs_idle() && e.fighter.swing.is_none() && e.fighter.in_attack.is_none() && !repairing
 }
 
 /// Subscribe (0x48f450) joins a section of the same interval with
@@ -2164,6 +2164,12 @@ impl World {
                 // makes its box before the FSM's requests (`PoseState::pre`)
                 // [R anim13-13568: 'aq' comes before 'an', and the 'bn'
                 // boxes at a request are those of the poses before it].
+                // Its Attacker quant starts a strike first, and the FSM
+                // steps the swing: a clip that ends this quant frees the
+                // Attacker only in the next [R fight13-38644: the ogre's
+                // blow ends at 33203 ms, the next starts at 33268].
+                ai::attacker_quant(self, id);
+                self.swing_anim(id, now, delta);
                 let was = match ends.get(&id) {
                     Some(old) => self.idle_after_end(id, old.clone()),
                     None => self.idle_anims(id, delta),
