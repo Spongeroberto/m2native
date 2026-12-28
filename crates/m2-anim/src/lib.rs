@@ -195,17 +195,56 @@ pub struct Clip {
 
 impl Clip {
     pub fn new(a: &Animation) -> Clip {
-        let mut tracks = vec![Vec::new(); a.bones.len()];
+        let mut raw: Vec<Vec<(f32, Option<[f32; 3]>, Option<[f32; 4]>)>> = vec![Vec::new(); a.bones.len()];
         for f in &a.frames {
             for k in &f.keys {
-                if let Some(t) = tracks.get_mut(k.bone as usize) {
+                if let Some(t) = raw.get_mut(k.bone as usize) {
                     t.push((f.frame as f32, k.translation, k.rotation));
                 }
             }
         }
-        for t in &mut tracks {
+        for t in &mut raw {
             t.sort_by(|a: &(f32, _, _), b| a.0.total_cmp(&b.0));
         }
+        // The loader keeps the clip dense (FRM2 0x10022150 [O, REA]): each
+        // key frame starts as a copy of every bone's current value
+        // (0x10021b00), and a key writes only the channels its flags carry
+        // into both, so a channel a key leaves out holds its last value; a
+        // bone's current value starts at the identity rotation and zero
+        // translation when the first frame makes its slot (0x10021bb0).
+        // The animator interpolates between consecutive key frames of the
+        // clip (0x1001ed00), so a bone holds still across the frames that
+        // leave it out. [I] A bone first keyed after the first frame starts
+        // from its first values.
+        let first = a.frames.iter().map(|f| f.frame).min();
+        let mut frames: Vec<f32> = a.frames.iter().map(|f| f.frame as f32).collect();
+        frames.sort_by(f32::total_cmp);
+        frames.dedup();
+        let tracks = raw
+            .iter()
+            .map(|t| {
+                if t.is_empty() {
+                    return Vec::new();
+                }
+                let slot = first.is_some_and(|f| t[0].0 == f as f32);
+                let mut tr = if slot { Some([0.0; 3]) } else { t.iter().find_map(|k| k.1) };
+                let mut rot = if slot { Some([0.0, 0.0, 0.0, 1.0]) } else { t.iter().find_map(|k| k.2) };
+                let mut j = 0;
+                frames
+                    .iter()
+                    .map(|&f| {
+                        while j < t.len() && t[j].0 <= f {
+                            if t[j].0 == f {
+                                tr = t[j].1.or(tr);
+                                rot = t[j].2.or(rot);
+                            }
+                            j += 1;
+                        }
+                        (f, tr, rot)
+                    })
+                    .collect()
+            })
+            .collect();
         Clip { frame_count: a.frame_count, bones: a.bones.iter().map(|b| b.name.clone()).collect(), tracks }
     }
 

@@ -4568,7 +4568,9 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
 /// boxes ('bn', each eZones::ConstructBoundary) are the port's posed boxes
 /// ([`super::pose`]): of the boxes the game made after the first quant,
 /// all but the boss ogre's (whose fight and other states the port does not
-/// pose) and a few at walk restarts and idle starts are within 1 cm [R].
+/// pose) are within 1 cm, and so are all the unit areas: the clips sampled
+/// as the loader keeps them (`m2_anim::Clip`), the walk's wrap quant at
+/// frame 0 (`pose::animate`) [R].
 #[test]
 fn units_box_their_poses_as_the_game_13_anim13() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -4633,10 +4635,10 @@ fn units_box_their_poses_as_the_game_13_anim13() {
         }
     }
     eprintln!("{areas_near} of {areas} unit areas within 1 cm ({inside} inside)");
-    assert!(inside > 20 && areas_near * 100 >= areas * 96, "{areas_near} of {areas} unit areas within 1 cm ({inside} inside)");
+    assert!(inside > 20 && areas_near == areas, "{areas_near} of {areas} unit areas within 1 cm ({inside} inside)");
     eprintln!("{near} of {boxes} boxes within 1 cm, {checked} quants checked");
     assert!(checked > 60, "{checked} quants checked");
-    assert!(boxes > 200 && near * 100 >= boxes * 97, "{near} of {boxes} boxes within 1 cm");
+    assert!(boxes > 200 && near == boxes, "{near} of {boxes} boxes within 1 cm");
 }
 
 /// The scene storage's category-0 areas of anim13-13568's first dump
@@ -5314,3 +5316,4 @@ fn the_boss_ogre_walks_as_the_game_13_anim13() {
     }
     assert!(n > 200, "{n} rows checked (worst {worst} m)");
 }
+

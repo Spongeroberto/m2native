@@ -303,7 +303,11 @@ pub struct PoseState {
 /// - leaving the idle state stops its clip and starts `pose_to_walk`
 ///   (START|TIME, 0.25 s), whose start quant shows it at `delta / 0.25`;
 ///   the next quant stops it and starts the walk clip (START, the FSM's
-///   speed) at frame 0, which restarts at frame 0 at each end;
+///   speed) at frame 0, which restarts at frame 0 at each end inside the
+///   animator's own quant (0x1001f190: past the clip's last frame it stops,
+///   and a looping animator starts again at once, ANM_START|ANM_LOOP) [O],
+///   so a box made in that quant is frame 0's, not the last frame's
+///   [R anim13-13568: the heroes' and peasants' wrap quants, 'bn'/'su'];
 /// - a walk that ends stops and starts `pose_to_idle` when the port's idle
 ///   blend has its first time (`IdleAnim::pose` above 0, a quant after its
 ///   START), and the idle clip follows when it ends, as `idle_anims` has it.
@@ -407,9 +411,8 @@ pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>
                         (m.clip(wc, 0.0), Moving::Walk { frame: m2_sim::num::st(rate as f64 * delta as f64) })
                     }
                     Some(Moving::Walk { frame }) => {
-                        if frame > last {
-                            pre = Some(applied(st));
-                        }
+                        // At the end the animator restarts itself, no FSM
+                        // request: what the zones see is frame 0 (0x1001f190) [O].
                         let f = if frame < 0.0 || frame > last { 0.0 } else { frame };
                         (m.clip(wc, f), Moving::Walk { frame: m2_sim::num::st(f as f64 + rate as f64 * delta as f64) })
                     }
