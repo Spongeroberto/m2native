@@ -69,6 +69,40 @@ pub struct StaticArea {
     pub owner: Option<i64>,
     /// min x, min y, max x, max y.
     pub b: [f32; 4],
+    /// One of the entity's obb2 zone areas (category 0, [`obb_box`]), not
+    /// its volumes' boundary.
+    pub obb: bool,
+    /// The entity is a world entity of the port's (a building): the area
+    /// stays while it lives.
+    pub ent: bool,
+}
+
+/// `Xform(eObb2, Matrix34)` (geometry.dll 0x10016fe0 export): the centre
+/// through `m`, the axis the direction from it to `c + axis * ex` there and
+/// the extents the distances to that point and to `c + (ay, -ax) * ey`;
+/// then its storage box, `eConstructBox3xB<eObb2>` (0x10001df0 ->
+/// `Construct(eBoxGeneric<Vec2>, eObb2)` 0x10014130): the box of the
+/// centre and the four vertices (`GetVertices` 0x10017440: c +- a ex +-
+/// (ay, -ax) ey) [O, REA decompiles].
+pub fn obb_box(o: &[f32; 6], m: &Matrix34) -> [f32; 4] {
+    let t = |x: f32, y: f32| {
+        let p = m.transform([x, y, 0.0]);
+        (p[0], p[1])
+    };
+    let (c, a, e) = ((o[0], o[1]), (o[2], o[3]), (o[4], o[5]));
+    let w = t(c.0, c.1);
+    let u = t(c.0 + a.0 * e.0, c.1 + a.1 * e.0);
+    let v = t(c.0 + a.1 * e.1, c.1 - a.0 * e.1);
+    let (dx, dy) = (u.0 - w.0, u.1 - w.1);
+    let l = (dx * dx + dy * dy).sqrt();
+    let (ax, ay) = if l * l <= 1e-5 { (1.0, 0.0) } else { (dx / l, dy / l) };
+    let ey = ((v.0 - w.0).powi(2) + (v.1 - w.1).powi(2)).sqrt();
+    let (fx, fy, gx, gy) = (ax * l, ay * l, ay * ey, -ax * ey);
+    let mut b = [w.0, w.1, w.0, w.1];
+    for (px, py) in [(w.0 + fx + gx, w.1 + fy + gy), (w.0 + fx - gx, w.1 + fy - gy), (w.0 - fx - gx, w.1 - fy - gy), (w.0 - fx + gx, w.1 - fy + gy)] {
+        b = [b[0].min(px), b[1].min(py), b[2].max(px), b[3].max(py)];
+    }
+    b
 }
 
 /// The world matrix of a map entity placed by its own position (not a
@@ -134,7 +168,14 @@ pub fn static_areas(all: &Instances, defs: &mut Defs, vfs: &m2_vfs::Vfs, ground:
                 owner = Some(l.parent);
                 at = l.parent;
             }
-            out.push(StaticArea { id, owner, b: bounds(&d.boundary, &m) });
+            out.push(StaticArea { id, owner, b: bounds(&d.boundary, &m), obb: false, ent: false });
+            // The model's obb2 areas, or a buildground dummy's own
+            // (`m2_world::Entity::build_ground`, model space unscaled).
+            let k = d.scale;
+            let own = all.entities[i].build_ground.map(|g| vec![[g[0] * k, g[1] * k, g[4], g[5], g[2] * k, g[3] * k]]);
+            for o in own.as_ref().unwrap_or(&d.zone_obbs) {
+                out.push(StaticArea { id, owner, b: obb_box(o, &m), obb: true, ent: false });
+            }
         }
     }
     out

@@ -4498,10 +4498,13 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
 }
 
 /// Run anim13-13568 on 13_giant_ogre (seed 3,704,265,761 at counter 2)
-/// draws as the game's quant for quant to its last quant, 7.15 s (the
-/// chicken's hop at 5490 ms, [`super::creatures`]; at 5834 ms a peasant's
-/// blocked step tested at the polyline point, [`super::nav::Lookahead`]),
-/// and the units' boundary
+/// draws as the game's quant for quant to 10.55 s (the chicken's hop at
+/// 5490 ms, [`super::creatures`]; at 5834 ms a peasant's blocked step
+/// tested at the polyline point, [`super::nav::Lookahead`]; the wave
+/// peasants' neighbours through the buildings' obb2 areas,
+/// [`super::areas::obb_box`], and each unit's step right after its own
+/// behaviour, `World::units`); at 10612 ms the game makes one behaviour
+/// draw pair more than the port, not yet traced. To 7.15 s the units' boundary
 /// boxes ('bn', each eZones::ConstructBoundary) are the port's posed boxes
 /// ([`super::pose`]): of the boxes the game made after the first quant,
 /// all but the boss ogre's (whose fight and other states the port does not
@@ -4510,10 +4513,15 @@ fn castle_units_and_the_ogre_draw_as_the_game_13_probe24868() {
 fn units_box_their_poses_as_the_game_13_anim13() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/anim13-13568/m2oracle-13568-loadsteps.jsonl") else { return };
-    let evs: Vec<serde_json::Value> = text.lines().filter(|l| ["nq", "b", "bn", "su"].iter().any(|e| l.starts_with(&format!("{{\"ev\":\"{e}\"")))).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let evs: Vec<serde_json::Value> = text.lines().filter(|l| ["nq", "q", "bn", "su"].iter().any(|e| l.starts_with(&format!("{{\"ev\":\"{e}\"")))).filter_map(|l| serde_json::from_str(l).ok()).collect();
     let all: Vec<u32> = evs.iter().filter(|v| v["ev"] == "nq").map(|v| v["t"].as_u64().unwrap() as u32).collect();
     let from = (1..all.len()).rev().find(|&k| all[k] < all[k - 1]).unwrap_or(0);
-    let counter: BTreeMap<u32, u64> = evs.iter().filter(|v| v["ev"] == "b" && v["at"] == "quant").map(|v| (v["t"].as_u64().unwrap() as u32, v["c"].as_u64().unwrap())).collect();
+    // The counter after each quant: its 'q' row (the 'b' quant rows, which
+    // end at 7153 ms, give the same).
+    let mut counter: BTreeMap<u32, u64> = BTreeMap::new();
+    for v in evs.iter().filter(|v| v["ev"] == "q") {
+        counter.entry(v["t"].as_u64().unwrap() as u32).or_insert(v["c"].as_u64().unwrap());
+    }
     let mut bn: BTreeMap<u32, Vec<&serde_json::Value>> = BTreeMap::new();
     for v in evs.iter().filter(|v| v["ev"] == "bn") {
         bn.entry(v["t"].as_u64().unwrap() as u32).or_default().push(v);
@@ -4525,7 +4533,7 @@ fn units_box_their_poses_as_the_game_13_anim13() {
     let su: BTreeMap<u32, &serde_json::Value> = evs.iter().filter(|v| v["ev"] == "su").map(|v| (v["t"].as_u64().unwrap() as u32, v)).collect();
     let (mut last, mut checked, mut boxes, mut near, mut areas, mut areas_near, mut inside) = (0u32, 0, 0, 0, 0, 0, 0);
     for &t in &all[from..] {
-        if t > 7153 {
+        if t > 10551 {
             break;
         }
         w.quant(if last == 0 { t } else { t - last });
@@ -4533,6 +4541,10 @@ fn units_box_their_poses_as_the_game_13_anim13() {
         if let Some(c) = counter.get(&t) {
             assert_eq!(w.rng.counter as u64 + 2, *c, "counter after quant {t}");
             checked += 1;
+        }
+        // The boxes are checked to 7153 ms, the draws to 10551 ms.
+        if t > 7153 {
+            continue;
         }
         for v in bn.get(&t).into_iter().flatten().filter(|v| v["n"] != "boss_ogre") {
             let m: Vec<f32> = v["m"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
@@ -4564,10 +4576,47 @@ fn units_box_their_poses_as_the_game_13_anim13() {
         }
     }
     eprintln!("{areas_near} of {areas} unit areas within 1 cm ({inside} inside)");
-    assert!(inside > 20 && areas_near * 100 >= areas * 90, "{areas_near} of {areas} unit areas within 1 cm ({inside} inside)");
+    assert!(inside > 20 && areas_near * 100 >= areas * 96, "{areas_near} of {areas} unit areas within 1 cm ({inside} inside)");
     eprintln!("{near} of {boxes} boxes within 1 cm, {checked} quants checked");
     assert!(checked > 60, "{checked} quants checked");
     assert!(boxes > 200 && near * 100 >= boxes * 97, "{near} of {boxes} boxes within 1 cm");
+}
+
+/// The scene storage's category-0 areas of anim13-13568's first dump
+/// ('st'): the 67 eObb2 zone areas (geometry.dll vtable 0x10021ea0) of the
+/// map's buildings, lairs, trade posts and buildground dummies, each the
+/// model's `{zones {area NAME {obb2 ...}}}` (a dummy's own) through the
+/// entity matrix, boxed by `Construct(eBoxGeneric<Vec2>, eObb2)` [R; O]:
+/// each is one of the port's obb areas within 1 cm, and they number the same.
+#[test]
+fn obb_areas_are_the_game_13_anim13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/anim13-13568/m2oracle-13568-loadsteps.jsonl") else { return };
+    let st: serde_json::Value = text.lines().find(|l| l.starts_with("{\"ev\":\"st\"")).and_then(|l| serde_json::from_str(l).ok()).unwrap();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let w = World::load(vfs, dir, water, 3_704_265_761).unwrap();
+    let game: Vec<(String, [f32; 4])> = st["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r[5] == 0)
+        .map(|r| {
+            let f: Vec<f32> = r[7][1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+            let o = [f[0], f[1], f[2], f[3], f[4], f[5]];
+            (r[4].as_str().unwrap().to_owned(), super::areas::obb_box(&o, &m2_world::Matrix34::IDENTITY))
+        })
+        .collect();
+    let port: Vec<[f32; 4]> = w.static_areas.iter().filter(|a| a.obb).map(|a| a.b).collect();
+    let mut miss = Vec::new();
+    for (n, g) in &game {
+        if !port.iter().any(|p| (0..4).all(|k| (p[k] - g[k]).abs() < 0.01)) {
+            miss.push((n.clone(), *g));
+        }
+    }
+    assert!(miss.is_empty(), "{} of {} game obb areas missing: {miss:?}", miss.len(), game.len());
+    assert_eq!(port.len(), game.len());
 }
 
 /// The path storage ('ps', xSpatial::PathStorage, the zones a network
@@ -5065,3 +5114,4 @@ fn install_behaviour_delay_uses_the_speed_ramps_target() {
     }
     assert!(seen > 0, "no behaviour re-armed during the ramp");
 }
+

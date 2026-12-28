@@ -1219,7 +1219,10 @@ impl World {
             Some("zero") => 0.0,
             _ => heightmap.ground(x, y),
         };
-        let static_areas = areas::static_areas(&all, &mut defs, &vfs, &map_ground);
+        let mut static_areas = areas::static_areas(&all, &mut defs, &vfs, &map_ground);
+        for a in &mut static_areas {
+            a.ent = ents.contains_key(&(a.id as Id));
+        }
         // The map's creatures (`creatures_anim`): their defs and matrices.
         let mut map_creatures = BTreeMap::new();
         for e in &all.entities {
@@ -2128,6 +2131,7 @@ impl World {
         let mut all: Vec<Id> = think.iter().chain(&towers).chain(self.creatures.keys().filter(|i| !early.contains(i))).copied().collect();
         all.sort_unstable();
         let mut firsts = Vec::new();
+        let mut moved = Vec::new();
         for id in all {
             if let Some(mut c) = self.creatures.remove(&id) {
                 // A map creature (no entity of the port's).
@@ -2165,43 +2169,25 @@ impl World {
                 // the taxer's escape draws between its 0x4b68c5/0x4b63fe
                 // pair and the guard's].
                 self.repath_if_due(id);
+                // Then its FootMover's step (0x4ebb90), before the next
+                // entity's behaviour: what a later unit's behaviour does
+                // (going into a building, 0x716a60 from UseBuildingTask
+                // Process 0x522e40 [O]) is not yet seen by this unit's
+                // avoidance [R anim13-13568: the 6875 ms peasant still
+                // avoids the woman reaching the door, whose 'tk' stop
+                // comes after his 'mv'; the counters order each unit's
+                // behaviour draws right before its mover's].
+                self.move_unit(id, delta);
+                moved.push(id);
             } else {
                 self.tower_think(id, now);
             }
         }
-        // Movement, after every behaviour has thought.
+        // The units that had their first quant this quant, or were made
+        // early in it, move after the rest.
         for &id in &ids {
-            let Some(e) = self.ents.get(&id) else { continue };
-            if e.inside.is_some() || !e.alive {
-                continue;
-            }
-            if e.unit.as_ref().is_some_and(|u| u.flight.is_some()) {
-                self.fly(id, delta);
-                continue;
-            }
-            let (pos, fwd, net) = (e.pos, e.fwd, e.def.path_net);
-            self.repath_if_due(id);
-            let normal = self.normal(pos);
-            let (p, f, moving, radius, offset) = {
-                let nav = &self.nav;
-                let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
-                let (p, f) = u.motion.step(pos, fwd, delta, normal, |q| nav.blocked_in(net, q));
-                let moving = u.motion.moving;
-                if moving != u.anim_moving {
-                    u.anim_moving = moving;
-                    u.anim_ms = 0;
-                } else {
-                    u.anim_ms = u.anim_ms.wrapping_add((delta * 1000.0) as u32);
-                }
-                (p, f, moving, u.motion.radius, u.motion.offset)
-            };
-            let z = self.heightmap.ground(p.x, p.y).max(self.water - 0.6);
-            let e = self.ents.get_mut(&id).unwrap();
-            e.pos = p;
-            e.fwd = f;
-            e.z = z;
-            if moving {
-                self.avoid(id, radius, pos, p, offset, delta);
+            if !moved.contains(&id) {
+                self.move_unit(id, delta);
             }
         }
         // The legs' idle requests, after the legs moved.
@@ -2209,6 +2195,42 @@ impl World {
             if !firsts.contains(&id) {
                 self.idle_request(id);
             }
+        }
+    }
+
+    /// One unit's FootMover quant (0x4ebb90): its step and avoidance.
+    fn move_unit(&mut self, id: Id, delta: f32) {
+        let Some(e) = self.ents.get(&id) else { return };
+        if e.inside.is_some() || !e.alive {
+            return;
+        }
+        if e.unit.as_ref().is_some_and(|u| u.flight.is_some()) {
+            self.fly(id, delta);
+            return;
+        }
+        let (pos, fwd, net) = (e.pos, e.fwd, e.def.path_net);
+        self.repath_if_due(id);
+        let normal = self.normal(pos);
+        let (p, f, moving, radius, offset) = {
+            let nav = &self.nav;
+            let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
+            let (p, f) = u.motion.step(pos, fwd, delta, normal, |q| nav.blocked_in(net, q));
+            let moving = u.motion.moving;
+            if moving != u.anim_moving {
+                u.anim_moving = moving;
+                u.anim_ms = 0;
+            } else {
+                u.anim_ms = u.anim_ms.wrapping_add((delta * 1000.0) as u32);
+            }
+            (p, f, moving, u.motion.radius, u.motion.offset)
+        };
+        let z = self.heightmap.ground(p.x, p.y).max(self.water - 0.6);
+        let e = self.ents.get_mut(&id).unwrap();
+        e.pos = p;
+        e.fwd = f;
+        e.z = z;
+        if moving {
+            self.avoid(id, radius, pos, p, offset, delta);
         }
     }
 
@@ -2498,6 +2520,14 @@ impl World {
         // Map entities kept as world entities (buildings) are taken from
         // the world below; a piece leaves with its building.
         for a in &self.static_areas {
+            // A building's obb2 areas stay while it lives; its volumes'
+            // area is taken from the world below.
+            if a.obb && a.ent {
+                if self.ents.get(&(a.id as Id)).is_some_and(|e| e.alive) {
+                    l.add(a.b);
+                }
+                continue;
+            }
             if self.ents.contains_key(&(a.id as Id)) {
                 continue;
             }
@@ -2506,7 +2536,7 @@ impl World {
             }
             l.add(self.static_area(a));
         }
-        let map_box: HashMap<i64, [f32; 4]> = self.static_areas.iter().map(|a| (a.id, a.b)).collect();
+        let map_box: HashMap<i64, [f32; 4]> = self.static_areas.iter().filter(|a| !a.obb).map(|a| (a.id, a.b)).collect();
         for o in self.ents.values().filter(|o| o.alive && o.unit.is_none() && o.def.has_zones) {
             let b = map_box.get(&(o.id as i64)).copied().unwrap_or_else(|| {
                 let f = o.fwd;
