@@ -5432,3 +5432,28 @@ fn install_treasury_row_steps_xrnd_std_in_every_mode() {
     v45.pop();
     assert_eq!(World::restore(vfs, 0.0, &v45).expect("load v45").treasury_row_day, 0);
 }
+
+/// Corpse stays against run r60-40840 (single_01, record_death.js on
+/// UnitDeath 0x553e90) [R]: two hero_warriors went from phase 0 to phase 7
+/// in 29,770 and 29,755 ms (death clip 3,077 / 3,083 ms, putrefaction
+/// 1.5 s, then the grave phases 6, 4, 5: 2.44 s, 19.94 s, 2.44 s); guards,
+/// peasants and taxers reached phase 2 after 2.7 to 3.0 s with a 1.5 s
+/// deadline (a taxer after 7.24 s), then were gone.
+#[test]
+fn install_corpse_stays_match_run_r60() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+    let k = w.player;
+    let at = w.ents.values().find(|e| e.has_class("castle")).unwrap().pos;
+    let mut got = vec![];
+    for raw in ["hero_warrior", "guard", "peasant_male", "taxer"] {
+        let id = w.spawn_unit_at(raw, at, k, None).unwrap();
+        got.push((raw, w.ents[&id].def.corpse_ms));
+    }
+    // From death to the first quant past the phase-2 deadline, within a
+    // few quants: hero 29.76 s; guard 2.71 s + 1.5 s; peasant 2.92 s +
+    // 1.5 s; taxer 7.24 s + 1.5 s.
+    for (&(raw, ms), want) in got.iter().zip([29_763, 4_260, 4_450, 8_790]) {
+        assert!((ms - want).abs() <= 160, "{raw} {ms} against {want}: {got:?}");
+    }
+}
