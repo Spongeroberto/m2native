@@ -4646,7 +4646,8 @@ fn install_lich_doubles_spawn_lose_fx_as_run_28b() {
 }
 
 /// The 14_ratking king on the map at 55 s (spawned at 50 s), on its Pocket
-/// 1 spot of run 27.
+/// 1 spot of run 27 and facing as it walked there: west, from (112.30,
+/// 59.43) at 55.11 s to the spot at 57.10 s [R r27-16956 'pos'].
 fn ratking_at(spot: V2) -> Option<(World, Id)> {
     let vfs = m2_game::install::vfs()?;
     let mut w = World::load(Arc::new(vfs), "map/campaign_01/14_ratking", 0.0, 1).unwrap();
@@ -4654,7 +4655,11 @@ fn ratking_at(spot: V2) -> Option<(World, Id)> {
         w.quant(TICK_MS);
     }
     let king = w.ents.values().find(|e| e.alive && e.def.name == "boss_ratman_king").map(|e| e.id).expect("the king");
-    w.ents.get_mut(&king).unwrap().pos = spot;
+    let e = w.ents.get_mut(&king).unwrap();
+    e.pos = spot;
+    let d = V2::new(spot.x - 112.30, spot.y - 59.43);
+    let n = d.x.hypot(d.y);
+    e.fwd = V2::new(d.x / n, d.y / n);
     Some((w, king))
 }
 
