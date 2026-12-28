@@ -367,10 +367,8 @@ impl Panels {
                 entry("castle".into(), gui.loc.resolve("#ui_Log_castle").to_owned(), image_of(gui, &x.def.name), Some(*target), None)
             }
             // 0x5cc510 on a new day past `treasure_day` since the last: a
-            // treasury at or under `min_catle_money` gets the row. The game
-            // also attaches an advisor line (#MoreTaxes_Adviser_ask or
-            // #TreasuryEmplty_Adviser_ask drawn from xRnd::std); the port
-            // leaves it out so the world's draws stay untouched [I].
+            // treasury at or under `min_catle_money` gets the row, with its
+            // advisor line (below).
             Event::NewDay(day) => {
                 if *day <= self.log_treasure_day + LOG_TREASURE_DAYS || w.treasury(w.player) > LOG_MIN_CASTLE_MONEY {
                     return;
@@ -388,8 +386,8 @@ impl Panels {
         // `#NewQuest_Adviser_text1`, a finished one `#QuestComp_Adviser_text1`
         // (0x8a1c8c), a failed one none (an empty string, 0x751e50), the
         // castle under attack `#PalaceSiege_Adviser_ask` [R run 35128], a
-        // lord `#LordCame_Adviser_ask`, a hero's death `#Death_iorSound_ask`.
-        // Research, gold and the treasury's random line are left out [I].
+        // lord `#LordCame_Adviser_ask`, a hero's death `#Death_iorSound_ask`,
+        // the treasury its drawn line. Research and gold are left out [I].
         let advisor = match ev {
             Event::Built(id) => w.ents.get(id).map(|x| match x.upgrade {
                 Some(u) if u > 0 && x.has_class("castle") => "#UpPalace_Adviser_ask",
@@ -400,6 +398,16 @@ impl Panels {
             Event::Quest { state: Some(true), .. } => Some("#QuestComp_Adviser_text1"),
             Event::Hit { .. } => Some("#PalaceSiege_Adviser_ask"),
             Event::LordCame(_) => Some("#LordCame_Adviser_ask"),
+            // The treasury row's line: 0x5cc510 steps xRnd::std (`s = s *
+            // 0x7ff8a3ed + 0x2aa01d31`) and takes `#TreasuryEmplty_Adviser_ask`
+            // when bit 8 of the new state is set, else `#MoreTaxes_Adviser_ask`
+            // [O, REA kai-decomp 0x5cc510]; r60-40840 drew the first [R,
+            // record_bldrows.js]. The port reads the world's next `rng_std`
+            // state without stepping it, so the world's own draws stay as
+            // they were [I: the game's stream moves on by one].
+            Event::NewDay(_) => {
+                Some(if w.rng_std.state.wrapping_mul(0x7FF8_A3ED).wrapping_add(0x2AA0_1D31) & 0x100 != 0 { "#TreasuryEmplty_Adviser_ask" } else { "#MoreTaxes_Adviser_ask" })
+            }
             // A hero's death row [R run 35128 and r60-40840].
             Event::Died(id) if w.ents.get(id).is_some_and(|x| x.kind == Kind::Unit) => Some("#Death_iorSound_ask"),
             _ => None,
@@ -1362,6 +1370,12 @@ mod tests {
         let low = w.treasury(w.player) <= LOG_MIN_CASTLE_MONEY;
         p.log_event(&gui, &w, &Event::NewDay(6));
         assert_eq!(p.log.iter().any(|e| e.key == "treasure"), low);
+        if low {
+            // 0x5cc510's line: bit 8 of xRnd::std's next state [O].
+            let next = w.rng_std.state.wrapping_mul(0x7FF8_A3ED).wrapping_add(0x2AA0_1D31);
+            let want = if next & 0x100 != 0 { "#TreasuryEmplty_Adviser_ask" } else { "#MoreTaxes_Adviser_ask" };
+            assert_eq!(p.voices.last().map(String::as_str), Some(want));
+        }
         // A hero's backpack and actions pages have the shop's icons.
         let k = w.player.unwrap();
         let at = w.ents[&castle].pos;

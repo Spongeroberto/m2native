@@ -38,6 +38,8 @@ function kids(o) {
 // std::string name; returns the id, registering unknown names). Each
 // property object's RTTI names its value type.
 const RAW = false;
+// Children are walked until this many nodes have been seen.
+const MAX_NODES = 20000;
 const NAMES = ['caption', 'text', 'visible', 'enabled', 'left', 'top', 'width', 'height', 'value', 'max_value', 'checked', 'active', 'hint', 'texture', 'font', 'font_color', 'align', 'name', 'state', 'selected', 'count', 'progress', 'down_texture', 'highlight_texture', 'disabled_texture'];
 const msvcp = Process.getModuleByName('MSVCP80.dll');
 const strCtor = new NativeFunction(msvcp.getExportByName('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
@@ -127,7 +129,7 @@ function dump(label) {
     // +0x1794: what is drawn, where `left` (the property) may differ.
     if (c && /@GUI@@$/.test(c)) { try { n.r = [0, 1, 2, 3].map((i) => o.add(0x1784 + 4 * i).readS32()); n.rc = [0, 1].map((i) => o.add(0x1794 + 4 * i).readS32()); } catch (e) {} }
     if (RAW) raw[n.a] = { self: hex(o, 0xa0) };
-    if (d < 40 && nodes < 8000) { const k = kids(o); if (k.length) n.kids = k.map((x) => walk(x, d + 1)); }
+    if (d < 40 && nodes < MAX_NODES) { const k = kids(o); if (k.length) n.kids = k.map((x) => walk(x, d + 1)); }
     return n;
   }
   // `label roots=0x..,0x..` adds roots found earlier (e.g. by a full
@@ -136,7 +138,13 @@ function dump(label) {
   if (m) for (const x of m[1].split(',')) roots.set(ptr(x).toString(), ptr(x));
   if (!m && (!cachedRoots || cachedTop !== top.toString())) { cachedRoots = deepRoots(top); cachedTop = top.toString(); }
   if (!m) for (const r of cachedRoots) roots.set(r.toString(), r);
-  const out = [...roots.values()].map((r) => walk(r, 0));
+  // Visible roots first: run r60-40840's in-game dumps reached 19,487
+  // nodes over 133 roots, and with the cap hit in hidden windows
+  // (font_test, AFTERMATH, ...) GAME_WINDOW came out with no children and
+  // no ENTITY_CARD [R].
+  const shown = (r) => { try { const v = props(r).visible; return v === undefined || v === 1 || v === true || v === '1'; } catch (e) { return true; } };
+  const ordered = [...roots.values()].map((r, i) => [r, i, shown(r) ? 0 : 1]).sort((x, y) => x[2] - y[2] || x[1] - y[1]).map((x) => x[0]);
+  const out = ordered.map((r) => walk(r, 0));
   const f = new File(DIR + '/m2oracle-' + Process.id + '-gtree.jsonl', 'a');
   f.write(JSON.stringify({ label, now: Date.now(), top: cls(top), nodes, roots: out, raw }) + '\n'); f.close();
   return nodes;
