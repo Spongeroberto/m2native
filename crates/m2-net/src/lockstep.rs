@@ -7,8 +7,11 @@
 //! The game's host (the player who created it, as in Majesty 2's LAN mode) is the
 //! authority. Players send their commands for tick `T + delay` to the host when they
 //! start running tick `T`; the host seals tick `T` once it has every player's input
-//! for it (or a player has left), and sends the sealed [`Frame`] to everyone. Every
-//! player, the host included, runs exactly the sealed frames, in order. Joins happen
+//! for it, or at the latest [`SessionConfig::seal_slack`] after the tick is due, and
+//! sends the sealed [`Frame`] to everyone. Every player, the host included, runs
+//! exactly the sealed frames, in order. A player whose input comes too late does not
+//! hold the others up: its commands go into the first tick not yet sealed (**late
+//! commands**, below), and it catches up on the frames it is behind. Joins happen
 //! in the lobby; a player who leaves or drops out during the game is listed in the
 //! frame from which on its input is missing, so every simulation removes it at the
 //! same tick. Players report a hash of their state after a tick; the host compares
@@ -40,6 +43,17 @@
 //! ([`Session::restored`]), and when all have, the host goes on sealing from the
 //! next tick. Inputs given for the `input_delay` ticks after the restore that did
 //! not reach the host count as empty.
+//!
+//! **Late commands**: the host never loses a command. One that reaches it for a tick
+//! already sealed goes into the first tick not sealed yet (after any of the same
+//! player's commands already placed there, so a player's commands keep their order;
+//! past [`MAX_COMMANDS_PER_TICK`] or [`MAX_INPUT_BYTES`] in one tick, into the next).
+//! A sealed frame is authoritative: it carries exactly the commands that run in it,
+//! so every machine runs a late command at the same tick. The host only waits
+//! (without a deadline) for its own input, which its application gives as it runs
+//! the frames. A player the host hears no input from for
+//! [`SessionConfig::stall_timeout`] is dropped; the game does not wait for it
+//! meanwhile. This is host-side only: the messages are the same as before.
 //!
 //! [`Session`] is sans-IO like the endpoint: feed it link events and messages
 //! ([`Session::pump`] does that for an [`Endpoint`]) and it sends through a [`Link`].
@@ -111,8 +125,14 @@ pub struct SessionConfig {
     /// host (with 50 ms ticks, 4 ticks = 200 ms).
     pub input_delay: u32,
     pub max_players: u8,
-    /// A player whose input is missing for this long is dropped from the game.
+    /// A player the host hears no input from for this long is dropped from the
+    /// game (the game goes on meanwhile, without its input).
     pub stall_timeout: Duration,
+    /// How long after a tick is due the host waits for players' input for it
+    /// before sealing it without them; their commands then run at a later tick.
+    /// A command is on time when it reaches the host within
+    /// `input_delay * tick + seal_slack` of being given (200 + 100 ms by default).
+    pub seal_slack: Duration,
     /// Only players with the same build string can join (game version and data).
     pub build: String,
     /// Empty: no password.
@@ -126,6 +146,7 @@ impl Default for SessionConfig {
             input_delay: 4,
             max_players: 8,
             stall_timeout: Duration::from_secs(20),
+            seal_slack: Duration::from_millis(100),
             build: String::new(),
             password: String::new(),
         }
@@ -191,8 +212,18 @@ struct HostState {
     by_peer: HashMap<PeerId, Slot>,
     t0: Option<Instant>,
     next_seal: u32,
+    /// The commands to run at each tick (not sealed yet), by player.
     inputs: BTreeMap<(u32, Slot), Vec<Vec<u8>>>,
-    waiting_since: Option<Instant>,
+    /// The ticks (not sealed yet) whose input from a player has come (or counts
+    /// as come, after a restore).
+    got: BTreeSet<(u32, Slot)>,
+    /// The tick of the last input from each player (they come in order).
+    last_input: HashMap<Slot, u32>,
+    /// The latest tick a player's commands were placed at: later ones go no
+    /// earlier, so they keep their order.
+    floor: HashMap<Slot, u32>,
+    /// When the host last had an input from each player.
+    heard: HashMap<Slot, Instant>,
     active: BTreeSet<Slot>,
     leaving: Vec<(Slot, String)>,
     client_hashes: BTreeMap<u32, BTreeMap<Slot, u64>>,
@@ -202,6 +233,35 @@ struct HostState {
     restore: Option<HostRestore>,
     /// What each player may still relay to everyone ([`CUSTOM_RATE`]).
     custom_budget: HashMap<Slot, crate::limit::Bucket>,
+}
+
+impl HostState {
+    /// Put a player's input for `tick` in: the tick counts as come if it is not
+    /// sealed yet, and the commands run at the first tick that is not sealed,
+    /// not before the player's earlier ones, and has room for them.
+    fn place(&mut self, slot: Slot, tick: u32, cmds: Vec<Vec<u8>>) {
+        if tick >= self.next_seal {
+            self.got.insert((tick, slot));
+        }
+        if cmds.is_empty() {
+            return;
+        }
+        let bytes: usize = cmds.iter().map(Vec::len).sum();
+        let mut at = tick.max(self.next_seal).max(self.floor.get(&slot).copied().unwrap_or(0));
+        loop {
+            let fits = match self.inputs.get(&(at, slot)) {
+                None => true,
+                Some(v) if v.is_empty() => true,
+                Some(v) => v.len() + cmds.len() <= MAX_COMMANDS_PER_TICK && v.iter().map(Vec::len).sum::<usize>() + bytes <= MAX_INPUT_BYTES,
+            };
+            if fits {
+                break;
+            }
+            at += 1;
+        }
+        self.floor.insert(slot, at);
+        self.inputs.entry((at, slot)).or_default().extend(cmds);
+    }
 }
 
 struct HostRestore {
@@ -505,11 +565,16 @@ impl Session {
                     return;
                 }
                 let delay = self.cfg.input_delay;
+                let now = self.clock.unwrap_or_else(Instant::now);
                 let Role::Host(h) = &mut self.role else { return };
                 let Some(&slot) = h.by_peer.get(&from) else { return };
-                let sane = tick >= h.next_seal && tick >= delay && tick < h.next_seal + 2 * delay + 64;
+                // A tick already sealed is fine (a late input, see "Late commands");
+                // one far ahead, or not after the player's previous input, is not.
+                let sane = tick >= delay && tick < h.next_seal + 2 * delay + 64 && h.last_input.get(&slot).is_none_or(|&l| tick > l);
                 if self.state == State::Running && h.active.contains(&slot) && sane {
-                    h.inputs.entry((tick, slot)).or_insert(cmds);
+                    h.last_input.insert(slot, tick);
+                    h.heard.insert(slot, now);
+                    h.place(slot, tick, cmds);
                 }
             }
             HASH => {
@@ -660,12 +725,14 @@ impl Session {
         let slots: BTreeSet<Slot> = self.roster.keys().copied().collect();
         if let Role::Host(h) = &mut self.role {
             h.t0 = Some(now);
+            h.heard = slots.iter().map(|s| (*s, now)).collect();
             h.active = slots;
         }
         self.events.push(SessionEvent::Started { seed, settings });
     }
 
-    /// Host: seal every tick that is due and complete.
+    /// Host: seal every tick that is due and complete, or overdue by
+    /// [`SessionConfig::seal_slack`].
     fn seal(&mut self, now: Instant) {
         if self.state != State::Running {
             return;
@@ -673,8 +740,22 @@ impl Session {
         let tick = self.cfg.tick;
         let delay = self.cfg.input_delay;
         let stall = self.cfg.stall_timeout;
+        let slack = self.cfg.seal_slack;
         if !self.resume_after_restore(now) {
             return;
+        }
+        // Players not heard from for too long are out (from the next sealed tick).
+        if let Role::Host(h) = &self.role {
+            let silent: Vec<PeerId> = h
+                .by_peer
+                .iter()
+                .filter(|(_, s)| h.active.contains(s) && h.heard.get(s).is_some_and(|t| now.saturating_duration_since(*t) >= stall))
+                .map(|(p, _)| *p)
+                .collect();
+            for p in silent {
+                self.send(p, msg_reason(LEAVE, "dropped: no input for too long"));
+                self.remove_peer(p, "timed out");
+            }
         }
         loop {
             let Role::Host(h) = &mut self.role else { return };
@@ -684,37 +765,27 @@ impl Session {
             if now < due {
                 return;
             }
-            // After a stall, carry on at normal pace instead of racing to catch up.
-            if now > due + tick * delay {
+            if t >= delay {
+                if !h.got.contains(&(t, 0)) {
+                    // Our own input is missing: the application stopped taking
+                    // frames (a hitch). The host waits for itself.
+                    return;
+                }
+                let leaving: BTreeSet<Slot> = h.leaving.iter().map(|(s, _)| *s).collect();
+                let missing = h.active.iter().any(|s| !leaving.contains(s) && !h.got.contains(&(t, *s)));
+                if missing && now < due + slack {
+                    return;
+                }
+                // Past the deadline the tick is sealed without the late input;
+                // it runs at a later tick when it comes.
+            }
+            // After a stall of our own, carry on at normal pace instead of racing
+            // to catch up.
+            if now > due + tick * delay + slack {
                 if let Some(t0) = now.checked_sub(tick * t) {
                     h.t0 = Some(t0);
                 }
             }
-            let leaving: BTreeSet<Slot> = h.leaving.iter().map(|(s, _)| *s).collect();
-            let missing: Vec<Slot> =
-                h.active.iter().copied().filter(|s| !leaving.contains(s) && t >= delay && !h.inputs.contains_key(&(t, *s))).collect();
-            if !missing.is_empty() {
-                let since = *h.waiting_since.get_or_insert(now);
-                if now.saturating_duration_since(since) < stall {
-                    return;
-                }
-                // Waited long enough: those players are out.
-                let peers: Vec<PeerId> = h.by_peer.iter().filter(|(_, s)| missing.contains(s)).map(|(p, _)| *p).collect();
-                for p in peers {
-                    self.send(p, msg_reason(LEAVE, "dropped: no input for too long"));
-                    self.remove_peer(p, "timed out");
-                }
-                if missing.contains(&0) {
-                    // Our own input is missing: the application stopped taking frames.
-                    // The host cannot drop itself; keep waiting.
-                    if let Role::Host(h) = &mut self.role {
-                        h.waiting_since = Some(now);
-                    }
-                    return;
-                }
-                continue;
-            }
-            h.waiting_since = None;
             let left = std::mem::take(&mut h.leaving);
             for (s, _) in &left {
                 h.active.remove(s);
@@ -729,6 +800,7 @@ impl Session {
             }
             // Inputs for this tick from players who left are dropped with it.
             h.inputs.retain(|(tt, _), _| *tt > t);
+            h.got.retain(|(tt, _)| *tt > t);
             h.next_seal = t + 1;
             let frame = Frame { tick: t, inputs, left };
             for (s, _) in &frame.left {
@@ -815,14 +887,19 @@ impl Session {
         h.restore = None;
         h.next_seal = tick + 1;
         h.inputs.retain(|(t, _), _| *t > tick);
+        h.got.retain(|(t, _)| *t > tick);
         // Inputs for the ticks right after the restore that never came (the
-        // frames that would have sent them were dropped) are empty.
+        // frames that would have sent them were dropped) count as empty; if
+        // they do come, their commands run all the same.
         for t in tick + 1..=tick + delay {
             for &s in &h.active {
-                h.inputs.entry((t, s)).or_default();
+                h.got.insert((t, s));
             }
         }
-        h.waiting_since = None;
+        // Nobody sent input while the game was held.
+        for s in h.active.clone() {
+            h.heard.insert(s, now);
+        }
         h.t0 = now.checked_sub(period * (tick + 1));
         self.events.push(SessionEvent::Resumed { tick });
         true
@@ -1028,9 +1105,7 @@ impl Session {
             let target = f.tick + self.cfg.input_delay;
             let cmds = std::mem::take(&mut self.pending);
             match &mut self.role {
-                Role::Host(h) => {
-                    h.inputs.insert((target, 0), cmds);
-                }
+                Role::Host(h) => h.place(0, target, cmds),
                 Role::Client(c) => {
                     let host = c.host;
                     let mut v = vec![INPUT];
@@ -1048,12 +1123,20 @@ impl Session {
         self.frames.len()
     }
 
-    /// Host: slots whose input holds up the next tick ("waiting for...").
+    /// Host: players lagging behind: no input from them for longer than a
+    /// command may take (`input_delay` ticks plus [`SessionConfig::seal_slack`]).
+    /// The game does not wait for them; they are dropped after
+    /// [`SessionConfig::stall_timeout`].
     pub fn waiting_for(&self) -> Vec<Slot> {
-        match &self.role {
-            Role::Host(h) if self.state == State::Running => {
-                let t = h.next_seal;
-                h.active.iter().copied().filter(|s| t >= self.cfg.input_delay && !h.inputs.contains_key(&(t, *s))).collect()
+        match (&self.role, self.clock) {
+            (Role::Host(h), Some(now)) if self.state == State::Running => {
+                let late = self.cfg.tick * self.cfg.input_delay + self.cfg.seal_slack;
+                let leaving: BTreeSet<Slot> = h.leaving.iter().map(|(s, _)| *s).collect();
+                h.active
+                    .iter()
+                    .copied()
+                    .filter(|s| *s != 0 && !leaving.contains(s) && h.heard.get(s).is_some_and(|t| now.saturating_duration_since(*t) >= late))
+                    .collect()
             }
             _ => Vec::new(),
         }
@@ -1175,8 +1258,16 @@ pub trait Simulation {
 /// Run every frame that is ready; report the state hash after ticks that are
 /// multiples of `hash_every` (0: never). Returns how many ticks ran.
 pub fn run_ready<S: Simulation + ?Sized>(session: &mut Session, sim: &mut S, hash_every: u32) -> u32 {
+    run_ready_max(session, sim, hash_every, u32::MAX)
+}
+
+/// [`run_ready`], at most `max` ticks: a player that is behind catches up a
+/// bounded number of ticks a call (its screen and input go on meanwhile); the
+/// rest wait in [`Session::frames_ready`].
+pub fn run_ready_max<S: Simulation + ?Sized>(session: &mut Session, sim: &mut S, hash_every: u32, max: u32) -> u32 {
     let mut n = 0;
-    while let Some(f) = session.next_frame() {
+    while n < max {
+        let Some(f) = session.next_frame() else { break };
         sim.run_tick(&f);
         if hash_every != 0 && f.tick % hash_every == 0 {
             session.report_hash(f.tick, sim.state_hash());

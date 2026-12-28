@@ -1,9 +1,9 @@
 //! Lockstep sessions over the in-memory network: deterministic, no sockets.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use m2_net::lockstep::{run_ready, Frame, Slot, State};
+use m2_net::lockstep::{run_ready, run_ready_max, Frame, Link, Slot, State};
 use m2_net::mem::MemNet;
 use m2_net::{PeerId, Session, SessionConfig, SessionEvent, Simulation, StateHasher};
 
@@ -18,6 +18,10 @@ struct Toy {
     commands: u64,
     /// Corrupt the state after this tick (desync tests).
     corrupt_at: Option<u32>,
+    /// Every command run: (tick, slot, command).
+    log: Vec<(u32, Slot, Vec<u8>)>,
+    /// The state after each tick.
+    hist: Vec<u64>,
 }
 
 impl Toy {
@@ -38,12 +42,14 @@ impl Simulation for Toy {
             for c in cmds {
                 self.state = self.state.rotate_left(7) ^ StateHasher::new().u8(*s).bytes(c).finish();
                 self.commands += 1;
+                self.log.push((f.tick, *s, c.clone()));
             }
         }
         self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         if self.corrupt_at == Some(f.tick) {
             self.state ^= 1;
         }
+        self.hist.push(self.state);
         self.ticks += 1;
     }
 
@@ -70,7 +76,7 @@ impl Rng {
 const HOST: PeerId = PeerId(100);
 
 fn cfg() -> SessionConfig {
-    SessionConfig { tick: Duration::from_millis(50), input_delay: 3, max_players: 8, stall_timeout: Duration::from_secs(2), build: "b1".into(), password: String::new() }
+    SessionConfig { tick: Duration::from_millis(50), input_delay: 3, max_players: 8, stall_timeout: Duration::from_secs(2), seal_slack: Duration::from_millis(100), build: "b1".into(), password: String::new() }
 }
 
 /// Host plus `n` clients, connected and in the lobby.
@@ -210,8 +216,10 @@ fn a_player_who_stops_sending_is_dropped_and_the_game_goes_on() {
     // Player 2's game hangs: it takes no frames, so sends no input.
     let hang = now + Duration::from_millis(1500);
     play(&mut net, &mut sessions, &mut sims, &mut now, hang, &mut rng, &[2], &mut events);
-    assert!(sims[0].ticks <= before + 4, "the others wait for the missing input");
+    assert!(sims[0].ticks >= before + 20, "the others go on without its input ({} -> {})", sims[0].ticks, before);
+    assert_eq!(sims[1].ticks, sims[0].ticks);
     assert!(sessions[0].waiting_for().contains(&2));
+    assert!(!sessions[0].waiting_for().contains(&1));
     let end = now + Duration::from_secs(3);
     play(&mut net, &mut sessions, &mut sims, &mut now, end, &mut rng, &[2], &mut events);
     assert!(sims[0].ticks > before + 30, "after the stall timeout the game goes on without it");
@@ -429,4 +437,272 @@ fn a_desync_is_mended_by_restoring_the_hosts_state() {
     for s in &sessions {
         assert_eq!(s.state(), &State::Running);
     }
+}
+
+// ---------------------------------------------------------------- late inputs
+
+/// A network with a one-way latency per (from, to); each pair's messages arrive
+/// in order once due.
+struct LagNet {
+    queue: Vec<(Instant, PeerId, PeerId, Vec<u8>)>,
+    latency: HashMap<(PeerId, PeerId), Duration>,
+    last: HashMap<(PeerId, PeerId), Instant>,
+    now: Instant,
+}
+
+struct LagLink<'a> {
+    net: &'a mut LagNet,
+    me: PeerId,
+}
+
+impl Link for LagLink<'_> {
+    fn send_session(&mut self, to: PeerId, msg: &[u8]) -> bool {
+        let key = (self.me, to);
+        let d = self.net.latency.get(&key).copied().unwrap_or_default();
+        let at = (self.net.now + d).max(self.net.last.get(&key).copied().unwrap_or(self.net.now));
+        self.net.last.insert(key, at);
+        self.net.queue.push((at, to, self.me, msg.to_vec()));
+        true
+    }
+}
+
+impl LagNet {
+    fn new(now: Instant) -> LagNet {
+        LagNet { queue: Vec::new(), latency: HashMap::new(), last: HashMap::new(), now }
+    }
+
+    /// Both ways between `a` and `b`.
+    fn lag(&mut self, a: PeerId, b: PeerId, d: Duration) {
+        self.latency.insert((a, b), d);
+        self.latency.insert((b, a), d);
+    }
+
+    fn run(&mut self, sessions: &mut [Session], now: Instant) {
+        self.now = now;
+        for _ in 0..4 {
+            for s in sessions.iter_mut() {
+                let me = s.local_id();
+                s.poll(now, &mut LagLink { net: self, me });
+            }
+            let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queue).into_iter().partition(|m| m.0 <= now);
+            self.queue = rest;
+            for (_, to, from, msg) in due {
+                if let Some(s) = sessions.iter_mut().find(|s| s.local_id() == to) {
+                    s.on_message(from, &msg);
+                }
+            }
+        }
+    }
+}
+
+/// Host plus `n` clients over a [`LagNet`] (no latency yet), in the lobby.
+fn lag_lobby(n: u64, cfg: SessionConfig) -> (LagNet, Vec<Session>, Instant) {
+    let now = Instant::now();
+    let mut net = LagNet::new(now);
+    let mut sessions = vec![Session::host(HOST, "Host", cfg.clone())];
+    for i in 1..=n {
+        let mut s = Session::join(PeerId(100 + i), &format!("P{i}"), HOST, cfg.clone());
+        s.on_connected(HOST);
+        sessions.push(s);
+    }
+    net.run(&mut sessions, now);
+    (net, sessions, now)
+}
+
+/// A command that names its player, a counter, and the tick it is meant for.
+fn cmd(slot: Slot, n: u32, meant: u32) -> Vec<u8> {
+    let mut v = vec![slot];
+    v.extend_from_slice(&n.to_be_bytes());
+    v.extend_from_slice(&meant.to_be_bytes());
+    v
+}
+
+fn meant_tick(c: &[u8]) -> u32 {
+    u32::from_be_bytes(c[5..9].try_into().unwrap())
+}
+
+/// The ticks every simulation has run, and that their states agree over them.
+fn same_history(sims: &[Toy]) -> usize {
+    let n = sims.iter().map(|s| s.hist.len()).min().unwrap();
+    for (i, s) in sims.iter().enumerate() {
+        assert_eq!(s.hist[..n], sims[0].hist[..n], "player {i}'s state differs");
+        let log: Vec<_> = s.log.iter().filter(|e| (e.0 as usize) < n).collect();
+        let host: Vec<_> = sims[0].log.iter().filter(|e| (e.0 as usize) < n).collect();
+        assert_eq!(log, host, "player {i} ran other commands");
+    }
+    n
+}
+
+/// One player's input comes later than the seal deadline every time: the host
+/// seals on time without it, its commands run at a later tick, the same one on
+/// every machine, and none is lost.
+#[test]
+fn a_player_with_late_input_does_not_hold_up_the_others() {
+    let cfg = SessionConfig { stall_timeout: Duration::from_secs(5), ..cfg() };
+    let delay = cfg.input_delay;
+    let (mut net, mut sessions, mut now) = lag_lobby(2, cfg);
+    // 300 ms each way to player 2: its input is ~600 ms late, the deadline 250.
+    net.lag(HOST, PeerId(102), Duration::from_millis(300));
+    sessions[0].start(7, Vec::new(), now);
+    let start = now;
+    let mut sims: Vec<Toy> = (0..3).map(|_| Toy::new(&[0, 1, 2])).collect();
+    let mut rng = Rng(3);
+    let mut given: Vec<Vec<Vec<u8>>> = vec![Vec::new(); 3];
+    let quiet = now + Duration::from_secs(10);
+    let end = now + Duration::from_secs(13);
+    while now < end {
+        now += Duration::from_millis(10);
+        net.run(&mut sessions, now);
+        for (i, s) in sessions.iter_mut().enumerate() {
+            if now < quiet && s.state() == &State::Running && rng.next().is_multiple_of(4) {
+                let c = cmd(i as Slot, given[i].len() as u32, sims[i].ticks + delay);
+                given[i].push(c.clone());
+                s.submit(c);
+            }
+            run_ready(s, &mut sims[i], 10);
+        }
+        net.run(&mut sessions, now);
+    }
+    let elapsed = (now - start).as_millis() as u32 / 50;
+    assert!(sims[0].ticks + 5 >= elapsed, "the host kept time: {} ticks in {elapsed}", sims[0].ticks);
+    assert!(sims[1].ticks + 2 >= sims[0].ticks, "player 1 is not held up: {} vs {}", sims[1].ticks, sims[0].ticks);
+    assert!(sims[2].ticks + 12 >= sims[0].ticks, "player 2 is only its latency behind: {} vs {}", sims[2].ticks, sims[0].ticks);
+    assert!(same_history(&sims) as u32 + 12 >= sims[0].ticks);
+    for (i, sim) in sims.iter().enumerate() {
+        for slot in 0..3u8 {
+            let ran: Vec<&Vec<u8>> = sim.log.iter().filter(|e| e.1 == slot).map(|e| &e.2).collect();
+            let want: Vec<&Vec<u8>> = given[slot as usize].iter().collect();
+            assert_eq!(ran, want, "player {i} ran every command of slot {slot} once, in order");
+        }
+    }
+    assert!(given[2].len() > 20);
+    // On time: the host's and player 1's commands run at the tick they were meant for;
+    // player 2's later.
+    for e in &sims[0].log {
+        let meant = meant_tick(&e.2);
+        if e.1 == 2 {
+            assert!(e.0 > meant, "a late command runs later: {} vs {meant}", e.0);
+        } else {
+            assert_eq!(e.0, meant, "slot {} on time", e.1);
+        }
+    }
+    for s in &sessions {
+        assert_eq!(s.state(), &State::Running);
+    }
+}
+
+/// A player that stops running frames for a while (a hitch shorter than the
+/// stall timeout) does not stop the others, and catches up afterwards, a
+/// bounded number of ticks a step.
+#[test]
+fn a_lagging_player_catches_up() {
+    let cfg = SessionConfig { stall_timeout: Duration::from_secs(5), ..cfg() };
+    let (mut net, mut sessions, mut now) = lag_lobby(2, cfg);
+    sessions[0].start(8, Vec::new(), now);
+    let mut sims: Vec<Toy> = (0..3).map(|_| Toy::new(&[0, 1, 2])).collect();
+    let mut rng = Rng(5);
+    let mut tick_all = |net: &mut LagNet, sessions: &mut [Session], sims: &mut [Toy], now: &mut Instant, frozen: bool, max: u32| -> u32 {
+        *now += Duration::from_millis(10);
+        net.run(sessions, *now);
+        let mut ran = 0;
+        for (i, s) in sessions.iter_mut().enumerate() {
+            if i == 2 && frozen {
+                continue;
+            }
+            if s.state() == &State::Running && rng.next().is_multiple_of(4) {
+                s.submit(vec![i as u8, rng.next() as u8]);
+            }
+            let n = run_ready_max(s, &mut sims[i], 10, if i == 2 { max } else { u32::MAX });
+            if i == 2 {
+                ran = n;
+            }
+        }
+        net.run(sessions, *now);
+        ran
+    };
+    for _ in 0..100 {
+        tick_all(&mut net, &mut sessions, &mut sims, &mut now, false, u32::MAX);
+    }
+    let before = sims[0].ticks;
+    // Player 2 hangs for 3 s.
+    for _ in 0..300 {
+        tick_all(&mut net, &mut sessions, &mut sims, &mut now, true, 0);
+    }
+    assert!(sims[0].ticks >= before + 55, "the game went on: {} -> {}", before, sims[0].ticks);
+    assert_eq!(sims[1].ticks, sims[0].ticks);
+    assert!(sessions[0].waiting_for().contains(&2), "the host sees it lag");
+    let behind = sessions[2].frames_ready();
+    assert!(behind >= 55, "player 2 has the frames waiting: {behind}");
+    // It runs at most 8 ticks a 10 ms step (20 come in a second): back at the head in well under a second.
+    let mut steps = 0;
+    while sessions[2].frames_ready() > 1 || sims[2].ticks + 1 < sims[0].ticks {
+        let n = tick_all(&mut net, &mut sessions, &mut sims, &mut now, false, 8);
+        assert!(n <= 8);
+        steps += 1;
+        assert!(steps < 100, "caught up within a second ({} behind)", sessions[2].frames_ready());
+    }
+    for _ in 0..100 {
+        tick_all(&mut net, &mut sessions, &mut sims, &mut now, false, 8);
+    }
+    assert!(sims[2].ticks + 1 >= sims[0].ticks);
+    assert!(same_history(&sims) as u32 + 1 >= sims[0].ticks);
+    assert!(sims[2].log.iter().filter(|e| e.1 == 2).count() > 10, "its commands went through");
+    assert!(!sessions[0].waiting_for().contains(&2));
+    for s in &sessions {
+        assert_eq!(s.state(), &State::Running);
+    }
+}
+
+fn raw_input(tick: u32, cmds: &[Vec<u8>]) -> Vec<u8> {
+    let mut v = vec![0x06];
+    v.extend_from_slice(&tick.to_be_bytes());
+    v.extend_from_slice(&(cmds.len() as u16).to_be_bytes());
+    for c in cmds {
+        v.extend_from_slice(&(c.len() as u16).to_be_bytes());
+        v.extend_from_slice(c);
+    }
+    v
+}
+
+/// Inputs for ticks long sealed are not dropped: they go into the first tick
+/// not sealed, in the order given, into the next one when a tick is full; a
+/// replayed input is ignored.
+#[test]
+fn a_late_command_is_never_dropped() {
+    let cfg = SessionConfig { stall_timeout: Duration::from_secs(10), ..cfg() };
+    let (mut net, mut sessions, mut now) = lag_lobby(1, cfg);
+    sessions[0].start(9, Vec::new(), now);
+    let mut sims: Vec<Toy> = (0..2).map(|_| Toy::new(&[0, 1])).collect();
+    // Player 1 runs nothing (sends no input of its own); the host goes on.
+    for _ in 0..100 {
+        now += Duration::from_millis(10);
+        net.run(&mut sessions, now);
+        run_ready(&mut sessions[0], &mut sims[0], 10);
+    }
+    let sealed = sims[0].ticks;
+    assert!(sealed >= 15, "{sealed}");
+    let a = b"late a".to_vec();
+    let b = vec![b'b'; 40_000];
+    let c = vec![b'c'; 40_000];
+    let from = PeerId(101);
+    sessions[0].on_message(from, &raw_input(5, std::slice::from_ref(&a)));
+    sessions[0].on_message(from, &raw_input(6, std::slice::from_ref(&b)));
+    sessions[0].on_message(from, &raw_input(7, std::slice::from_ref(&c)));
+    // Replayed: not run twice.
+    sessions[0].on_message(from, &raw_input(6, &[b"again".to_vec()]));
+    for _ in 0..30 {
+        now += Duration::from_millis(10);
+        net.run(&mut sessions, now);
+        run_ready(&mut sessions[0], &mut sims[0], 10);
+    }
+    let mine: Vec<(u32, &[u8])> = sims[0].log.iter().filter(|e| e.1 == 1).map(|e| (e.0, &e.2[..])).collect();
+    assert_eq!(mine.len(), 3, "each late command ran once");
+    assert_eq!((mine[0].1, mine[1].1, mine[2].1), (&a[..], &b[..], &c[..]), "in the order given");
+    assert!(mine[0].0 >= sealed, "at a tick not sealed when it came");
+    assert_eq!(mine[1].0, mine[0].0, "with room, the same tick");
+    assert_eq!(mine[2].0, mine[0].0 + 1, "past MAX_INPUT_BYTES, the next");
+    // Player 1 catches up on every frame and ran the same.
+    while run_ready_max(&mut sessions[1], &mut sims[1], 10, 50) > 0 {}
+    assert_eq!(sims[1].log, sims[0].log);
+    assert_eq!(sims[1].hist, sims[0].hist);
 }

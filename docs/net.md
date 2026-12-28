@@ -205,11 +205,36 @@ in the original's LAN mode) orders them:
    since the last tick as its INPUT for tick `T + delay` (empty inputs too).
    The first `delay` ticks have no inputs.
 4. The host **seals** tick `T` when its time has come (`start + T × tick`) and
-   it has every active player's input for `T`, and sends the FRAME to everyone:
-   per slot, the commands in the order given; and the players who are gone
-   from this tick on (left, connection lost, or no input for `stall_timeout`,
-   20 s by default). Every machine removes them at the same tick. After a stall
-   the clock restarts instead of racing to catch up.
+   it has every active player's input for `T`, or else once `seal_slack`
+   (100 ms by default) has passed since that time, and sends the FRAME to
+   everyone: per slot, the commands that run at `T`, each player's in the order
+   given; and the players who are gone from this tick on (left, connection
+   lost, or no input heard for `stall_timeout`, 20 s by default in m2-net, 30 s
+   in `m2`). Every machine removes them at the same tick. The host waits
+   without a deadline only for its own input (its application gives it as it
+   runs frames); after such a stall of its own the clock restarts instead of
+   racing to catch up.
+
+   **Late commands** (no "lag freeze"): one slow player does not hold up the
+   others. A command is on time if its INPUT reaches the host within
+   `delay × tick + seal_slack` of being given (200 + 100 ms by default, so a
+   round trip up to ~300 ms). An INPUT for a tick already sealed is not
+   dropped: its commands go into the first tick not sealed yet, after that
+   player's commands already placed there (a player's commands keep their
+   order), and into the next tick when one tick would pass
+   `MAX_COMMANDS_PER_TICK` or `MAX_INPUT_BYTES`. A player's INPUTs must come
+   with rising ticks (a replay is ignored). A sealed FRAME is authoritative:
+   it carries exactly the commands run at that tick, so every machine runs a
+   late command at the same tick and stays in step. The slow player receives
+   every sealed frame and runs them as fast as it can until it is back at the
+   head, a bounded amount per screen frame (`lockstep::run_ready_max`; in `m2`,
+   `mprun::step_within` with `CATCH_UP_BUDGET`, 30 ms of real time a frame), so
+   its screen and orders go on meanwhile. A player that goes silent is dropped
+   after `stall_timeout`; the game goes on without its input until then.
+   `Session::waiting_for` lists the players not heard from for longer than a
+   command may take. This is host-side only: the messages did not change, so
+   the protocol version stays 1 and hosts and players of either kind play
+   together.
 5. Players report a hash of their state after every `hash_every` ticks (HASH).
    The host compares each with its own, sends its own to all, and reports any
    mismatch to everyone (DESYNC), so every player learns which slots are out
@@ -243,8 +268,9 @@ in the original's LAN mode) orders them:
    zlib-compressed, ~1.8 MB raw on mp_01) and every machine, the host too,
    loads those same bytes.
 
-The defaults are a 50 ms tick and an input delay of 4 ticks (200 ms, which
-covers the round trip to the host); the host's choice reaches every player.
+The defaults are a 50 ms tick, an input delay of 4 ticks (200 ms, which
+covers the round trip to the host) and a seal slack of 100 ms; the host's tick
+and delay reach every player (the slack is the host's alone).
 
 **Plugging in the simulation.** Implement `m2_net::Simulation` for the world:
 `run_tick(&Frame)` removes the players in `frame.left`, applies
@@ -252,7 +278,8 @@ covers the round trip to the host); the host's choice reaches every player.
 the state with `StateHasher` (FNV-1a over little-endian values, floats by their
 bit patterns, so equal states hash equal on every platform). Each frame of the
 game loop: `session.pump(&mut endpoint, now)`, `session.submit(command)` for the
-player's orders, and `lockstep::run_ready(&mut session, &mut world, hash_every)`.
+player's orders, and `lockstep::run_ready(&mut session, &mut world, hash_every)` (or
+`run_ready_max` to bound how many ticks a frame catches up).
 `m2_net::mem::MemNet` runs sessions without sockets for simulation tests.
 
 ## Playing from the game
@@ -365,7 +392,7 @@ same hashes (tests).
 **Headless players.** `m2 --headless --mp host|join [--map mp_02]
 [--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T]
 [--desync-at T] [--sync-restore yes|no] [--room R --name N --brokers A,B --stun A,B --relay H:P
---bind ADDR --net-fast --tick-ms MS --stall-secs S]` goes through the same
+--bind ADDR --net-fast --tick-ms MS --stall-secs S --seal-ms MS]` goes through the same
 lobby and plays with a small bot (recruit, buy buildings around the castle,
 upgrade, explore flags), printing `tick N hash H` every 200 ticks.
 `m2 --shot out.png --mp host --menu MPLAYER_LOBBY_NEW|MULT_FRACTION_NEW
