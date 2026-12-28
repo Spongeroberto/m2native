@@ -108,6 +108,10 @@ pub struct ScriptState {
     pub autofog_loaded: bool,
     /// Cut-scene or linked trajectory in progress.
     pub cinematic: Option<Cinematic>,
+    /// Entities whose global health lock (+0x2e) a `Health lock` unlock
+    /// cleared during the current cut-scene (saved in the state's trailer).
+    #[serde(skip)]
+    pub global_unlocked: BTreeSet<Id>,
     /// Game ms the screen fader of the last FinishCSS runs to: message
     /// boxes wait while it fades (0x6ea810 asks ScreenFader 0x550c60).
     pub fade_until: i64,
@@ -175,8 +179,16 @@ impl ScriptState {
         *self = saved;
     }
 
+    /// Health::Set (0x56d260) ignores a change while the local lock
+    /// (+0x2d, `Health lock`) or the global one (+0x2e) is set [O]. StartCSS
+    /// (0x5516f0) runs `{m2GlobalHealthLock 1}` (0x675130: +0x2e on every
+    /// entity, and on the ones made while it lasts through handler 0x32df);
+    /// FinishCSS clears it (0x675230). `Health lock` unlock clears both
+    /// flags of its targets (0x6c7680 -> 0x675010, 0x675090), so a mission
+    /// can free some entities during a cut-scene (13_giant_ogre unlocks its
+    /// `victim` houses right after starting the ogre's camera) [O].
     pub fn hp_locked(&self, id: Id) -> bool {
-        self.health_locked.contains(&id)
+        self.health_locked.contains(&id) || self.cinematic.is_some() && !self.global_unlocked.contains(&id)
     }
 }
 
@@ -266,6 +278,7 @@ impl World {
     /// {m2SetGameSpeed 1}{m2FadeOut <m2CSSFadeTime>}`.
     pub fn end_cinematic(&mut self, now: i64) {
         if self.script.cinematic.take().is_some() {
+            self.script.global_unlocked.clear();
             self.clock.speed = 1.0;
             self.script.fade_until = now + CSS_FADE_MS;
             self.events.push(Event::Script(ScriptFx::CinematicEnd));

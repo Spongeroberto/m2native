@@ -333,7 +333,8 @@ impl World {
         let caps: Vec<bool> = self.kingdoms.list.iter().map(|k| k.caps_synced).collect();
         let bytes = postcard::to_extend(&caps, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.fight_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
-        postcard::to_extend(&self.swing_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.swing_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        postcard::to_extend(&self.script.global_unlocked, bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -403,7 +404,10 @@ impl World {
             (BTreeMap::new(), rest)
         };
         // The swings' blends and attack states (47, after the rotates).
-        let swings: BTreeMap<Id, super::fight::SwingExtra> = if rest.is_empty() { BTreeMap::new() } else { postcard::from_bytes(rest).map_err(|e| anyhow!("save state swings: {e}"))? };
+        let (swings, rest): (BTreeMap<Id, super::fight::SwingExtra>, &[u8]) = if rest.is_empty() { (BTreeMap::new(), rest) } else { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state swings: {e}"))? };
+        // The entities a `Health lock` unlock freed from the cut-scene's
+        // global lock (after the swings).
+        let global_unlocked: std::collections::BTreeSet<Id> = if rest.is_empty() { Default::default() } else { postcard::from_bytes(rest).map_err(|e| anyhow!("save state unlocked: {e}"))? };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
@@ -521,6 +525,7 @@ impl World {
         self.land_mesh_z = s.land_mesh_z;
         self.magic = s.magic;
         self.script.restore(s.script);
+        self.script.global_unlocked = global_unlocked;
         let c = std::mem::take(&mut self.heroes.c);
         self.heroes = s.heroes;
         self.heroes.c = c;

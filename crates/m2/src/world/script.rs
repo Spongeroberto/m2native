@@ -240,6 +240,8 @@ impl Adapter<'_> {
         let start = self.w.now();
         let until = start + (secs.max(0.0) as f64 * 1000.0) as i64;
         self.w.script.cinematic = Some(super::mstate::Cinematic { name: name.to_owned(), until, start, skipping: false });
+        // `{m2GlobalHealthLock 1}` locks every health again.
+        self.w.script.global_unlocked.clear();
         self.w.clock.stack.clear();
         self.w.clock.speed = 1.0;
         // Hiding the GUI (StartCSS's 0x551630) refreshes the entity card
@@ -744,8 +746,9 @@ impl MissionWorld for Adapter<'_> {
                     self.w.add_experience(id, xp);
                 }
             }
-            // SC_HealthLock (0x6c7680): lock sets Health +0x2d, unlock clears
-            // it; a locked health ignores every change [O].
+            // SC_HealthLock (0x6c7680): lock sets Health +0x2d (0x674fd0);
+            // unlock clears +0x2d and the cut-scene's global +0x2e
+            // (0x675010, 0x675090); a locked health ignores every change [O].
             "health lock" => {
                 let lock = !p.str("mode").is_some_and(|m| m.eq_ignore_ascii_case("unlock"));
                 for id in self.targets(p, subject) {
@@ -753,6 +756,9 @@ impl MissionWorld for Adapter<'_> {
                         self.w.script.health_locked.insert(id);
                     } else {
                         self.w.script.health_locked.remove(&id);
+                        if self.w.script.cinematic.is_some() {
+                            self.w.script.global_unlocked.insert(id);
+                        }
                     }
                 }
             }
