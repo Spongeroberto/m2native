@@ -72,7 +72,11 @@ use super::{fight, fog, Ent, Id, World};
 /// 44: then each script thread's `delay_days` target (the new-day count it
 /// waits for, [`m2_game::mission::run::Mission::day_waits`]); a save below
 /// 44 stored that wait as a time, converted to the day count it stood for.
-pub const STATE_VERSION: u32 = 44;
+/// 45: then each kingdom's `caps_synced` (the HUD tax counters' first sync,
+/// [`m2_game::economy::kingdom::Kingdom::sync_hud_caps`]), so a loaded game
+/// keeps the player's minimums; a save below 45 counts a kingdom as synced
+/// when its minimums differ from the mission's.
+pub const STATE_VERSION: u32 = 45;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -321,7 +325,9 @@ impl World {
         let bytes = postcard::to_extend(&self.sensors, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.poses, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.creatures, bytes).map_err(|e| anyhow!("save state: {e}"))?;
-        postcard::to_extend(&self.mission.day_waits(), bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.mission.day_waits(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        let caps: Vec<bool> = self.kingdoms.list.iter().map(|k| k.caps_synced).collect();
+        postcard::to_extend(&caps, bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -370,8 +376,16 @@ impl World {
         };
         // The script threads' day waits (44; a world on an older grid
         // writes them under its grid's version too).
-        let day_waits: Option<Vec<Option<i64>>> = if s.version >= 44 || s.version >= 36 && !rest.is_empty() {
-            Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state day waits: {e}"))?)
+        let (day_waits, rest): (Option<Vec<Option<i64>>>, &[u8]) = if s.version >= 44 || s.version >= 36 && !rest.is_empty() {
+            let (d, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state day waits: {e}"))?;
+            (Some(d), rest)
+        } else {
+            (None, rest)
+        };
+        // The kingdoms' HUD caps syncs (45; likewise under an older grid's
+        // version).
+        let caps: Option<Vec<bool>> = if s.version >= 45 || s.version >= 36 && !rest.is_empty() {
+            Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state caps: {e}"))?)
         } else {
             None
         };
@@ -396,7 +410,14 @@ impl World {
         }
         self.rnd_zone_moves = s.rnd_zone_moves;
         self.next_id = s.next_id;
+        let mission_mins: Vec<(f32, f32)> = self.kingdoms.list.iter().map(|k| (k.min_duty_money, k.min_collect_money)).collect();
         self.kingdoms = s.kingdoms;
+        for (i, k) in self.kingdoms.list.iter_mut().enumerate() {
+            k.caps_synced = match &caps {
+                Some(c) => c.get(i).copied().unwrap_or(false),
+                None => mission_mins.get(i).is_some_and(|&m| m != (k.min_duty_money, k.min_collect_money)),
+            };
+        }
         self.player = s.player;
         self.days = s.days;
         self.locals = s.locals;

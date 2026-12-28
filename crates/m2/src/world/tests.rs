@@ -3265,6 +3265,36 @@ fn install_12_tradepost_cutscene_start_syncs_tax_caps() {
     assert_eq!(caps(&w), (50.0, 10.0));
 }
 
+/// A save keeps the HUD caps sync (STATE_VERSION 45): a loaded game keeps
+/// the player's minimums rather than taking the counters' 25 / 10 again; a
+/// game saved before the sync still syncs; a save below 45 counts as synced
+/// when its minimums differ from the mission's (13_giant_ogre's 100 / 100).
+#[test]
+fn install_save_keeps_the_hud_caps_sync() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/13_giant_ogre", 0.0, 1).expect("13_giant_ogre loads");
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let caps = |w: &World| (w.kingdoms.list[k].min_duty_money, w.kingdoms.list[k].min_collect_money);
+    assert_eq!(caps(&w), (100.0, 100.0));
+    // Saved before the sync: the loaded game syncs on.
+    let mut b = World::restore(w.vfs.clone(), 0.0, &w.state().expect("save")).expect("load");
+    assert!(!b.kingdoms.list[k].caps_synced);
+    b.sync_hud_caps();
+    assert_eq!(caps(&b), (25.0, 10.0));
+    // Synced, then the player's own collect minimum.
+    w.sync_hud_caps();
+    w.command(&Command::MinMoney { collect: true, value: 50.0 });
+    let want = caps(&w);
+    assert_ne!(want, (25.0, 10.0));
+    for (what, bytes) in [("45", w.state().expect("save")), ("35", w.state_v35().expect("save"))] {
+        let mut b = World::restore(w.vfs.clone(), 0.0, &bytes).expect("load");
+        assert!(b.kingdoms.list[k].caps_synced, "{what}");
+        b.sync_hud_caps();
+        assert_eq!(caps(&b), want, "{what}");
+    }
+}
+
 /// Resurrection prices at the levels run 7804 recorded (12_trade_posts,
 /// 0x5a5380 with the Level extender +0x1c) [R]: hunter 150 / 225 / 375 at
 /// levels 1 / 2 / 4, rogue 100 at 1, warrior 300 at 2.
