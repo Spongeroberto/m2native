@@ -30,22 +30,35 @@ impl Net {
         Net { broker: Broker::start("127.0.0.1:0").unwrap(), stun: StunServer::start("127.0.0.1:0").unwrap(), room: room.into() }
     }
 
-    fn player(&self, game: &str, name: &str, args: &[&str]) -> Child {
+    fn player(&self, game: &str, name: &str, args: &[&str]) -> Player {
         let mut c = Command::new(env!("CARGO_BIN_EXE_m2"));
         c.args(["--game", game, "--expansion", "3", "--headless", "--name", name, "--room", &self.room, "--net-fast", "--bind", "127.0.0.1:0", "--tick-ms", "10", "--stall-secs", "5"])
             .args(["--brokers", &self.broker.addr().to_string(), "--stun", &self.stun.addr().to_string()])
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        c.spawn().unwrap()
+        Player(Some(c.spawn().unwrap()))
+    }
+}
+
+/// A player's process, killed if the test ends (a panic) before
+/// [`finish`] has waited for it.
+struct Player(Option<Child>);
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 
 /// Wait for a player; its `mp:` lines.
-fn finish(name: &str, c: Child, limit: Duration) -> Vec<String> {
+fn finish(name: &str, mut p: Player, limit: Duration) -> Vec<String> {
     let t = Instant::now();
-    let mut c = c;
     loop {
+        let c = p.0.as_mut().expect("a running player");
         if c.try_wait().unwrap().is_some() {
             break;
         }
@@ -55,7 +68,7 @@ fn finish(name: &str, c: Child, limit: Duration) -> Vec<String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let out = c.wait_with_output().unwrap();
+    let out = p.0.take().expect("a running player").wait_with_output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
     let lines: Vec<String> = text.lines().filter(|l| l.starts_with("mp: ")).map(str::to_owned).collect();
