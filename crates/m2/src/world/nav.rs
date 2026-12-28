@@ -1095,8 +1095,15 @@ impl Motion {
         if ctl.seg == 0 && ctl.t == 0.0 && err.abs() > turn {
             // [I] the game decides the pause on the next quant's turn; the
             // port with this quant's (the deltas differ by a few ms).
+            // The turn that ends puts the walk back to phase 0 (MoveStep
+            // 0x4bbbc0 after RotateStep 0x4bbaf0), whose quant (the pause)
+            // arms it without a step and clears repathCount +0x88 [O; R
+            // fight13-38644: the peasant repathed at 6931 ms, blocked again
+            // at (46.76, 28.07) after its turn, escapes with count 1,
+            // `(2, 5)`, at 7211 ms].
             if err.abs() - turn <= turn {
                 m.wait = 1;
+                m.repaths = 0;
             }
             return (pos, rotate(fwd, err.clamp(-turn, turn)));
         }

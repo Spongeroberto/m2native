@@ -4910,8 +4910,9 @@ fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
     loop {
         tries += 1;
         assert!(tries < 10, "no Pocket left the lair");
-        // Where run 27's king stood at Pocket 2: 0.13 m off the door.
-        let door = if tries == 1 { at } else { w.ents[&king].pos };
+        // Where run 27's king stood at Pocket 2: 0.13 m off the door, each
+        // try (a try that drew its own lair walks the king away from it).
+        let door = at;
         let here = V2::new(door.x - 0.04, door.y - 0.12);
         w.ents.get_mut(&king).unwrap().pos = here;
         let t0 = w.now();
@@ -5377,4 +5378,55 @@ fn fight_clips_box_as_the_game_13_fight13() {
         assert!(stats.get(k).is_some_and(|s| s.0 > 10), "{k}: {:?}", stats.get(k));
     }
     assert!(all > 15000, "{all} boxes");
+}
+
+/// fight13-38644 [R]: map 13's synced draws through the ogre's approach,
+/// replayed from the recording's seed with the run's frame lengths (each
+/// quant's 'mv' dt: the game time advances by the truncated delta, so a
+/// 66 ms frame is a 65 ms quant, and the quant moves by 66 ms): every
+/// quant's counter matches the game's to 28.9 s, past the escape after a
+/// turn that cleared the repath count (7211 ms) and the idle clips that end
+/// in the animation pass (14615 and 21272 ms). They part at 28975 ms, where
+/// the ogre's AttackEntity draws a contact point on its target (0x4f7b90,
+/// from PathsFinder 0x4f88b0/0x4f8900) the port does not make.
+#[test]
+fn fight13_draws_follow_the_game() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/fight13-38644/m2oracle-38644-loadsteps.jsonl") else { return };
+    let (mut quants, mut counters, mut frames) = (Vec::new(), std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+    for l in text.lines() {
+        let tag = |ev: &str| l.starts_with(&format!("{{\"ev\":\"{ev}\""));
+        if !(tag("nq") || tag("mv") || tag("q")) {
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["t"].as_u64().unwrap() as u32;
+        if tag("nq") {
+            quants.push(t);
+        } else if tag("mv") {
+            frames.insert(t, (v["dt"].as_f64().unwrap() * 1000.0).round() as u32);
+        } else if t > 30 {
+            counters.insert(t, v["c"].as_u64().unwrap());
+        }
+    }
+    // The level's quants start at the first counted quant past the load.
+    let first = *counters.keys().next().unwrap();
+    let from = quants.iter().position(|&t| t == first).unwrap();
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 3_680_542_645).unwrap();
+    let mut matched = 0;
+    for &t in &quants[from..] {
+        w.quant(frames[&t]);
+        assert_eq!(w.now(), t as i64, "the clock follows the run's");
+        let Some(&c) = counters.get(&t) else { continue };
+        let mine = w.rng.counter as u64 + 2;
+        if mine != c {
+            assert!(t >= 28_975, "the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
+            break;
+        }
+        matched += 1;
+    }
+    assert!(matched >= 462, "{matched} quants matched");
 }

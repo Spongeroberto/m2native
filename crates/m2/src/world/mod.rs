@@ -2136,6 +2136,7 @@ impl World {
         let towers: Vec<Id> = self.ents.iter().filter(|(i, e)| **i < new_from && e.alive && (e.quanted && tower_behaviour(&e.def).is_some() || !e.quanted && e.unit.is_none()) && !early.contains(i)).map(|(i, _)| *i).collect();
         let mut all: Vec<Id> = think.iter().chain(&towers).chain(self.creatures.keys().filter(|i| !early.contains(i))).copied().collect();
         all.sort_unstable();
+        let ends = self.idle_clip_ends(&all, delta);
         let mut firsts = Vec::new();
         let mut moved = Vec::new();
         for id in all {
@@ -2163,7 +2164,10 @@ impl World {
                 // makes its box before the FSM's requests (`PoseState::pre`)
                 // [R anim13-13568: 'aq' comes before 'an', and the 'bn'
                 // boxes at a request are those of the poses before it].
-                let was = self.idle_anims(id, delta);
+                let was = match ends.get(&id) {
+                    Some(old) => self.idle_after_end(id, old.clone()),
+                    None => self.idle_anims(id, delta),
+                };
                 self.pose_animate(id, delta, was.as_ref());
                 self.zone_quant(id, now);
                 ai::walk_timer(self, id);
@@ -2403,6 +2407,65 @@ impl World {
     }
 
     /// Returns the idle state the quant began with.
+    /// The idle clips that ran past their last frame end in the animation
+    /// system's pass, ahead of every entity's quant: the animator's quant
+    /// (scene 0x1001f190) stops a clip past its last frame (ANM_STOP), and
+    /// the FSM's random idle state starts its next clip with its pick
+    /// (StartAnim 0x4c87b0, one synced draw) right then [O]. The pick is the
+    /// quant's first draw [R fight13-38644: the taxer's idle_rand_03 at
+    /// 14615 ms and idle_rand_02 at 21272 ms come before the first elf's
+    /// behaviour draws; the pick that ends a pose_to_idle blend, at 5290 ms,
+    /// stays at the taxer's place]. Returns the states the clips ended
+    /// from, by unit. [I: the pass runs in id order, at the start of the
+    /// units' quant.]
+    fn idle_clip_ends(&mut self, ids: &[Id], delta: f32) -> std::collections::HashMap<Id, IdleAnim> {
+        let mut out = std::collections::HashMap::new();
+        for &id in ids {
+            let Some(e) = self.ents.get(&id) else { continue };
+            let (Some(anims), Some(u)) = (e.def.idle.as_ref(), e.unit.as_ref()) else { continue };
+            let Some(st) = u.idle.clone() else { continue };
+            if !e.quanted || u.fsm_new || st.pose.is_some() {
+                continue;
+            }
+            let Some(c) = st.clip.and_then(|i| anims.clips.get(i as usize)) else { continue };
+            if !(st.frame < 0.0 || st.frame > c.last as f32) {
+                continue;
+            }
+            let repairing = u.task.as_ref().is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::RepairBuilding);
+            if !idle_standing(e, u, repairing) {
+                continue;
+            }
+            let anims = anims.clone();
+            let mut new = st.clone();
+            new.clip = anims.pick(&mut self.rng).map(|i| i as u8);
+            new.frame = 0.0;
+            if let Some(c) = new.clip.and_then(|i| anims.clips.get(i as usize)) {
+                new.frame = m2_sim::num::st(c.fps as f64 * delta as f64 * c.speed as f64);
+            }
+            if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+                u.idle = Some(new);
+            }
+            out.insert(id, st);
+        }
+        out
+    }
+
+    /// A unit's idle quant after its clip ended in the animation pass: the
+    /// new clip is not stepped again; the unit leaving its idle (a walk
+    /// its behaviour started) drops it as [`Self::idle_anims`] does.
+    fn idle_after_end(&mut self, id: Id, was: IdleAnim) -> Option<IdleAnim> {
+        let e = self.ents.get(&id)?;
+        let u = e.unit.as_ref()?;
+        let repairing = u.task.as_ref().is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::RepairBuilding);
+        let standing = idle_standing(e, u, repairing);
+        let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut())?;
+        u.fsm_new = false;
+        if !standing {
+            u.idle = None;
+        }
+        Some(was)
+    }
+
     pub(crate) fn idle_anims(&mut self, id: Id, delta: f32) -> Option<IdleAnim> {
         let Some(e) = self.ents.get(&id) else { return None };
         let Some(anims) = e.def.idle.clone() else { return None };

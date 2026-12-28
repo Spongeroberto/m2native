@@ -467,6 +467,7 @@ then uid.Quant()
   - If not on a segment and `needTurn`: `RotateStep`.
   - Otherwise `FollowPath`, then check arrival: `cont && arriveRadius > 0.1 && d2(pos.xy, dest) < r^2` (strict).
   - On `IsEnd` or arrival: `anim.stop()` and `Done`. Phase is then 0.
+  - A turn at a CORNER or STOP (`RotateStep`, 0x4bbaf0) that ends inside the quant also sets phase 0, so the next quant arms again without a step and clears repathCount [O]. A blocked step after such a turn escapes with n = 1, `(2, 5)`, not with the count the repath before the turn left [R fight13-38644 7211 ms: the peasant at (46.76, 28.07), repathed at 6931 ms, escapes 1.8 m at its next block, as the game does].
 - **`Rotate`** (0x4bbfe0) targets `normalize(orient - pos)` (fallback (1,0)) and needs `|err| > 1°`.
 - **Heading** (0x4bba00, 0x4bb8b0):
   - The target is the start tangent of `seg+1` when at a CORNER or STOP. Quirk [O]: at `t = 0` of a CORNER segment j > 0 it uses seg j+1.
@@ -1292,6 +1293,7 @@ ghosts; recordings `combat4a/4b-55792.jsonl`) gives [R]:
   - `pose`, `looped`, `random`, `SyncNotifyStart`/`Finish`;
   - up to 5 `AnimName {speed, count, frame i TAG}` entries, each with up to 15 events.
 - **Random pick** (0x4c87b0): synced LCG, `r = ((s>>8) % 100) * 0.01`; the first entry with `r <= cum` wins. `count` is a weight. Without `{random}` the first entry is always used.
+- **When a looped random idle picks:** a clip that ran past its last frame is stopped by its animator's quant (scene 0x1001f190), which the animation system runs before every entity's quant, and the next clip's pick follows right there: the pick is the quant's first draw [O; R fight13-38644: the taxer's idle_rand_03 at 14615 ms and idle_rand_02 at 21272 ms come before the first elf's behaviour draws]. The pick that ends a `pose_to_idle` blend comes at the unit's own place in the quant [R 5290 ms]. Port: `World::idle_clip_ends` at the start of the units' quant, in id order [I: the order of two such picks in one quant].
 - **`StartAnim`** (0x4c8930) calls `Start(tag, START | (pose ? TIME : 0), entry.speed, POSE_FINISHED)`:
   - For pose states, `speed` is the blend duration in seconds (e.g. `pose_to_walk` 0.25 s).
   - For clip states it is the animator speed multiplier.
