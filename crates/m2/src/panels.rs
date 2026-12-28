@@ -106,6 +106,9 @@ pub struct Panels {
     heroes_shown: Vec<ListItem>,
     /// The hero list is slid in (but_entity_index_open toggles it).
     pub index_open: bool,
+    /// ui_modes.xml's per-raw card flags (`b_merchandise` +5 gates
+    /// BUT_merchandise in 0x5da300), loaded on the first card.
+    pub modes: Option<crate::bpanels::UiModes>,
     /// `entity_index_container` shown when the list is in (EntityListPanel
     /// +0x32): sliding out clears it (0x5d0c10), a new hero of the
     /// player's on the all-heroes page sets it (0x5d07b0, event 0x6ad12b);
@@ -554,9 +557,14 @@ impl Panels {
     /// page it has of visitors, merchandise, tenants, else the description
     /// when it has one; a hero (0x572060) the stats. Any other unit gets
     /// no page from the game (0x5d96f0 is not called, the last page stays
-    /// shown); the port shows the stats page [I]. Which building pages
-    /// exist is the port's: units inside, goods sold, tenants [I: the
-    /// game's flags +0x45..+0x47 are set by the page fills].
+    /// shown); the port shows the stats page [I]. A building's pages are
+    /// the flags 0x5da300 sets before (0x5dd790 calls it first): visitors
+    /// +0x45 (an extender, the `building` class, ui_modes `b_visitors`
+    /// byte +7), merchandise +0x46 (Building extender, class,
+    /// `b_merchandise` +5), tenants +0x47 (Building extender, class,
+    /// `b_tenants` +6), whatever the lists hold [O, REA; R r59: a new
+    /// market, nobody inside, opened on visitors, flags 10010110]. The
+    /// port takes the `building` class as having both extenders [I].
     /// An open card (+0x38) keeps the page it shows when the new entity
     /// has it: a hero's text, actions, stats or backpack (0..3), a
     /// building's text or one of its own pages (0, 5..7) [O, REA
@@ -568,10 +576,12 @@ impl Panels {
         let tab = if e.kind == Kind::Unit && e.has_class("taxer") {
             Tab::Taxman
         } else if e.kind != Kind::Unit {
+            let mode = self.modes.as_ref().map(|m| m.of(&e.def.name)).unwrap_or_default();
+            let b = e.has_class("building");
             let has = |t: Tab| match t {
-                Tab::Visitors => w.ents.values().any(|u| u.inside == Some(id)),
-                Tab::Merchandise => Panels::sells(w, id),
-                Tab::Tenants => w.ents.values().any(|u| u.home == Some(id) && u.alive),
+                Tab::Visitors => b && mode.visitors,
+                Tab::Merchandise => b && mode.merchandise,
+                Tab::Tenants => b && mode.tenants,
                 Tab::Text => true,
                 _ => false,
             };
@@ -723,11 +733,16 @@ impl Panels {
         }
         set(card, "card_tab_title", Value::Str(gui.loc.resolve(tab.title()).to_owned()));
         let _ = card;
-        // The merchandise button only for a building that sells goods.
-        let merch = Panels::merchandise(gui, w, id);
+        // BUT_merchandise (0x5da300 [O, REA]): a Building extender (index
+        // 0x4131a0), the `building` class (0x572160) and the raw's
+        // ui_modes `b_merchandise` (byte +5 of 0x40c4e0's record), whatever
+        // the list holds [R r59: a new market's goods page with no rows;
+        // r56: the castle, `b_merchandise` 0, has no button].
+        let merch = Panels::merchandise(&self.menus, w, id);
+        let merch_page = building && e.has_class("building") && self.modes.get_or_insert_with(|| crate::bpanels::UiModes::load(vfs)).of(&raw).merchandise;
         if let Some(card) = win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case("ENTITY_CARD")) {
             if let Some(c) = card.find_mut("BUT_merchandise") {
-                c.props.set("visible", Value::Bool(!merch.is_empty()));
+                c.props.set("visible", Value::Bool(merch_page));
             }
         }
         // perk_LIST beside the portrait (0x5da300: a unit's perks, those
@@ -742,8 +757,11 @@ impl Panels {
         // PANEL_inventory8's `inventory_LIST`: a hero's worn weapon and
         // armour on every page [R r58: `img_sword0`, `img_armor0` for a fresh
         // hero_warrior, pages 0..2].
-        let worn = if hero { Panels::inventory_lists(gui, w, id)[0].clone() } else { Vec::new() };
+        let [worn, bottles, _] = if hero { Panels::inventory_lists(gui, w, id) } else { Default::default() };
         win.fill_list(gui, vfs, "inventory_LIST", &worn, None, None);
+        // PANEL_bottles' `bottles_LIST`: one row per bottle kind with its
+        // count [R r59: a health potion as `img_sell_potion_health`, `1`].
+        win.fill_list(gui, vfs, "bottles_LIST", &bottles, None, None);
         match tab {
             Tab::Stats => Panels::fill_stats(win, gui, vfs, w, id),
             Tab::Backpack => {
@@ -851,20 +869,23 @@ impl Panels {
     }
 
     /// The backpack page (`backpack_LIST`, 0x5da300 → 0x46e260 per
-    /// inventory item): the worn weapon and armour and the bottles. A
-    /// weapon's or armour set's icon is its unit_decour `gui_name`
-    /// (`img_bow0`, `img_leather0` for the hunter's starting kit) [O: data;
-    /// I: that the row uses it], else the shop's `IMG_SELL_*` by group and
-    /// level, `IMG_SELL_POTION_*` for bottles. Bottles of a kind are one row with a count.
+    /// inventory item): neither the worn weapon and armour (they are in
+    /// `inventory_LIST`) nor the bottles (`bottles_LIST`) [R r59: a warrior
+    /// with sword, armour and a health potion has an empty backpack];
+    /// what is left is artefacts, elixirs and enchants [I: none recorded].
     pub fn backpack_rows(gui: &Gui, w: &World, id: Id) -> Vec<ListItem> {
-        let [items, bottles, arts] = Panels::inventory_lists(gui, w, id);
-        items.into_iter().chain(arts).chain(bottles).collect()
+        let [_, _, arts] = Panels::inventory_lists(gui, w, id);
+        arts
     }
 
     /// The selection panel's three inventory lists (0x5d7350 → 0x46e260,
     /// 0x46f2b0): `LIST_items` (the worn weapon and armour), `LIST_bottles`
     /// (bottles, one row per kind with its count) and `LIST_artefacts`
-    /// (artefacts, elixirs, enchants), rows as on the backpack page.
+    /// (artefacts, elixirs, enchants). A weapon's or armour set's icon is
+    /// its unit_decour `gui_name` (`img_bow0`, `img_leather0` for the
+    /// hunter's starting kit) [O: data; R r58: `img_sword0`, `img_armor0`],
+    /// else the shop's `IMG_SELL_*` by group and level; a bottle's is
+    /// `img_sell_potion_health` [R r59] or `img_sell_potion_mana` [I].
     pub fn inventory_lists(gui: &Gui, w: &World, id: Id) -> [Vec<ListItem>; 3] {
         use m2_game::items::{BottleKind, Item};
         let Some(e) = w.ents.get(&id) else { return Default::default() };
@@ -898,7 +919,7 @@ impl Panels {
                     }
                 }
                 Item::Bottle { kind, .. } => {
-                    let icon = if *kind == BottleKind::HealthPotion { "IMG_SELL_POTION_HEALTH" } else { "IMG_SELL_POTION_MANA" };
+                    let icon = if *kind == BottleKind::HealthPotion { "img_sell_potion_health" } else { "img_sell_potion_mana" };
                     match bottles.iter_mut().find(|b| b.0 == icon) {
                         Some(b) => b.1 += 1,
                         None => bottles.push((icon.to_owned(), 1)),
@@ -935,30 +956,22 @@ impl Panels {
         e.fighter.perks.list.iter().filter_map(|p| Panels::first_texture(gui, &[format!("IMG_PERK_{}", p.name)]).map(|t| Panels::icon_row(t, String::new(), format!("perk{{{}}}", p.name)))).collect()
     }
 
-    /// Whether building `id`'s shop sells anything (its merchandise page).
-    pub fn sells(w: &World, id: Id) -> bool {
-        use m2_game::economy::trading::CommodityType as T;
-        let Some(e) = w.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return false };
-        let Some(shop) = w.shops.by_entity(&e.def.name) else { return false };
-        [T::Potions, T::Weapon, T::Armour, T::Elixir, T::Artefact, T::Enchant].into_iter().any(|t| !shop.list(t).is_empty())
-    }
-
-    /// The merchandise page (`merchandise_LIST`, 0x645a40 → 0x46dab0):
-    /// the goods the building's shop sells (potions, weapons, armour,
-    /// elixirs, artefacts, enchants), the icon, `name{..} about{..}` and the
-    /// price.
-    pub fn merchandise(gui: &Gui, w: &World, id: Id) -> Vec<ListItem> {
-        use m2_game::economy::trading::CommodityType as T;
+    /// The merchandise page (`merchandise_LIST`, 0x5da300 → 0x645a40 →
+    /// 0x46dab0) [O, REA]: the inventions of the building's raw (0x479970:
+    /// the invention table's entries whose `building` +0x20 is the raw)
+    /// that IsInvented 0x644570 passes there, each with its icon
+    /// ([`menu_icon`], 0x63d430 with the building), the tag `name{..}
+    /// about{..}` and no text [R r59: a new market lists nothing].
+    pub fn merchandise(menus: &m2_ui::dynamic::Menus, w: &World, id: Id) -> Vec<ListItem> {
         let Some(e) = w.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return Vec::new() };
-        let Some(shop) = w.shops.by_entity(&e.def.name) else { return Vec::new() };
         let mut rows = Vec::new();
-        for t in [T::Potions, T::Weapon, T::Armour, T::Elixir, T::Artefact, T::Enchant] {
-            for c in shop.list(t) {
-                let n = c.marked_name.as_deref().unwrap_or(&c.name);
-                let up = n.to_ascii_uppercase();
-                let Some(icon) = Panels::first_texture(gui, &[format!("IMG_SELL_{up}"), format!("BUT_{up}"), format!("IMG_{up}")]) else { continue };
-                rows.push(Panels::icon_row(icon, format!("{}", c.money() as i64), format!("name{{#{n}_name}} about{{#{n}_desc}}")));
+        for inv in w.invention_db.items.iter().filter(|i| i.building.eq_ignore_ascii_case(&e.def.name)) {
+            if !w.invented_at(id, &inv.name) {
+                continue;
             }
+            let n = &inv.name;
+            let icon = menu_icon(menus, &e.def.name, n);
+            rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{n}_name}} about{{#{n}_desc}}")));
         }
         rows
     }
@@ -1116,7 +1129,7 @@ mod tests {
         let icons = |v: &[ListItem]| v.iter().map(|r| r.vars.iter().find(|(n, _)| n == "obj_icon").map(|(_, v)| format!("{v:?}")).unwrap_or_default()).collect::<Vec<_>>();
         assert_eq!(icons(&Panels::action_rows(&gui, &w, hero))[..2], [r#"Str("IMG_warrior_basic_attack")"#, r#"Str("IMG_warrior_taunt")"#]);
         assert!(Panels::perk_rows(&gui, &w, hero).is_empty());
-        assert!(Panels::merchandise(&gui, &w, guild).is_empty());
+        assert!(Panels::merchandise(&m2_ui::dynamic::Menus::default(), &w, guild).is_empty());
         let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
         win.layout(1280, 725);
         let mut p = Panels::new();
@@ -1125,6 +1138,66 @@ mod tests {
         let list = win.root.find("inventory_LIST").unwrap();
         let tex: Vec<String> = list.children.iter().filter(|c| c.name.starts_with("item")).filter_map(|c| c.find("obj_icon").map(|i| i.props.str("texture").to_string())).collect();
         assert_eq!(tex, ["img_sword0", "img_armor0"]);
+    }
+
+    /// Run r59 (single_01, record_guitree.js, record_actmgr.js): with a
+    /// health potion the warrior's card shows it in `bottles_LIST` as
+    /// `img_sell_potion_health` with the count `1`, and the backpack page
+    /// stays empty; a new market's goods page (BUT_merchandise shown) has
+    /// no rows, as nothing is invented there.
+    #[test]
+    fn install_hero_bottles_and_market_goods_match_run_59() {
+        use m2_game::items::{BottleKind, Item};
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let castle = w.player_castle().unwrap();
+        let at = w.ents[&castle].pos;
+        let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        let b = w.defs.bottles.list.iter().find(|b| b.kind == BottleKind::HealthPotion).unwrap().clone();
+        w.give_item(hero, Item::Bottle { kind: b.kind, name: b.name.clone(), effect: b.effect, cost: b.cost });
+        assert!(Panels::backpack_rows(&gui, &w, hero).is_empty());
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        let mut p = Panels::new();
+        let rows = |win: &m2_ui::Window, list: &str| -> Vec<(String, String)> {
+            let l = win.root.find(list).unwrap();
+            l.children.iter().filter(|c| c.name.starts_with("item")).map(|c| (c.find("obj_icon").map(|i| i.props.str("texture").to_string()).unwrap_or_default(), c.find("obj_text").map(|i| i.props.str("caption").to_string()).unwrap_or_default())).collect()
+        };
+        p.card = Some((hero, Tab::Backpack));
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        assert_eq!(rows(&win, "bottles_LIST"), [("img_sell_potion_health".to_owned(), "1".to_owned())]);
+        assert!(rows(&win, "backpack_LIST").is_empty());
+        let market = w.spawn_building_at("market", m2_sim::loco::V2::new(at.x + 20.0, at.y + 10.0), m2_sim::loco::V2::new(0.0, 1.0), Some(k)).unwrap();
+        assert!(Panels::merchandise(&m2_ui::dynamic::Menus::default(), &w, market).is_empty());
+        p.card = Some((market, Tab::Merchandise));
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        assert!(win.root.find("BUT_merchandise").unwrap().visible());
+        assert!(rows(&win, "merchandise_LIST").is_empty());
+        // The default page is the first flagged one of 5..7 (0x5dd790):
+        // the market, nobody inside, on visitors [R r59]; the castle,
+        // `b_merchandise` 0, on visitors too [R run 44072].
+        p.modes = Some(crate::bpanels::UiModes::load(&vfs));
+        assert!(!w.ents.values().any(|u| u.inside == Some(market)));
+        for b in [market, castle] {
+            p.card = None;
+            p.open_card(&w, b);
+            assert_eq!(p.card, Some((b, Tab::Visitors)), "{}", w.ents[&b].def.name);
+        }
+        assert!(!p.modes.as_ref().unwrap().of(&w.ents[&castle].def.name).merchandise);
+        // An invention done there gives a row with the menu's icon
+        // (0x63d430), no text.
+        let menus = m2_ui::dynamic::Menus::load(&vfs);
+        let inv = w.invention_db.items.iter().find(|i| i.building.eq_ignore_ascii_case("market")).expect("a market invention").name.clone();
+        w.invent_at(market, &inv);
+        let m = Panels::merchandise(&menus, &w, market);
+        assert_eq!(m.len(), 1);
+        let var = |r: &ListItem, k: &str| r.vars.iter().find(|v| v.0 == k).map(|v| v.1.clone());
+        assert_eq!(var(&m[0], "obj_icon"), Some(Value::Str(menu_icon(&menus, "market", &inv))));
+        assert_eq!(var(&m[0], "obj_text"), Some(Value::Str(String::new())));
     }
 
     #[test]
@@ -1345,7 +1418,7 @@ mod tests {
         p.log_event(&gui, &w, &Event::LordCame(hero));
         assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_lord")));
         assert_eq!(p.log.iter().filter(|e| e.key == format!("hero{hero}")).count(), 1);
-        let pack = Panels::backpack_rows(&gui, &w, hero);
+        let pack: Vec<ListItem> = Panels::inventory_lists(&gui, &w, hero).into_iter().flatten().collect();
         assert!(!pack.is_empty());
         for r in &pack {
             let Some((_, Value::Str(icon))) = r.vars.iter().find(|v| v.0 == "obj_icon") else { panic!("{r:?}") };
@@ -1395,7 +1468,7 @@ mod tests {
         p.card = Some((hero, Tab::Backpack));
         p.fill_card(&mut win, &gui, &vfs, &w);
         let list = win.root.find("backpack_LIST").unwrap();
-        assert_eq!(list.children.len(), pack.len());
+        assert_eq!(list.children.iter().filter(|c| c.name.starts_with("item")).count(), Panels::backpack_rows(&gui, &w, hero).len());
         // The stats page's gold rows are a hero's (+0x42, 0x5da300); a
         // taxer gets none there (its page is PANEL_taxing).
         {
