@@ -111,6 +111,8 @@ pub struct LoadScreen {
     rng: u32,
     max_tip: u32,
     size: (i32, i32),
+    /// PANEL_texts sized for `size` ([`LoadScreen::fit_texts`]).
+    fitted: bool,
 }
 
 impl LoadScreen {
@@ -160,7 +162,7 @@ impl LoadScreen {
         }
         // The highest `#Tip<N>` the texts have.
         let max_tip = (1..=200).take_while(|n| gui.loc.get(&format!("#Tip{n}")).is_some()).last().unwrap_or(0);
-        let mut s = LoadScreen { win, list, pic: 0, ready: false, slide_t: 0.0, tip_t: 0.0, rng: seed, max_tip, size };
+        let mut s = LoadScreen { win, list, pic: 0, ready: false, slide_t: 0.0, tip_t: 0.0, rng: seed, max_tip, size, fitted: false };
         if s.list.shuffle && !s.list.pictures.is_empty() {
             s.pic = (s.next() as usize) % s.list.pictures.len();
         }
@@ -228,6 +230,7 @@ impl LoadScreen {
 
     pub fn resize(&mut self, w: i32, h: i32) {
         self.size = (w, h);
+        self.fitted = false;
         self.win.layout(w, h);
     }
 
@@ -238,7 +241,60 @@ impl LoadScreen {
         self.ready && ev.iter().any(|e| matches!(e, UiEvent::Message { action: Some(a), message, .. } if a == "StartGameProcess" && message.eq_ignore_ascii_case("MT_MOUSELCLICK")))
     }
 
+    /// The texts panel's size (0x4083e0 for a `.mi`, 0x4089e3..0x408bd7)
+    /// [O, REA assembly]: `mission_description` (a ScrollText) is given
+    /// widths from 500 up in steps of 10, while below the screen's width
+    /// less 100, until its text (0x794950 -> 0x7c6250, after the layout
+    /// vcall +0x38) is less tall than the screen's height less 300; then
+    /// PANEL_texts takes that width and the text's height, and shows when
+    /// there is a description and the height is above 0. The game laid
+    /// 24_dark_mage's briefing at 1280x725 in 570 x 411 [R lords13-6436].
+    pub fn fit_texts(&mut self, gui: &mut Gui, vfs: &Vfs) {
+        self.fitted = true;
+        let (sw, sh) = self.size;
+        let Some(desc) = self.win.root.find("mission_description").cloned() else { return };
+        // The caption may sit on the ScrollText's label.
+        let label = desc.children.iter().find(|c| c.name.eq_ignore_ascii_case("label") && !c.props.str("caption").is_empty()).cloned().unwrap_or_else(|| desc.clone());
+        gui.caption_height(vfs, &label);
+        let inset = desc.frame.w - label.client.w;
+        let bw = gui.skin.defaults.get("SCROLLBAR").and_then(|d| d.get("width")).map_or(20, m2_ui::Value::as_int);
+        let bar = desc.props.bool_or("scroll_bar_visible", true);
+        let box_h = label.client.h;
+        // 0x795d10: the label narrowed by the bar when the text overflows.
+        let height = |w: i32| {
+            let cw = w - inset;
+            let narrow = if bar { gui.text_height_in(&label, cw - bw) } else { 0 };
+            if bar && narrow > box_h { narrow } else { gui.text_height_in(&label, cw) }
+        };
+        let (mut w, mut h) = (500, 0);
+        if sw - 100 > 500 {
+            loop {
+                h = height(w);
+                if h < sh - 300 {
+                    break;
+                }
+                w += 10;
+                if w >= sw - 100 {
+                    break;
+                }
+            }
+        }
+        let shown = !label.props.str("caption").is_empty() && h > 0;
+        if let Some(c) = self.win.root.find_mut("mission_description") {
+            c.props.set("width", Value::Int(w));
+        }
+        if let Some(c) = self.win.root.find_mut("PANEL_texts") {
+            c.props.set("width", Value::Int(w));
+            c.props.set("height", Value::Int(h));
+            c.props.set("visible", Value::Bool(shown));
+        }
+        self.win.layout(sw, sh);
+    }
+
     pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs) -> DrawList {
+        if !self.fitted {
+            self.fit_texts(gui, vfs);
+        }
         let (w, h) = self.size;
         let mut list = DrawList::default();
         if let Some(p) = self.list.pictures.get(self.pic).cloned() {
@@ -360,9 +416,17 @@ mod tests {
         assert_eq!(label.len(), 1472);
         assert!(label.contains("One Evening on the Edge of the Desert"), "{label}");
         assert!(label.ends_with("surrounded by minotaurs...</font></block>") || label.contains("surrounded by minotaurs..."), "{label}");
-        // Not compared: the text panel's frame (the game's PANEL_texts frame
-        // (650, 127, 570, 411) against the layout's 520 x 485; sized at
-        // run time [U]).
+        // The texts panel fitted to the screen (0x4083e0): the game gave
+        // PANEL_texts 570 x 411 [R lords13-6436]; the port's text of this
+        // briefing is shorter (395 px at the width where the game's is
+        // 411), so the first width tried, 500, already fits: 500 x 417.
+        let mut gui = gui;
+        s.fit_texts(&mut gui, &vfs);
+        let pt = s.win.root.find("PANEL_texts").unwrap();
+        let (w, h) = (pt.props.int("width"), pt.props.int("height"));
+        assert!(h > 0 && h < 725 - 300 && pt.visible(), "{w} x {h}");
+        assert_eq!(s.win.root.find("mission_description").unwrap().props.int("width"), w);
+        assert_eq!((w, h), (500, 417));
         assert!(s.win.root.find("but_start").unwrap().visible());
         assert!(!s.win.root.find("progress").unwrap().visible());
     }
