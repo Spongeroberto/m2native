@@ -76,7 +76,11 @@ use super::{fight, fog, Ent, Id, World};
 /// [`m2_game::economy::kingdom::Kingdom::sync_hud_caps`]), so a loaded game
 /// keeps the player's minimums; a save below 45 counts a kingdom as synced
 /// when its minimums differ from the mission's.
-pub const STATE_VERSION: u32 = 45;
+/// 46: then the day of the event log's last low-treasury row
+/// (`World::treasury_row_day`, whose check draws `xRnd::std`); a save
+/// below 46 starts it at 0, as a new game does (the panel, which kept it
+/// before, started at 0 on every load).
+pub const STATE_VERSION: u32 = 46;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -327,7 +331,8 @@ impl World {
         let bytes = postcard::to_extend(&self.creatures, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.mission.day_waits(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let caps: Vec<bool> = self.kingdoms.list.iter().map(|k| k.caps_synced).collect();
-        postcard::to_extend(&caps, bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&caps, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        postcard::to_extend(&self.treasury_row_day, bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -384,10 +389,18 @@ impl World {
         };
         // The kingdoms' HUD caps syncs (45; likewise under an older grid's
         // version).
-        let caps: Option<Vec<bool>> = if s.version >= 45 || s.version >= 36 && !rest.is_empty() {
-            Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state caps: {e}"))?)
+        let (caps, rest): (Option<Vec<bool>>, &[u8]) = if s.version >= 45 || s.version >= 36 && !rest.is_empty() {
+            let (c, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state caps: {e}"))?;
+            (Some(c), rest)
         } else {
-            None
+            (None, rest)
+        };
+        // The last low-treasury row's day (46; likewise under an older
+        // grid's version). Older saves start it at 0.
+        let treasury_row_day: i32 = if s.version >= 46 || s.version >= 36 && !rest.is_empty() {
+            postcard::from_bytes(rest).map_err(|e| anyhow!("save state treasury day: {e}"))?
+        } else {
+            0
         };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
@@ -420,6 +433,7 @@ impl World {
         }
         self.player = s.player;
         self.days = s.days;
+        self.treasury_row_day = treasury_row_day;
         self.locals = s.locals;
         self.finder = s.finder;
         self.war = s.war;

@@ -23,11 +23,10 @@ use crate::world::{Event, Id, Kind, World};
 /// EventLogPanel settings (`/set/ui_event_log_panel.set`).
 pub const LOG_FADE_MS: i64 = 15_000;
 pub const LOG_MAX: usize = 5;
-/// `min_catle_money`, `treasure_day`, `attack_day` of the same file: a
-/// treasury at or under 400 gets a row at most every 5 days, the castle
-/// under attack once a day (0x5cc910).
-pub const LOG_MIN_CASTLE_MONEY: f32 = 400.0;
-pub const LOG_TREASURE_DAYS: i32 = 5;
+/// `min_catle_money`, `treasure_day` (kept by the world, which makes the
+/// treasury row's draw), `attack_day` of the same file: the castle under
+/// attack once a day (0x5cc910).
+pub use crate::world::{LOG_MIN_CASTLE_MONEY, LOG_TREASURE_DAYS};
 pub const LOG_ATTACK_DAYS: i32 = 1;
 /// EntityListPanel `speed_up` / `speed_down` in px/s
 /// (`/set/ui_entity_list_panel.set`; ctor default 500.0, 0x5d15c0) [O].
@@ -127,9 +126,8 @@ pub struct Panels {
     /// The building menus (`interface/dynamic/menu`), for the research
     /// row's icon (0x63d430); the HUD's copy.
     pub menus: std::sync::Arc<m2_ui::dynamic::Menus>,
-    /// The day of the last low-treasury row and of the last castle-attacked
-    /// row (EventLogPanel +0x4c / +0x54).
-    pub log_treasure_day: i32,
+    /// The day of the last castle-attacked row (EventLogPanel +0x54; the
+    /// treasury row's +0x4c is the world's `treasury_row_day`).
     pub log_attack_day: i32,
     log_shown: Vec<(String, Option<String>)>,
     /// The entity card: whose, and its tab.
@@ -366,16 +364,11 @@ impl Panels {
                 self.log_attack_day = day;
                 entry("castle".into(), gui.loc.resolve("#ui_Log_castle").to_owned(), image_of(gui, &x.def.name), Some(*target), None)
             }
-            // 0x5cc510 on a new day past `treasure_day` since the last: a
-            // treasury at or under `min_catle_money` gets the row, with its
-            // advisor line (below).
-            Event::NewDay(day) => {
-                if *day <= self.log_treasure_day + LOG_TREASURE_DAYS || w.treasury(w.player) > LOG_MIN_CASTLE_MONEY {
-                    return;
-                }
-                let Some(castle) = w.ents.values().find(|e| e.alive && mine(e.kingdom) && e.has_class("castle")) else { return };
-                self.log_treasure_day = *day;
-                entry("treasure".into(), gui.loc.resolve("#ui_Log_treasure").to_owned(), image_of(gui, &castle.def.name), Some(castle.id), None)
+            // 0x5cc510's row, decided and drawn by the world
+            // (`World::treasury_row`); shown here with its advisor line.
+            Event::TreasuryLow { castle, .. } => {
+                let Some(x) = w.ents.get(castle) else { return };
+                entry("treasure".into(), gui.loc.resolve("#ui_Log_treasure").to_owned(), image_of(gui, &x.def.name), Some(*castle), None)
             }
             _ => return,
         };
@@ -398,16 +391,7 @@ impl Panels {
             Event::Quest { state: Some(true), .. } => Some("#QuestComp_Adviser_text1"),
             Event::Hit { .. } => Some("#PalaceSiege_Adviser_ask"),
             Event::LordCame(_) => Some("#LordCame_Adviser_ask"),
-            // The treasury row's line: 0x5cc510 steps xRnd::std (`s = s *
-            // 0x7ff8a3ed + 0x2aa01d31`) and takes `#TreasuryEmplty_Adviser_ask`
-            // when bit 8 of the new state is set, else `#MoreTaxes_Adviser_ask`
-            // [O, REA kai-decomp 0x5cc510]; r60-40840 drew the first [R,
-            // record_bldrows.js]. The port reads the world's next `rng_std`
-            // state without stepping it, so the world's own draws stay as
-            // they were [I: the game's stream moves on by one].
-            Event::NewDay(_) => {
-                Some(if w.rng_std.state.wrapping_mul(0x7FF8_A3ED).wrapping_add(0x2AA0_1D31) & 0x100 != 0 { "#TreasuryEmplty_Adviser_ask" } else { "#MoreTaxes_Adviser_ask" })
-            }
+            Event::TreasuryLow { advisor, .. } => Some(*advisor),
             // A hero's death row [R run 35128 and r60-40840].
             Event::Died(id) if w.ents.get(id).is_some_and(|x| x.kind == Kind::Unit) => Some("#Death_iorSound_ask"),
             _ => None,
@@ -1367,15 +1351,9 @@ mod tests {
         // The real row's text [R run 17976, record_guitree.js on `event_text`].
         assert_eq!(p.log.iter().find(|e| e.key == "castle").unwrap().text, "<font face=\"minion_med_caption_c\">Your palace is under attack!</font>");
         assert!(p.log.len() > n || p.log.len() == LOG_MAX);
-        let low = w.treasury(w.player) <= LOG_MIN_CASTLE_MONEY;
-        p.log_event(&gui, &w, &Event::NewDay(6));
-        assert_eq!(p.log.iter().any(|e| e.key == "treasure"), low);
-        if low {
-            // 0x5cc510's line: bit 8 of xRnd::std's next state [O].
-            let next = w.rng_std.state.wrapping_mul(0x7FF8_A3ED).wrapping_add(0x2AA0_1D31);
-            let want = if next & 0x100 != 0 { "#TreasuryEmplty_Adviser_ask" } else { "#MoreTaxes_Adviser_ask" };
-            assert_eq!(p.voices.last().map(String::as_str), Some(want));
-        }
+        p.log_event(&gui, &w, &Event::TreasuryLow { castle, advisor: "#MoreTaxes_Adviser_ask" });
+        assert!(p.log.iter().any(|e| e.key == "treasure" && e.target == Some(castle)));
+        assert_eq!(p.voices.last().map(String::as_str), Some("#MoreTaxes_Adviser_ask"));
         // A hero's backpack and actions pages have the shop's icons.
         let k = w.player.unwrap();
         let at = w.ents[&castle].pos;

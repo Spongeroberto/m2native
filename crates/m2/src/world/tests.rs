@@ -5378,3 +5378,57 @@ fn fight_clips_box_as_the_game_13_fight13() {
     }
     assert!(all > 15000, "{all} boxes");
 }
+
+/// The event log's low-treasury row (0x5cc510) is decided by the world,
+/// which makes its `xRnd::std` draw: a headless world and a windowed one
+/// (the panel showing the row) step `rng_std` alike, once, and pick the
+/// advisor line from bit 8 of the new state [O]; at most every
+/// `treasure_day` days. The day is saved (STATE_VERSION 46); a save below
+/// 46 starts it at 0.
+#[test]
+fn install_treasury_row_steps_xrnd_std_in_every_mode() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let mut w = World::load(vfs.clone(), "map/campaign_01/13_giant_ogre", 0.0, 1).expect("13_giant_ogre loads");
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let gold = w.treasury(Some(k));
+    w.kingdoms.list[k].add(Treasure::Money, -gold).unwrap();
+    let bytes = w.state().expect("save");
+    let mut headless = World::restore(vfs.clone(), 0.0, &bytes).expect("load");
+    let mut windowed = World::restore(vfs.clone(), 0.0, &bytes).expect("load");
+    let before = headless.rng_std;
+    let want = {
+        let mut r = before;
+        if r.next_raw() & 0x100 != 0 { "#TreasuryEmplty_Adviser_ask" } else { "#MoreTaxes_Adviser_ask" }
+    };
+    for w in [&mut headless, &mut windowed] {
+        w.events.clear();
+        w.treasury_row(LOG_TREASURE_DAYS + 1);
+    }
+    // The windowed game's panel only shows it.
+    let gui = m2_ui::Gui::load(&vfs).unwrap();
+    let mut p = crate::panels::Panels::default();
+    for ev in std::mem::take(&mut windowed.events) {
+        p.log_event(&gui, &windowed, &ev);
+    }
+    assert!(p.log.iter().any(|e| e.key == "treasure"));
+    assert_eq!(p.voices.last().map(String::as_str), Some(want));
+    assert!(headless.events.iter().any(|e| matches!(e, Event::TreasuryLow { advisor, .. } if *advisor == want)));
+    let mut stepped = before;
+    stepped.next_raw();
+    assert_eq!((headless.rng_std, windowed.rng_std), (stepped, stepped));
+    // Not again within `treasure_day` days.
+    headless.events.clear();
+    headless.treasury_row(LOG_TREASURE_DAYS + 2);
+    assert!(headless.events.is_empty());
+    assert_eq!(headless.rng_std, stepped);
+    // Saved; a v45 save (no trailing day) starts at 0.
+    let b = World::restore(vfs.clone(), 0.0, &headless.state().expect("save")).expect("load");
+    assert_eq!(b.treasury_row_day, LOG_TREASURE_DAYS + 1);
+    let mut v45 = headless.state().expect("save");
+    assert_eq!(v45[0], 46);
+    v45[0] = 45;
+    v45.pop();
+    assert_eq!(World::restore(vfs, 0.0, &v45).expect("load v45").treasury_row_day, 0);
+}
