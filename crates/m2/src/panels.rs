@@ -731,7 +731,7 @@ impl Panels {
         // ui_modes `b_merchandise` (byte +5 of 0x40c4e0's record), whatever
         // the list holds [R r59: a new market's goods page with no rows;
         // r56: the castle, `b_merchandise` 0, has no button].
-        let merch = Panels::merchandise(gui, w, id);
+        let merch = Panels::merchandise(&self.menus, w, id);
         let merch_page = building && e.has_class("building") && self.modes.get_or_insert_with(|| crate::bpanels::UiModes::load(vfs)).of(&raw).merchandise;
         if let Some(card) = win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case("ENTITY_CARD")) {
             if let Some(c) = card.find_mut("BUT_merchandise") {
@@ -961,10 +961,9 @@ impl Panels {
     /// 0x46dab0) [O, REA]: the inventions of the building's raw (0x479970:
     /// the invention table's entries whose `building` +0x20 is the raw)
     /// that IsInvented 0x644570 passes there, each with its icon
-    /// (0x63d430), the tag `name{..} about{..}` and no text [R r59: a new
-    /// market lists nothing]. The icon is looked up by name [I: 0x63d430
-    /// not read].
-    pub fn merchandise(gui: &Gui, w: &World, id: Id) -> Vec<ListItem> {
+    /// ([`menu_icon`], 0x63d430 with the building), the tag `name{..}
+    /// about{..}` and no text [R r59: a new market lists nothing].
+    pub fn merchandise(menus: &m2_ui::dynamic::Menus, w: &World, id: Id) -> Vec<ListItem> {
         let Some(e) = w.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return Vec::new() };
         let mut rows = Vec::new();
         for inv in w.invention_db.items.iter().filter(|i| i.building.eq_ignore_ascii_case(&e.def.name)) {
@@ -972,8 +971,7 @@ impl Panels {
                 continue;
             }
             let n = &inv.name;
-            let up = n.to_ascii_uppercase();
-            let icon = Panels::first_texture(gui, &[format!("IMG_SELL_{up}"), format!("BUT_{up}"), format!("IMG_{up}")]).unwrap_or_default();
+            let icon = menu_icon(menus, &e.def.name, n);
             rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{n}_name}} about{{#{n}_desc}}")));
         }
         rows
@@ -1132,7 +1130,7 @@ mod tests {
         let icons = |v: &[ListItem]| v.iter().map(|r| r.vars.iter().find(|(n, _)| n == "obj_icon").map(|(_, v)| format!("{v:?}")).unwrap_or_default()).collect::<Vec<_>>();
         assert_eq!(icons(&Panels::action_rows(&gui, &w, hero))[..2], [r#"Str("IMG_warrior_basic_attack")"#, r#"Str("IMG_warrior_taunt")"#]);
         assert!(Panels::perk_rows(&gui, &w, hero).is_empty());
-        assert!(Panels::merchandise(&gui, &w, guild).is_empty());
+        assert!(Panels::merchandise(&m2_ui::dynamic::Menus::default(), &w, guild).is_empty());
         let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
         win.layout(1280, 725);
         let mut p = Panels::new();
@@ -1175,11 +1173,21 @@ mod tests {
         assert_eq!(rows(&win, "bottles_LIST"), [("img_sell_potion_health".to_owned(), "1".to_owned())]);
         assert!(rows(&win, "backpack_LIST").is_empty());
         let market = w.spawn_building_at("market", m2_sim::loco::V2::new(at.x + 20.0, at.y + 10.0), m2_sim::loco::V2::new(0.0, 1.0), Some(k)).unwrap();
-        assert!(Panels::merchandise(&gui, &w, market).is_empty());
+        assert!(Panels::merchandise(&m2_ui::dynamic::Menus::default(), &w, market).is_empty());
         p.card = Some((market, Tab::Merchandise));
         p.fill_card(&mut win, &gui, &vfs, &w);
         assert!(win.root.find("BUT_merchandise").unwrap().visible());
         assert!(rows(&win, "merchandise_LIST").is_empty());
+        // An invention done there gives a row with the menu's icon
+        // (0x63d430), no text.
+        let menus = m2_ui::dynamic::Menus::load(&vfs);
+        let inv = w.invention_db.items.iter().find(|i| i.building.eq_ignore_ascii_case("market")).expect("a market invention").name.clone();
+        w.invent_at(market, &inv);
+        let m = Panels::merchandise(&menus, &w, market);
+        assert_eq!(m.len(), 1);
+        let var = |r: &ListItem, k: &str| r.vars.iter().find(|v| v.0 == k).map(|v| v.1.clone());
+        assert_eq!(var(&m[0], "obj_icon"), Some(Value::Str(menu_icon(&menus, "market", &inv))));
+        assert_eq!(var(&m[0], "obj_text"), Some(Value::Str(String::new())));
     }
 
     #[test]
