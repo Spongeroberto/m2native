@@ -108,7 +108,7 @@ pub struct Panels {
     pub index_open: bool,
     /// ui_modes.xml's per-raw card flags (`b_merchandise` +5 gates
     /// BUT_merchandise in 0x5da300), loaded on the first card.
-    modes: Option<crate::bpanels::UiModes>,
+    pub modes: Option<crate::bpanels::UiModes>,
     /// `entity_index_container` shown when the list is in (EntityListPanel
     /// +0x32): sliding out clears it (0x5d0c10), a new hero of the
     /// player's on the all-heroes page sets it (0x5d07b0, event 0x6ad12b);
@@ -557,9 +557,14 @@ impl Panels {
     /// page it has of visitors, merchandise, tenants, else the description
     /// when it has one; a hero (0x572060) the stats. Any other unit gets
     /// no page from the game (0x5d96f0 is not called, the last page stays
-    /// shown); the port shows the stats page [I]. Which building pages
-    /// exist is the port's: units inside, goods sold, tenants [I: the
-    /// game's flags +0x45..+0x47 are set by the page fills].
+    /// shown); the port shows the stats page [I]. A building's pages are
+    /// the flags 0x5da300 sets before (0x5dd790 calls it first): visitors
+    /// +0x45 (an extender, the `building` class, ui_modes `b_visitors`
+    /// byte +7), merchandise +0x46 (Building extender, class,
+    /// `b_merchandise` +5), tenants +0x47 (Building extender, class,
+    /// `b_tenants` +6), whatever the lists hold [O, REA; R r59: a new
+    /// market, nobody inside, opened on visitors, flags 10010110]. The
+    /// port takes the `building` class as having both extenders [I].
     /// An open card (+0x38) keeps the page it shows when the new entity
     /// has it: a hero's text, actions, stats or backpack (0..3), a
     /// building's text or one of its own pages (0, 5..7) [O, REA
@@ -571,10 +576,12 @@ impl Panels {
         let tab = if e.kind == Kind::Unit && e.has_class("taxer") {
             Tab::Taxman
         } else if e.kind != Kind::Unit {
+            let mode = self.modes.as_ref().map(|m| m.of(&e.def.name)).unwrap_or_default();
+            let b = e.has_class("building");
             let has = |t: Tab| match t {
-                Tab::Visitors => w.ents.values().any(|u| u.inside == Some(id)),
-                Tab::Merchandise => Panels::sells(w, id),
-                Tab::Tenants => w.ents.values().any(|u| u.home == Some(id) && u.alive),
+                Tab::Visitors => b && mode.visitors,
+                Tab::Merchandise => b && mode.merchandise,
+                Tab::Tenants => b && mode.tenants,
                 Tab::Text => true,
                 _ => false,
             };
@@ -949,14 +956,6 @@ impl Panels {
         e.fighter.perks.list.iter().filter_map(|p| Panels::first_texture(gui, &[format!("IMG_PERK_{}", p.name)]).map(|t| Panels::icon_row(t, String::new(), format!("perk{{{}}}", p.name)))).collect()
     }
 
-    /// Whether building `id`'s shop sells anything (its merchandise page).
-    pub fn sells(w: &World, id: Id) -> bool {
-        use m2_game::economy::trading::CommodityType as T;
-        let Some(e) = w.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return false };
-        let Some(shop) = w.shops.by_entity(&e.def.name) else { return false };
-        [T::Potions, T::Weapon, T::Armour, T::Elixir, T::Artefact, T::Enchant].into_iter().any(|t| !shop.list(t).is_empty())
-    }
-
     /// The merchandise page (`merchandise_LIST`, 0x5da300 → 0x645a40 →
     /// 0x46dab0) [O, REA]: the inventions of the building's raw (0x479970:
     /// the invention table's entries whose `building` +0x20 is the raw)
@@ -1178,6 +1177,17 @@ mod tests {
         p.fill_card(&mut win, &gui, &vfs, &w);
         assert!(win.root.find("BUT_merchandise").unwrap().visible());
         assert!(rows(&win, "merchandise_LIST").is_empty());
+        // The default page is the first flagged one of 5..7 (0x5dd790):
+        // the market, nobody inside, on visitors [R r59]; the castle,
+        // `b_merchandise` 0, on visitors too [R run 44072].
+        p.modes = Some(crate::bpanels::UiModes::load(&vfs));
+        assert!(!w.ents.values().any(|u| u.inside == Some(market)));
+        for b in [market, castle] {
+            p.card = None;
+            p.open_card(&w, b);
+            assert_eq!(p.card, Some((b, Tab::Visitors)), "{}", w.ents[&b].def.name);
+        }
+        assert!(!p.modes.as_ref().unwrap().of(&w.ents[&castle].def.name).merchandise);
         // An invention done there gives a row with the menu's icon
         // (0x63d430), no text.
         let menus = m2_ui::dynamic::Menus::load(&vfs);

@@ -419,6 +419,7 @@ impl Hud {
         win.layout(w, h);
         let mut hud = Hud { user_paused: false, speed_zero: false, win, chat: Default::default(), waiting: Default::default(), hovered: None, hovered_site: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: None, spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() };
         hud.panels.menus = std::sync::Arc::new(hud.menus.clone());
+        hud.panels.modes = Some(crate::bpanels::UiModes::load(vfs));
         Ok(hud)
     }
 
