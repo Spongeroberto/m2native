@@ -4997,6 +4997,50 @@ fn install_tutorial_hire_and_research_times_as_run_45() {
 /// 0x100ca1a0 BeginSpeed(S, 20)) the behaviour re-arms with k = the ramp's
 /// target, `eQuantControl::Speed` (scene.dll 0x100c9af0), not the ramped
 /// quant speed [O]; at speed 4 that is 400 ms [R r46b-24824].
+/// The castle guard's GuardTask goes round the same three points lap after
+/// lap, waiting 2 s at each (0x527820, 0x5276d0) [O]. In r50 (13_giant_ogre)
+/// the first guard_veteran's walks went to (58.04, 41.24), (32.92, 55.97),
+/// (32.92, 26.53) and again to the same three, 2 s apart from each arrival;
+/// the second one's alike [R]. The port's ring and direction are its own
+/// draws (the synced random state differs).
+#[test]
+fn install_castle_guard_patrol_goes_round_its_points() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/13_giant_ogre", 0.0, 1).expect("13_giant_ogre loads");
+    let mut starts: Vec<(i64, V2)> = Vec::new();
+    let mut ends: Vec<i64> = Vec::new();
+    let mut was: Option<bool> = None;
+    let mut guard = None;
+    while w.now() < 90_000 {
+        while !w.script.boxes.is_empty() {
+            w.command(&Command::CloseMessage);
+        }
+        w.quant(TICK_MS);
+        let g = *guard.get_or_insert_with(|| w.ents.values().find(|e| e.def.name == "guard_veteran").map(|e| e.id).expect("the castle's guard"));
+        let e = &w.ents[&g];
+        let Some(super::ai::Body::Patrol { route, i, walk, .. }) = e.unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| &t.body) else { continue };
+        let walking = walk.is_some();
+        if was != Some(walking) {
+            if walking {
+                let p = route[*i % route.len()];
+                starts.push((w.now(), V2::new(p.0, p.1)));
+            } else if was.is_some() {
+                ends.push(w.now());
+            }
+            was = Some(walking);
+        }
+    }
+    assert!(starts.len() >= 6, "{starts:?}");
+    for k in 3..starts.len() {
+        assert!((starts[k].1.x - starts[k - 3].1.x).abs() < 1e-3 && (starts[k].1.y - starts[k - 3].1.y).abs() < 1e-3, "lap points differ: {starts:?}");
+    }
+    for (k, end) in ends.iter().enumerate() {
+        if let Some(next) = starts.get(k + 1) {
+            assert_eq!(next.0 - end, 2000, "the wait at a point");
+        }
+    }
+}
+
 #[test]
 fn install_behaviour_delay_uses_the_speed_ramps_target() {
     let Some(vfs) = m2_game::install::vfs() else { return };

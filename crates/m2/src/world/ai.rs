@@ -1622,9 +1622,16 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 }
             } else if *until != 0 && now < *until {
                 Status::Working
-            } else if *i >= route.len() {
+            } else if route.is_empty() {
                 Status::Done
             } else {
+                // GuardTask goes round its points for good: the next walk
+                // (0x5276d0) wraps the index to 0 after the last point, and
+                // Process 0x527820 ends only on a failed walk [O]; r50's
+                // castle guards walked the same three points lap after lap [R].
+                if *i >= route.len() {
+                    *i = 0;
+                }
                 let mut wk = WalkTask::new(WalkParams::to(route[*i]));
                 with_mover(w, id, |mv, _| wk.on_start(mv));
                 *walk = Some(wk);

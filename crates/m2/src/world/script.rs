@@ -989,8 +989,14 @@ impl MissionWorld for Adapter<'_> {
         LONG_DAY as f64
     }
 
+    /// The new-day events so far: SC_Counter `{type days}` (0x707a40 →
+    /// 0x7079a0) is a DaysScriptCounter that adds one on each new-day event
+    /// 0x6ad085 (0x707460) [O], so a day lasts the days counter's
+    /// `trunc(L*1000)` plus the firing quant's overshoot and one quant, not a
+    /// plain 45 s (08_exp_03's day-9 tavern at 408.42 s on the game's 250 ms
+    /// quants at speed 4, r49c) [R].
     fn day(&self) -> i64 {
-        (self.w.now() as f64 / (LONG_DAY as f64 * 1000.0)) as i64
+        self.w.days.day as i64
     }
 
     /// The days counter's deadline (0x677a90 sends 0x6ad085 there), or a

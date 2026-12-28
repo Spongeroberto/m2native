@@ -58,7 +58,7 @@ pub trait MissionWorld {
     fn random(&mut self, n: u32) -> u32;
     /// Length of a game day in seconds (`m2LongDay`).
     fn day_seconds(&self) -> f64;
-    /// The current game day (for `Counter {type days}`).
+    /// The new-day events (0x6ad085) so far (for `Counter {type days}`).
     fn day(&self) -> i64;
     /// Game time (ms) of the next new-day event (0x6ad085) after `now`.
     /// By default the next multiple of the day length.
