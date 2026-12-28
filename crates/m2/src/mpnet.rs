@@ -634,6 +634,15 @@ impl MpNet {
         }
     }
 
+    /// Host: whether every other player still in the game has taken tick
+    /// `t` to run (true when not hosting a running game).
+    pub fn players_reached(&self, t: u32) -> bool {
+        match &self.session {
+            Some(s) if s.is_host() && s.state() == &State::Running => s.players_taken().is_some_and(|x| x >= t),
+            _ => true,
+        }
+    }
+
     /// Host: the players lagging behind (the game does not wait for them).
     pub fn waiting_for(&self) -> Vec<String> {
         let Some(s) = &self.session else { return Vec::new() };
