@@ -236,20 +236,35 @@ impl Panels {
                     // carries the header colour): "Hero is dead:" then "Sir
                     // Robin Knightly Warrior" [R run 11, record_guitree.js "graveyard"
                     // on `event_text`; the builder in 0x5ccca0 is not
-                    // traced, I].
-                    let hero = x.fighter.rpg.as_ref().is_some_and(|r| r.hero);
-                    let name = if hero { format!("{} {name}", crate::bpanels::hero_name(gui, w, *id, &x.def.name)) } else { name };
+                    // traced, I]. Only heroes get one (0x6ad137, the hero
+                    // death): in run r60-40840 (single_01) some 40 deaths of
+                    // the player's guards, peasants and taxers added no row,
+                    // the two heroes' deaths one each [R, record_bldrows.js
+                    // on 0x5cf930 and record_death.js].
+                    if !x.fighter.rpg.as_ref().is_some_and(|r| r.hero) {
+                        return;
+                    }
+                    let name = format!("{} {name}", crate::bpanels::hero_name(gui, w, *id, &x.def.name));
                     entry(format!("death{id}"), block("#ui_Log_death", &name), image_of(gui, &x.def.name), None, Some((x.pos.x, x.pos.y)))
                 } else {
                     // EventLogDestroyEntity: the advisor's line by class.
-                    let key = if x.has_class("temple") {
-                        "#TempleDestroyed_Adviser_text1"
+                    // A guild's and a temple's name the building after a
+                    // space: `#GuildDestroyed_Adviser_text1 <block>` +
+                    // `#<raw>_name` + `</block>` (0x5ccca0 at 0x5cea38 and
+                    // 0x5ce6eb, row add 0x5cfb10) [O, REA decompile]; run
+                    // r60-40840 gave `#GuildDestroyed_Adviser_text1
+                    // <block>#guild_rogue_name</block>` and, for the market,
+                    // the bare `#BuildingDestroyed_Adviser_text1`, no advisor
+                    // line [R, record_bldrows.js `logrow` on 0x5cbd00].
+                    let named = |key: &str| format!("{} <block>{}</block>", gui.loc.resolve(key), gui.loc.get(&format!("#{}_name", x.def.name)).unwrap_or(""));
+                    let text = if x.has_class("temple") {
+                        named("#TempleDestroyed_Adviser_text1")
                     } else if x.has_class("guild") {
-                        "#GuildDestroyed_Adviser_text1"
+                        named("#GuildDestroyed_Adviser_text1")
                     } else {
-                        "#BuildingDestroyed_Adviser_text1"
+                        gui.loc.resolve("#BuildingDestroyed_Adviser_text1").to_owned()
                     };
-                    entry(format!("destroyed{id}"), gui.loc.resolve(key).to_owned(), image_of(gui, &x.def.name), None, Some((x.pos.x, x.pos.y)))
+                    entry(format!("destroyed{id}"), text, image_of(gui, &x.def.name), None, Some((x.pos.x, x.pos.y)))
                 }
             }
             Event::Built(id) => {
@@ -373,8 +388,8 @@ impl Panels {
         // `#NewQuest_Adviser_text1`, a finished one `#QuestComp_Adviser_text1`
         // (0x8a1c8c), a failed one none (an empty string, 0x751e50), the
         // castle under attack `#PalaceSiege_Adviser_ask` [R run 35128], a
-        // lord `#LordCame_Adviser_ask`. Deaths, research, gold and the
-        // treasury's random line are left out [I].
+        // lord `#LordCame_Adviser_ask`, a hero's death `#Death_iorSound_ask`.
+        // Research, gold and the treasury's random line are left out [I].
         let advisor = match ev {
             Event::Built(id) => w.ents.get(id).map(|x| match x.upgrade {
                 Some(u) if u > 0 && x.has_class("castle") => "#UpPalace_Adviser_ask",
@@ -385,6 +400,8 @@ impl Panels {
             Event::Quest { state: Some(true), .. } => Some("#QuestComp_Adviser_text1"),
             Event::Hit { .. } => Some("#PalaceSiege_Adviser_ask"),
             Event::LordCame(_) => Some("#LordCame_Adviser_ask"),
+            // A hero's death row [R run 35128 and r60-40840].
+            Event::Died(id) if w.ents.get(id).is_some_and(|x| x.kind == Kind::Unit) => Some("#Death_iorSound_ask"),
             _ => None,
         };
         if let Some(a) = advisor {
@@ -1413,6 +1430,18 @@ mod tests {
         );
         assert_eq!(p.log.last().unwrap().text, want);
         assert_eq!(p.log.last().unwrap().image.as_deref(), Some("IMG_hero_warrior"));
+        assert_eq!(p.voices.last().map(String::as_str), Some("#Death_iorSound_ask"));
+        // Run r60-40840 [R]: a guard's death adds no row; a guild's
+        // destruction names it, the smithy's does not, neither speaks.
+        let (n, nv) = (p.log.len(), p.voices.len());
+        let guard = w.spawn_unit_at("guard", at, Some(k), None).unwrap();
+        p.log_event(&gui, &w, &Event::Died(guard));
+        assert_eq!(p.log.len(), n, "{:?}", p.log.last());
+        p.log_event(&gui, &w, &Event::Died(guild));
+        assert_eq!(p.log.last().unwrap().text, format!("{} <block>{}</block>", gui.loc.resolve("#GuildDestroyed_Adviser_text1"), gui.loc.resolve("#guild_warrior_name")));
+        p.log_event(&gui, &w, &Event::Died(smithy));
+        assert_eq!(p.log.last().unwrap().text, gui.loc.resolve("#BuildingDestroyed_Adviser_text1"));
+        assert_eq!(p.voices.len(), nv);
         p.log_event(&gui, &w, &Event::KingdomChanged { id: castle, kingdom: k });
         assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_buildingjoin")), "{:?}", p.log.last());
         p.log_event(&gui, &w, &Event::LordCame(hero));
