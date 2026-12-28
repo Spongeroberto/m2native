@@ -739,6 +739,11 @@ impl Panels {
             }
         }
         win.fill_list(gui, vfs, "perk_LIST", &perks, None, None);
+        // PANEL_inventory8's `inventory_LIST`: a hero's worn weapon and
+        // armour on every page [R r58: `img_sword0`, `img_armor0` for a fresh
+        // hero_warrior, pages 0..2].
+        let worn = if hero { Panels::inventory_lists(gui, w, id)[0].clone() } else { Vec::new() };
+        win.fill_list(gui, vfs, "inventory_LIST", &worn, None, None);
         match tab {
             Tab::Stats => Panels::fill_stats(win, gui, vfs, w, id),
             Tab::Backpack => {
@@ -906,9 +911,12 @@ impl Panels {
     }
 
     /// The actions page (`action_LIST`): the unit's actions in its
-    /// ActionManager that are not hidden (static data +0x5c), each
-    /// `BUT_<action>` with the tag `action{<name>}` (0x5da300). The port
-    /// lists the actions that have a button texture [I].
+    /// ActionManager that are not hidden (static data +0x5c, the action's
+    /// `system` flag, 0x4a6590 [O]), each
+    /// with the tag `action{<name>}` (0x5da300), its icon `IMG_<action>`
+    /// [R r58: a fresh hero_warrior's `IMG_warrior_basic_attack`,
+    /// `IMG_warrior_taunt`], else `BUT_<action>`. The port lists the actions
+    /// that have such a texture [I].
     pub fn action_rows(gui: &Gui, w: &World, id: Id) -> Vec<ListItem> {
         let Some(e) = w.ents.get(&id) else { return Vec::new() };
         e.def
@@ -916,7 +924,7 @@ impl Panels {
             .iter()
             .enumerate()
             .filter(|(i, _)| e.fighter.active.get(*i).copied().unwrap_or(true))
-            .filter_map(|(_, a)| Panels::first_texture(gui, &[format!("BUT_{}", a.name)]).map(|t| Panels::icon_row(t, String::new(), format!("action{{{}}}", a.name))))
+            .filter_map(|(_, a)| Panels::first_texture(gui, &[format!("IMG_{}", a.name), format!("BUT_{}", a.name)]).map(|t| Panels::icon_row(t, String::new(), format!("action{{{}}}", a.name))))
             .collect()
     }
 
@@ -1084,6 +1092,39 @@ mod tests {
                 format!("Text Description [\"PANEL_about_text\"] {castle_buts}"),
             ]
         );
+    }
+
+    /// A fresh warrior's card as run r58 recorded it (single_01, the
+    /// warriors guild's recruit, record_guitree.js): `inventory_LIST` the
+    /// worn sword and armour (`img_sword0`, `img_armor0`), `action_LIST`
+    /// `IMG_warrior_basic_attack` and `IMG_warrior_taunt`, no perks; the
+    /// guild sells nothing (its Goods page empty). The port lists
+    /// `warrior_antiknockback_buff` third, which the game's list did not
+    /// show: not its `system` flag (static +0x5c, 0x4a6590 [O]), which it
+    /// does not set; why is not known [U].
+    #[test]
+    fn install_hero_card_lists_match_run_58() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).unwrap().id;
+        let at = w.ents[&guild].pos;
+        let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        let icons = |v: &[ListItem]| v.iter().map(|r| r.vars.iter().find(|(n, _)| n == "obj_icon").map(|(_, v)| format!("{v:?}")).unwrap_or_default()).collect::<Vec<_>>();
+        assert_eq!(icons(&Panels::action_rows(&gui, &w, hero))[..2], [r#"Str("IMG_warrior_basic_attack")"#, r#"Str("IMG_warrior_taunt")"#]);
+        assert!(Panels::perk_rows(&gui, &w, hero).is_empty());
+        assert!(Panels::merchandise(&gui, &w, guild).is_empty());
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        let mut p = Panels::new();
+        p.card = Some((hero, Tab::Stats));
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        let list = win.root.find("inventory_LIST").unwrap();
+        let tex: Vec<String> = list.children.iter().filter(|c| c.name.starts_with("item")).filter_map(|c| c.find("obj_icon").map(|i| i.props.str("texture").to_string())).collect();
+        assert_eq!(tex, ["img_sword0", "img_armor0"]);
     }
 
     #[test]
