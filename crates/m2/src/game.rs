@@ -326,7 +326,14 @@ impl Game {
     /// map's scene stays.
     fn restore_mp(&mut self, state: &[u8], tick: u32) -> Result<()> {
         let me = self.mp.as_ref().and_then(|n| n.my_slot());
-        self.world = crate::mprun::restore_world(self.vfs.clone(), self.world.water, me, state)?;
+        let (vfs, water) = (self.vfs.clone(), self.world.water);
+        // Loading takes seconds: the network goes on meanwhile, so the host
+        // does not take us for a player gone silent.
+        let load = || crate::mprun::restore_world(vfs, water, me, state);
+        self.world = match &mut self.mp {
+            Some(net) => crate::mpnet::MpNet::polling_while(&mut [net], load),
+            None => load(),
+        }?;
         self.mp_last = Some(tick);
         self.visuals = crate::visuals::Visuals::new(&self.vfs);
         self.models = Models::default();
@@ -533,7 +540,13 @@ impl Game {
             }
             if self.mp_last == Some(t) {
                 self.sync_held = None;
-                match self.world.state() {
+                // Saving takes seconds: the network goes on meanwhile.
+                let w = &self.world;
+                let st = match &mut self.mp {
+                    Some(net) => crate::mpnet::MpNet::polling_while(&mut [net], || w.state()),
+                    None => w.state(),
+                };
+                match st {
                     Ok(st) => {
                         if let Some(net) = &mut self.mp {
                             net.send_restore(&st);
