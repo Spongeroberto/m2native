@@ -2406,7 +2406,6 @@ impl World {
         }
     }
 
-    /// Returns the idle state the quant began with.
     /// The idle clips that ran past their last frame end in the animation
     /// system's pass, ahead of every entity's quant: the animator's quant
     /// (scene 0x1001f190) stops a clip past its last frame (ANM_STOP), and
@@ -2466,6 +2465,7 @@ impl World {
         Some(was)
     }
 
+    /// Returns the idle state the quant began with.
     pub(crate) fn idle_anims(&mut self, id: Id, delta: f32) -> Option<IdleAnim> {
         let Some(e) = self.ents.get(&id) else { return None };
         let Some(anims) = e.def.idle.clone() else { return None };

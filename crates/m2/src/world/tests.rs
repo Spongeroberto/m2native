@@ -5386,9 +5386,11 @@ fn fight_clips_box_as_the_game_13_fight13() {
 /// 66 ms frame is a 65 ms quant, and the quant moves by 66 ms): every
 /// quant's counter matches the game's to 28.9 s, past the escape after a
 /// turn that cleared the repath count (7211 ms) and the idle clips that end
-/// in the animation pass (14615 and 21272 ms). They part at 28975 ms, where
-/// the ogre's AttackEntity draws a contact point on its target (0x4f7b90,
-/// from PathsFinder 0x4f88b0/0x4f8900) the port does not make.
+/// in the animation pass (14615 and 21272 ms) and the contact point the
+/// ogre's AttackEntity offer draws on peasant_house1 (28975 ms). They part
+/// at 29403 ms: the game's ogre turns to its contact point first (Attacker
+/// status 3, a RotateTask, 29092 to 29339 ms) and its behaviour updates as
+/// the turn ends; the port's strikes at once.
 #[test]
 fn fight13_draws_follow_the_game() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -5423,10 +5425,10 @@ fn fight13_draws_follow_the_game() {
         let Some(&c) = counters.get(&t) else { continue };
         let mine = w.rng.counter as u64 + 2;
         if mine != c {
-            assert!(t >= 28_975, "the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
+            assert!(t >= 29_403, "the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
             break;
         }
         matched += 1;
     }
-    assert!(matched >= 462, "{matched} quants matched");
+    assert!(matched >= 469, "{matched} quants matched");
 }

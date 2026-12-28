@@ -753,6 +753,18 @@ pub(super) fn walk_timer(w: &mut World, id: Id) {
     }
 }
 
+/// The attack-path check 0x4f8900's first step, 0x4f7b90: a target with a
+/// Building extender (index 0x4131a0) gets a contact point from one synced
+/// draw, `(s >> 8) % 100000`, naming one of its attack bones (0x542d40:
+/// +0x118, modulo their count; none, its position); any other target is
+/// its own position, no draw [O]. The point is not kept [I: what the
+/// attack does with it].
+pub(super) fn contact_draw(w: &mut World, target: Id) {
+    if w.ents.get(&target).is_some_and(|t| t.kind == super::Kind::Building) {
+        let _contact = (w.rng.next_raw() >> 8) % 100_000;
+    }
+}
+
 pub(super) fn walk_status(w: &mut World, id: Id, wk: &WalkTask) -> Status {
     with_mover(w, id, |mv, _| wk.process(mv)).unwrap_or(Status::Failed)
 }
@@ -2050,6 +2062,15 @@ impl TaskPort for UnitEnv<'_> {
     fn try_start(&mut self, kind: TaskKind, params: &TaskParams) -> bool {
         match evaluate(self.w, self.id, kind, params) {
             Some(target) => {
+                // AttackEntity's MakeOffer (0x50da90) checks its target's
+                // attack path, 0x4f8900(2, target), whose contact point on a
+                // building is a synced draw (0x4f7b90) [O; R fight13-38644:
+                // the ogre's offer on peasant_house1 at 28975 ms].
+                if kind == TaskKind::AttackEntity {
+                    if let Some(t) = target {
+                        contact_draw(self.w, t);
+                    }
+                }
                 if let Some(u) = self.unit_mut() {
                     u.pending = Some(Task::new(kind, params.clone(), target));
                 }
@@ -2188,9 +2209,12 @@ impl UnitPort for UnitEnv<'_> {
     }
     fn mover_mode(&mut self, _arg: bool) {}
     fn quant_enabled(&mut self, _on: bool) {}
+    /// 0x4f8900(0, e) inside a PathsFinder (0x4f7a40), from the class
+    /// React slots (0x4e56b0 and the others): [`contact_draw`] first [O].
     fn can_attack(&mut self, e: EntityId) -> bool {
-        let Some(me) = self.ent() else { return false };
-        self.w.ents.get(&uid(e)).is_some_and(|t| t.alive && t.visible() && at_war(self.w, me.kingdom, t.kingdom))
+        let Some(kingdom) = self.ent().map(|me| me.kingdom) else { return false };
+        contact_draw(self.w, uid(e));
+        self.w.ents.get(&uid(e)).is_some_and(|t| t.alive && t.visible() && at_war(self.w, kingdom, t.kingdom))
     }
     fn task_label_changed(&mut self) {}
     fn adopt_home(&mut self, target: EntityId) {
