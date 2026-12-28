@@ -213,16 +213,18 @@ fn a_player_who_stops_sending_is_dropped_and_the_game_goes_on() {
     let mid = now + Duration::from_secs(2);
     play(&mut net, &mut sessions, &mut sims, &mut now, mid, &mut rng, &[], &mut events);
     let before = sims[0].ticks;
-    // Player 2's game hangs: it takes no frames, so sends no input.
+    // Player 2's game hangs: it takes no frames and does not even poll its
+    // session, so sends nothing (not even ALIVE).
     let hang = now + Duration::from_millis(1500);
-    play(&mut net, &mut sessions, &mut sims, &mut now, hang, &mut rng, &[2], &mut events);
+    play(&mut net, &mut sessions[..2], &mut sims[..2], &mut now, hang, &mut rng, &[], &mut events[..2]);
     assert!(sims[0].ticks >= before + 20, "the others go on without its input ({} -> {})", sims[0].ticks, before);
     assert_eq!(sims[1].ticks, sims[0].ticks);
     assert!(sessions[0].waiting_for().contains(&2));
     assert!(!sessions[0].waiting_for().contains(&1));
     let end = now + Duration::from_secs(3);
-    play(&mut net, &mut sessions, &mut sims, &mut now, end, &mut rng, &[2], &mut events);
+    play(&mut net, &mut sessions[..2], &mut sims[..2], &mut now, end, &mut rng, &[], &mut events[..2]);
     assert!(sims[0].ticks > before + 30, "after the stall timeout the game goes on without it");
+    net.run(&mut sessions, now);
     assert_eq!(sims[0].removed.len(), 1);
     assert_eq!(sims[0].removed[0].1, 2);
     assert_eq!(sims[0].removed, sims[1].removed);
@@ -631,6 +633,7 @@ fn a_lagging_player_catches_up() {
     assert!(sims[0].ticks >= before + 55, "the game went on: {} -> {}", before, sims[0].ticks);
     assert_eq!(sims[1].ticks, sims[0].ticks);
     assert!(sessions[0].waiting_for().contains(&2), "the host sees it lag");
+    assert!(sessions[0].players_taken().unwrap() + 50 < sims[0].ticks, "and how far behind it is");
     let behind = sessions[2].frames_ready();
     assert!(behind >= 55, "player 2 has the frames waiting: {behind}");
     // It runs at most 8 ticks a 10 ms step (20 come in a second): back at the head in well under a second.
@@ -648,6 +651,7 @@ fn a_lagging_player_catches_up() {
     assert!(same_history(&sims) as u32 + 1 >= sims[0].ticks);
     assert!(sims[2].log.iter().filter(|e| e.1 == 2).count() > 10, "its commands went through");
     assert!(!sessions[0].waiting_for().contains(&2));
+    assert!(sessions[0].players_taken().unwrap() + 2 >= sims[0].ticks);
     for s in &sessions {
         assert_eq!(s.state(), &State::Running);
     }
@@ -705,4 +709,27 @@ fn a_late_command_is_never_dropped() {
     while run_ready_max(&mut sessions[1], &mut sims[1], 10, 50) > 0 {}
     assert_eq!(sims[1].log, sims[0].log);
     assert_eq!(sims[1].hist, sims[0].hist);
+}
+
+/// A player busy for longer than the stall timeout (saving, a long load) but
+/// still polling its session is not dropped: it sends ALIVE. It then catches up.
+#[test]
+fn a_busy_player_that_still_polls_is_not_dropped() {
+    let (mut net, mut sessions, mut now) = lobby(2, cfg());
+    sessions[0].start(1, Vec::new(), now);
+    let mut sims: Vec<Toy> = (0..3).map(|_| Toy::new(&[0, 1, 2])).collect();
+    let mut events = vec![Vec::new(); 3];
+    let mut rng = Rng(13);
+    let mid = now + Duration::from_secs(1);
+    play(&mut net, &mut sessions, &mut sims, &mut now, mid, &mut rng, &[], &mut events);
+    // 4 s without taking a frame (the stall timeout is 2 s); polled all along.
+    let busy = now + Duration::from_secs(4);
+    play(&mut net, &mut sessions, &mut sims, &mut now, busy, &mut rng, &[2], &mut events);
+    assert!(sims[0].removed.is_empty(), "not dropped: {:?}", sims[0].removed);
+    assert_eq!(sessions[2].state(), &State::Running);
+    assert!(sessions[2].frames_ready() >= 70);
+    let end = now + Duration::from_secs(1);
+    play(&mut net, &mut sessions, &mut sims, &mut now, end, &mut rng, &[], &mut events);
+    assert!(sims[2].ticks + 1 >= sims[0].ticks, "caught up: {} vs {}", sims[2].ticks, sims[0].ticks);
+    assert!(same_history(&sims) as u32 + 1 >= sims[0].ticks);
 }

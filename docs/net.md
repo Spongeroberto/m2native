@@ -229,12 +229,20 @@ in the original's LAN mode) orders them:
    every sealed frame and runs them as fast as it can until it is back at the
    head, a bounded amount per screen frame (`lockstep::run_ready_max`; in `m2`,
    `mprun::step_within` with `CATCH_UP_BUDGET`, 30 ms of real time a frame), so
-   its screen and orders go on meanwhile. A player that goes silent is dropped
-   after `stall_timeout`; the game goes on without its input until then.
-   `Session::waiting_for` lists the players not heard from for longer than a
-   command may take. This is host-side only: the messages did not change, so
-   the protocol version stays 1 and hosts and players of either kind play
-   together.
+   its screen and orders go on meanwhile; while catching up it polls the
+   network every 50 ms (`mprun::POLL_EVERY`), so its inputs keep reaching the
+   host. A player busy without taking frames but still polling (the headless
+   player saves and loads inside `MpNet::polling_while`) sends ALIVE once a
+   second and is not dropped. A player that goes silent (no INPUT nor ALIVE)
+   is dropped after `stall_timeout`; the game goes on without its input until
+   then. As the host no longer waits for slower players during the game, a
+   host that ends it (the headless player at its last tick) first waits until
+   `Session::players_taken` (from the ticks of the players' inputs) reaches
+   that tick, so they run to the end too.
+   `Session::waiting_for` lists the players with no INPUT for longer than a
+   command may take. The sealing is host-side only and the one new message
+   (ALIVE) is skipped by older hosts, so the protocol version stays 1 and hosts
+   and players of either kind play together.
 5. Players report a hash of their state after every `hash_every` ticks (HASH).
    The host compares each with its own, sends its own to all, and reports any
    mismatch to everyone (DESYNC), so every player learns which slots are out
@@ -256,6 +264,7 @@ in the original's LAN mode) orders them:
 | SYNCWAIT `0c` | to all | `tick:u32` (the host holds the game for a sync restore) |
 | RESTORE `0d` | to all | `tick:u32 total:u32 offset:u32 len:u32 data` (the host's state, 256 KB parts) |
 | RESTORED `0e` | to host | `tick:u32` (the restored state is loaded) |
+| ALIVE `0f` | to host | empty: a running player that sent no INPUT for 1 s (busy saving or loading, still polling); the host counts it as heard. Older hosts skip it |
 
 6. **Sync restore** (after the original's GameStateConfirmSyncRestore, below).
    On a desync the host may hold the game (`hold_for_restore`): it seals no
