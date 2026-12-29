@@ -1099,7 +1099,7 @@ impl World {
     /// 2.9802322e-05` with r a draw of the synced generator (so 300..800).
     pub(super) fn knockback(&mut self, id: Id, target: Id, action: usize, duration: f64) -> bool {
         let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
-        if !t.def.knockback || t.unit.as_ref().is_none_or(|u| u.flight.is_some()) || self.immune(target, "Imunity2Knockback") {
+        if !t.def.knockback || t.unit.as_ref().is_none_or(|u| u.flight.is_some()) || !self.perk_test(target, "test_knockback") {
             return false;
         }
         let (dx, dy) = (t.pos.x - a.pos.x, t.pos.y - a.pos.y);
@@ -1148,20 +1148,21 @@ impl World {
         }
     }
 
-    /// The Perks guards of taunt (0x66c780, test perk `test_taunt`, block
-    /// `Taunted`) and knockback (0x66c750, `test_knockback`, block
-    /// `Knockback`): 0x66c620 offers the test perk to the unit's perks
-    /// (0x48a3f0) and refuses when one of them masks it (0x48cdd0). [I] a
-    /// perk with an `Imunity2Specials` block refuses a taunt and one with
-    /// `Imunity2Knockback` a knockback; the def's permanent perks count with
-    /// the active ones. [R] run 31532: the bearman (perk_imunity2specials)
-    /// refused both warrior taunts while alive; rats, wolves, zombies and
-    /// hunters took them.
-    pub fn immune(&self, id: Id, block: &str) -> bool {
+    /// PerkExt::Test (0x66c620) [O]: whether the unit would take the perk
+    /// `name`. False without a definition or when the perk is refused on
+    /// its own (0x48cdd0); else the unit's perks switch its blocks off
+    /// (0x48a3f0) and the test passes unless 0x48cdd0 refuses it. The
+    /// guards of taunt (0x66c780, `test_taunt`, a `Taunted` block) and
+    /// knockback (0x66c750, `test_knockback`, a `Knockback` block) use it:
+    /// `imunity2specials` and `imunity2knockback` refuse them, and so does
+    /// an `imunity2perks` without `typeName` (`state_dwarf_magic_immunity`).
+    /// [I] the def's permanent perks count with the active ones. [R] run
+    /// 31532: the bearman (perk_imunity2specials) refused both warrior
+    /// taunts while alive; rats, wolves, zombies and hunters took them.
+    pub fn perk_test(&self, id: Id, name: &str) -> bool {
         let Some(e) = self.ents.get(&id) else { return false };
         let db = &self.defs.perks;
-        let has = |p: &str| db.get(p).is_some_and(|d| d.blocks.iter().any(|b| matches!(b, m2_game::combat::PerkBlock::Other(o) if o.eq_ignore_ascii_case(block))));
-        e.def.default_perks.iter().any(|p| has(p)) || e.fighter.perks.list.iter().any(|a| has(&a.name))
+        db.get(name).is_some_and(|p| !e.fighter.perks.refuses(db, &e.def.default_perks, p))
     }
 
     /// PerkExt::Add (0x66dfc0) on one entity: the perk goes on, is
@@ -1252,11 +1253,10 @@ impl World {
 
     /// Taunt, effect type 4 (0x4a8fe0 -> 0x4d2ab0) [O]: a living target
     /// with a Behaviour switches to the golem strategy and attacks the
-    /// user (AttackEntityTask), as an attack order does. [I] the Perks
-    /// guard 0x66c780 (`test_taunt` sent to the target's perks, 0x66c620)
-    /// is taken to pass: no shipped perk block is known to answer it.
+    /// user (AttackEntityTask), as an attack order does. The Perks guard
+    /// 0x66c780 sends `test_taunt` to the target's perks ([`World::perk_test`]).
     fn taunt(&mut self, target: Id, attacker: Id) {
-        if self.immune(target, "Imunity2Specials") {
+        if !self.perk_test(target, "test_taunt") {
             return;
         }
         if self.ents.get(&target).is_some_and(|t| t.alive && t.unit.as_ref().is_some_and(|u| u.behaviour.is_some())) {

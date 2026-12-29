@@ -2204,7 +2204,8 @@ fn install_knockback_throws_and_lands() {
     assert!(e.hp < hp0 || !e.alive, "the deferred hit landed");
     eprintln!("landed after {q} quants, {:.2} m away", nav::dist(e.pos, p0));
     if let Some(bear) = w.spawn_unit_at("beast_bearman", near_spot(&w, V2::new(c.x - 3.0, c.y), 2.0), Some(enemy), None) {
-        assert!(w.immune(bear, "Imunity2Knockback") && w.immune(bear, "Imunity2Specials"));
+        assert!(!w.perk_test(bear, "test_knockback") && !w.perk_test(bear, "test_taunt"));
+        assert!(w.perk_test(hero, "test_knockback") && w.perk_test(hero, "test_taunt") && !w.perk_test(hero, "no_such_perk"));
         assert!(!w.knockback(hero, bear, 0, 1.0));
     }
 }
@@ -2318,6 +2319,16 @@ fn install_speed_and_roots_perks_scale_the_mover() {
     }
     assert!(!w.ents[&hero].fighter.perks.has("state_slow"));
     assert_eq!(foot(&w).factor, Some(1.0));
+    // An imunity2perks without typeName refuses every later perk, and the
+    // Perks Test of taunt and knockback with it (0x66c620).
+    assert!(!w.perk_test(hero, "test_taunt") && !w.perk_test(hero, "test_knockback"), "perk_boss");
+    w.remove_perk(hero, "perk_boss");
+    assert!(w.perk_test(hero, "test_taunt") && w.perk_test(hero, "test_knockback"));
+    let now = w.now();
+    assert!(w.add_perk(hero, "state_dwarf_magic_immunity", now));
+    assert!(!w.add_perk(hero, "state_slow", now));
+    assert_eq!(foot(&w).factor, Some(1.0));
+    assert!(!w.perk_test(hero, "test_taunt") && !w.perk_test(hero, "test_knockback"));
 }
 
 /// Building force points (0x52bf90 → 0x5488b0, 0x52c020): two attackers

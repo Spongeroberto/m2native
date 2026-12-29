@@ -1089,7 +1089,7 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
   - Floors `Health.min` and `Mana.min` at their current values (no loss in flight).
   - Locks Level.
 - **End** (0x70b100): restores the mins, applies the stored hit and unlocks Level.
-- **`Test`** (0x66c620): perk definitions come from the merged `perks.xml`. `resource_patch` defines `test_knockback`/`test_taunt`. A missing definition makes Test false.
+- **`Test`** (0x66c620): perk definitions come from the merged `perks.xml`. `resource_patch` defines `test_knockback`/`test_taunt`. A missing definition makes Test false. Test refuses a perk refused on its own by 0x48cdd0, then lets the unit's perks switch its blocks off (0x48a3f0) and passes unless 0x48cdd0 refuses it (see the perk immunity below); it applies nothing. Port: `World::perk_test`.
 - **Perk immunity** (PerkExt::Add 0x66dfc0) [O]:
   - A perk the unit already has (0x66c590) is only refreshed (0x48ce50).
   - A new perk starts with every block active (mask at perk +0xc). For each perk on the unit, 0x48a3f0 runs 0x48a220 for each of its active blocks:
