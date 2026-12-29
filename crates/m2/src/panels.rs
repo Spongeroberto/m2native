@@ -26,7 +26,6 @@ pub const LOG_MAX: usize = 5;
 /// `min_catle_money`, `treasure_day` (kept by the world, which makes the
 /// treasury row's draw), `attack_day` of the same file: the castle under
 /// attack once a day (0x5cc910).
-pub use crate::world::{LOG_MIN_CASTLE_MONEY, LOG_TREASURE_DAYS};
 pub const LOG_ATTACK_DAYS: i32 = 1;
 /// EntityListPanel `speed_up` / `speed_down` in px/s
 /// (`/set/ui_entity_list_panel.set`; ctor default 500.0, 0x5d15c0) [O].
@@ -680,16 +679,26 @@ impl Panels {
             card.set_var(k, v);
         };
         let building = e.kind == Kind::Building;
+        // The raw's ui_modes `b_level` (byte +2 of 0x40c4e0's record) gates
+        // the level row: without it the level is 0 and `card_type` empty
+        // (0x5da300 [O, REA kai-decomp]; R r61: peasant_house1's card has
+        // neither, the castle's and the guild's `1` and `Level`).
+        let level_row = self.modes.get_or_insert_with(|| crate::bpanels::UiModes::load(vfs)).of(&raw).level;
         // 0x5da300: a NameExtender name is the card's name and the type
-        // name moves to `card_type` [O exe decompile-all 0x5da300].
-        if let Some(n) = w.heroes.names.get(&id).filter(|n| !n.is_empty()) {
-            set(card, "card_name", Value::Str(n.clone()));
-            set(card, "card_type", Value::Str(entity_name(gui, &raw)));
-        } else {
-            set(card, "card_name", Value::Str(entity_name(gui, &raw)));
-            let kingdom = e.kingdom.and_then(|k| w.kingdoms.list.get(k)).map(|k| k.name.clone()).unwrap_or_default();
-            set(card, "card_type", Value::Str(kingdom));
-        }
+        // name moves to `card_type`; with no name `card_type` is a static
+        // string [O exe decompile-all 0x5da300], `#uiLevel` [R r61: the
+        // castle's `<font face="minion_med_caption_c">Level</font>`; which
+        // literal 0x4538e0 is handed is I], where the port showed the
+        // kingdom's name.
+        let named = w.heroes.names.get(&id).filter(|n| !n.is_empty());
+        set(card, "card_name", Value::Str(named.cloned().unwrap_or_else(|| entity_name(gui, &raw))));
+        let card_type = match (level_row, named) {
+            (false, _) => String::new(),
+            (true, Some(_)) => entity_name(gui, &raw),
+            (true, None) => gui.loc.resolve("#uiLevel").to_owned(),
+        };
+        set(card, "card_type", Value::Str(card_type));
+        let card = win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case("ENTITY_CARD")).unwrap();
         // 0x5da300: health rounded up to whole percent.
         let hp = if e.max_hp > 0.0 { ((e.hp / e.max_hp).clamp(0.0, 1.0) * 100.0).ceil() as i32 } else { 0 };
         set(card, "card_hp_prog", Value::Int(hp));
@@ -700,13 +709,17 @@ impl Panels {
             set(card, "card_mana_prog", Value::Int(crate::bars::percent(f.mana, f.max_mana)));
             set(card, "card_mana_text", Value::Str(format!("{}/{}", f.mana.max(0.0).round() as i64, f.max_mana.round() as i64)));
         }
-        let (lvl, lvl_pc) = if building {
+        let (lvl, lvl_pc) = if !level_row {
+            (0, 0)
+        } else if building {
             let l = e.upgrade.unwrap_or(0) + 1;
             (l, 100)
         } else {
             (f.level.level.max(1) as i64, exp_percent(f.level.level, f.level.exp))
         };
-        set(card, "card_lvl_text", Value::Str(format!("{} {lvl}", gui.loc.resolve("#uiLevel"))));
+        // `card_lvl_text` the bare number, empty below 1 (0x5da300 →
+        // 0x751910 [O]; R r61: `1`), where the port prefixed `#uiLevel`.
+        set(card, "card_lvl_text", Value::Str(if lvl < 1 { String::new() } else { lvl.to_string() }));
         set(card, "card_lvl_prog", Value::Int(lvl_pc));
         // Portraits: CARD_<raw> for units, IMG_<raw> for buildings.
         let portrait = format!("CARD_{raw}");
@@ -726,6 +739,14 @@ impl Panels {
         set(card, "card_desc", Value::Str(Panels::card_desc(gui, e)));
         set(card, "card_lord_status_vis", Value::Bool(false));
         set(card, "card_leader_status_vis", Value::Bool(false));
+        // The skin links neither alias, so the laurel and the leader mark
+        // are hidden by hand [R r61: both `visible` 0 on the castle's
+        // card], where the port showed them on every card.
+        for n in ["panel_lord_status1", "panel_leader_status2"] {
+            if let Some(c) = card.find_mut(n) {
+                c.props.set("visible", Value::Bool(false));
+            }
+        }
         // The hero's and the building's tab buttons (0x5da300 [O, REA]):
         // PANEL_inventory8 and PANEL_bottles for a `hero` (0x572060),
         // PANEL_building for a `building` (0x572160); a peasant, guard or
@@ -846,7 +867,17 @@ impl Panels {
                     atk.push(row(icon, colored(v, v - r.cache.dps[ch as usize]), name));
                 }
             }
-            atk.push(row("IMG_TTX_speed", format!("{:.1}", r.base.movement * r.cache.movement), "Movement"));
+            // The movement: the RPG module's base speed (+0x170) times the
+            // multiplier its vfunc +0x18 gives, `<green>` above 1 and
+            // `<red>` below (0x5da300 at the `IMG_TTX_speed` row, through
+            // 0x752a10) [O, REA kai-decomp], two decimals: a fresh
+            // hero_warrior's `3.00` [R run r61-14980, record_guitree.js on
+            // the card's stats page], its walking speed (FootMover speed[0]
+            // 3.0; that +0x170 is that copy is [I]).
+            let m = r.base.movement * r.cache.movement;
+            let walk = e.unit.as_ref().map_or(1.0, |u| u.motion.foot.speed[0]);
+            let v = format!("{:.2}", walk * m);
+            atk.push(row("IMG_TTX_speed", if m > 1.0 { format!("<green>{v}</green>") } else if m < 1.0 { format!("<red>{v}</red>") } else { v }, "Movement"));
             for (ch, icon, name) in [(Channel::Melee, "IMG_TTX_deffence_melee", "DefenceH2H"), (Channel::Missile, "IMG_TTX_deffence_ranged", "DefenceDistance"), (Channel::Magic, "IMG_TTX_deffence_magic", "DefenceMagic")] {
                 let v = r.defence(ch);
                 def.push(row(icon, colored(v, r.base.defence[ch as usize]), name));
@@ -1147,6 +1178,136 @@ mod tests {
         let list = win.root.find("inventory_LIST").unwrap();
         let tex: Vec<String> = list.children.iter().filter(|c| c.name.starts_with("item")).filter_map(|c| c.find("obj_icon").map(|i| i.props.str("texture").to_string())).collect();
         assert_eq!(tex, ["img_sword0", "img_armor0"]);
+    }
+
+    /// Run r61-14980 (single_01, record_guitree.js on the card's stats
+    /// page of a hero_warrior recruited at the start) [R]: `rpg_ttx_LIST`
+    /// the four attributes (11, 3, 1, 18: its random block, which the port
+    /// does not roll [U]); `rpg_atack_LIST`
+    /// melee 6 and the movement `3.00`; `rpg_defence_LIST` `<green>20</green>`,
+    /// `<green>10</green>` (its armour) and 0; the two gold rows 0.
+    #[test]
+    fn install_hero_stats_page_matches_run_61() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).unwrap().id;
+        let at = w.ents[&guild].pos;
+        let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        Panels::fill_stats(&mut win, &gui, &vfs, &w, hero);
+        let rows = |list: &str| -> Vec<(String, String)> {
+            let l = win.root.find(list).unwrap();
+            l.children.iter().filter(|c| c.name.starts_with("item") && c.visible()).map(|c| (c.find("ttx_stat_icon").map(|i| i.props.str("texture").to_string()).unwrap_or_default(), c.find("ttx_stat_text").map(|t| t.props.str("caption").to_string()).unwrap_or_default())).collect()
+        };
+        let (ttx, atk, def) = (rows("rpg_ttx_LIST"), rows("rpg_atack_LIST"), rows("rpg_defence_LIST"));
+        let icons = |v: &[(String, String)]| v.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
+        assert_eq!(icons(&ttx), ["IMG_TTX_str", "IMG_TTX_agi", "IMG_TTX_int", "IMG_TTX_sta"]);
+        assert_eq!(atk, [("IMG_TTX_attack_melee".to_owned(), "6".to_owned()), ("IMG_TTX_speed".to_owned(), "3.00".to_owned())]);
+        assert_eq!(def, [("IMG_TTX_deffence_melee".to_owned(), "<green>20</green>".to_owned()), ("IMG_TTX_deffence_ranged".to_owned(), "<green>10</green>".to_owned()), ("IMG_TTX_deffence_magic".to_owned(), "0".to_owned())]);
+    }
+
+    /// The visible (parent/name, caption or `img:`texture) pairs under
+    /// ENTITY_CARD, as tools' card.py prints them from a guitree dump.
+    fn card_pairs(win: &Window) -> Vec<(String, String)> {
+        fn walk(c: &m2_ui::Component, parent: &str, out: &mut Vec<(String, String)>) {
+            if !c.visible() {
+                return;
+            }
+            let cap = c.props.str("caption").to_string();
+            let tex = c.props.str("texture").to_string();
+            if !cap.is_empty() {
+                out.push((format!("{parent}/{}", c.name), cap));
+            } else if !tex.is_empty() {
+                out.push((format!("{parent}/{}", c.name), format!("img:{tex}")));
+            }
+            for k in &c.children {
+                walk(k, &c.name, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(card) = win.root.children.iter().find(|c| c.name == "ENTITY_CARD") {
+            walk(card, "", &mut out);
+        }
+        out
+    }
+
+    /// The cards run r61-14980 recorded (single_01 at the start,
+    /// record_guitree.js, compared as tools' card.py prints them) [R]: the
+    /// castle, peasant_house1 and guild_warrior open on the visitors page
+    /// with name, portrait, health, the level row (`1` and `Level`; none
+    /// for the peasant house, its ui_modes `b_level` 0) and their page
+    /// buttons, the guild's with BUT_merchandise; a recruited hero_warrior
+    /// on the stats page with `Warrior` under the level. Neither the laurel
+    /// nor the leader mark shows. Left out: the visitors (who is inside
+    /// then), the hero's name and health (rolled).
+    #[test]
+    fn install_card_contents_match_run_61() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        let mut p = Panels::new();
+        let find = |w: &World, raw: &str| w.ents.values().find(|e| e.def.name == raw && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+        let guild = find(&w, "guild_warrior");
+        let at = w.ents[&guild].pos;
+        let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        let skip = ["M2_SLOT40", "M2_PROGBAR", "BG_GRAD", "M2_FR_", "M2_BG1", "M2_CAPTION", "M2_DIVIDER", "CLOSEBUTTON", "FRAME_TARGET"];
+        let mut dump = |id: Id| -> Vec<String> {
+            p.open_card(&w, id);
+            p.fill_card(&mut win, &gui, &vfs, &w);
+            win.layout(1280, 725);
+            card_pairs(&win).into_iter().filter(|x| !skip.iter().any(|t| x.1.contains(t)) && x.0 != "panel_icon/obj_icon" && !x.0.starts_with("PANEL_ttx_container")).map(|(a, b)| format!("{a}={b}")).collect()
+        };
+        let name = |t: &str| format!(r#"PANEL_name/sel_obj_name2=<font face="minion_med_caption_c" color = "style_header_colour">{t}</font>"#);
+        let level = [r#"obj_lvl_prog5/obj_lvl_text6=1"#.to_owned(), r#"PANEL_level/sel_obj_type7=<font face="minion_med_caption_c">Level</font>"#.to_owned()];
+        let buts = |merch: bool| {
+            let mut v = vec!["PANEL_building/BUT_visitors=img:BUT_CARD_VISITORS_N".to_owned(), "PANEL_building/BUT_tenants=img:BUT_CARD_TENANTS_N".to_owned()];
+            if merch {
+                v.push("PANEL_building/BUT_merchandise=img:BUT_CARD_MERCHANDIZE_N".to_owned());
+            }
+            v.push("PANEL_building/BUT_text7=img:BUT_CARD_TEXTINFO_N".to_owned());
+            v.push(r#"win_title_bg9/win_title_text11=<font face="minion_med_caption_c" color="white">Visitors</font>"#.to_owned());
+            v
+        };
+        for (raw, title, hp, lvl, merch) in [("castle", "Royal Palace", "1500/1500", true, false), ("peasant_house1", "Peasant House", "350/350", false, false), ("guild_warrior", "Warriors Guild", "800/800", true, true)] {
+            let mut want = vec![name(title), format!("PANEL_img/building_portrait_img=img:IMG_{raw}"), format!("obj_hp_prog1/obj_hp_text2={hp}")];
+            if lvl {
+                want.extend(level.iter().cloned());
+            }
+            want.extend(buts(merch));
+            assert_eq!(dump(find(&w, raw)), want, "{raw}");
+        }
+        let got = dump(hero);
+        assert_eq!(p.card, Some((hero, Tab::Stats)));
+        assert_eq!(got[1], "PANEL1/portrait_img=img:CARD_hero_warrior");
+        let want = [
+            "obj_lvl_prog5/obj_lvl_text6=1",
+            r#"PANEL_level/sel_obj_type7=<font face="minion_med_caption_c" color = "style_header_colour">Warrior</font>"#,
+            "PANEL_inventory8/BUT_bag=img:BUT_CARD_BACKPACK_N",
+            "PANEL_inventory8/BUT_stats=img:BUT_CARD_STATS_N",
+            "PANEL_hpbottle/PANEL_hpbottle_pic=img:PHR_POTION",
+            "PANEL_hpbottle/hpbottle_img_dark=img:M2_RADIALGRAD",
+            "PANEL_mpbottle/PANEL_mpbottle_pic=img:PHR_POTION",
+            "PANEL_mpbottle/mpbottle_img_dark=img:M2_RADIALGRAD",
+            "PANEL_bottles/BUT_text=img:BUT_CARD_TEXTINFO_N",
+            "PANEL_bottles/BUT_actions=img:BUT_CARD_ACTIONS_N",
+            "row_bgs/row_bg1=img:M2_ROWBG",
+            "row_bgs/row_bg2=img:M2_ROWBG",
+            "row_bgs/row_bg3=img:M2_ROWBG",
+            "row_bgs/row_bg4=img:M2_ROWBG",
+            "win_title_bg9/win_title_text11=Statistics",
+        ];
+        assert_eq!(got[3..], want[..], "hero");
+        assert!(got[0].starts_with(r#"PANEL_name/sel_obj_name2=<font face="minion_med_caption_c" color = "hname">"#));
     }
 
     /// Run r59 (single_01, record_guitree.js, record_actmgr.js): with a
