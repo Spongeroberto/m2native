@@ -1020,12 +1020,16 @@ impl Game {
             if !self.bars.shown(&self.world, e.id, self.sel, self.hovered, all) {
                 continue;
             }
+            // The view test is on the entity's own position (0x5ab3e0:
+            // eCamera::InView of +0x54) [O, REA kai-decomp], where the port
+            // tested the moved anchor.
+            let own = Vec3::new(e.pos.x, e.pos.y, e.z);
+            if !crate::bars::in_view(Self::project(&v, own, w, h), w, h) {
+                continue;
+            }
             let r = e.def.radius.max(0.0);
             let p = if down == glam::Vec2::ZERO { Vec3::new(e.pos.x, e.pos.y, e.z + r) } else { Vec3::new(e.pos.x + down.x * r, e.pos.y + down.y * r, e.z) };
             let Some((sx, sy)) = Self::project(&v, p, w, h) else { continue };
-            if sx < 0.0 || sy < 0.0 || sx > w as f32 || sy > h as f32 {
-                continue;
-            }
             let dist = (Vec3::new(e.pos.x, e.pos.y, e.z) - eye).length();
             let building = (e.kind == Kind::Building).then_some(r);
             let scale = self.bars.cvars.scale(building, dist, cfg.distance_min, cfg.distance_max);

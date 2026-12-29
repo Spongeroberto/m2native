@@ -26,7 +26,6 @@ pub const LOG_MAX: usize = 5;
 /// `min_catle_money`, `treasure_day` (kept by the world, which makes the
 /// treasury row's draw), `attack_day` of the same file: the castle under
 /// attack once a day (0x5cc910).
-pub use crate::world::{LOG_MIN_CASTLE_MONEY, LOG_TREASURE_DAYS};
 pub const LOG_ATTACK_DAYS: i32 = 1;
 /// EntityListPanel `speed_up` / `speed_down` in px/s
 /// (`/set/ui_entity_list_panel.set`; ctor default 500.0, 0x5d15c0) [O].

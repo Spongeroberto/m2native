@@ -677,8 +677,12 @@ impl Hud {
         act
     }
 
-    /// Fill `LIST_magic` with the player's spells: the icon (`BUT_<icon>`
-    /// [I]), the price at the castle and greyed while cooling down. Only
+    /// Fill `LIST_magic` with the player's spells: `spell_icon` the
+    /// spell's `icon` (+0x24) as it is (0x5beeb0 [O, REA kai-decomp];
+    /// TMP_PANEL_SPELL links it to the icon's `texture`), where the port
+    /// prefixed `BUT_`, which heal, resurrect, extortion, mass heal and
+    /// Krolm's rage do not have; the price at the castle and greyed while
+    /// cooling down. Only
     /// refilled when something shown changed.
     pub fn fill_magic(&mut self, gui: &Gui, vfs: &Vfs, w: &World) {
         let Some(k) = w.player else { return };
@@ -696,7 +700,7 @@ impl Hud {
             .iter()
             .map(|(n, cost, _)| {
                 let icon = w.spells.get(n).map_or(n.as_str(), |s| if s.icon.is_empty() { n.as_str() } else { s.icon.as_str() });
-                m2_ui::ListItem { captions: vec![("spell_cost".into(), format!("{cost}"))], textures: vec![("spell_icon".into(), format!("BUT_{icon}"))], vars: Vec::new() }
+                m2_ui::ListItem { captions: vec![("spell_cost".into(), format!("{cost}"))], textures: vec![("spell_icon".into(), icon.to_owned())], vars: Vec::new() }
             })
             .collect();
         self.win.fill_list(gui, vfs, "LIST_magic", &items, None, None);
@@ -2210,6 +2214,29 @@ mod unit_upgrade_tests {
     /// first, then (second appearance) buys the temporary action; the
     /// magic tower's button buys its own; neither can be bought again
     /// while its timer runs.
+    /// A row's `spell_icon` is the spell's `icon` as it is (0x5beeb0 [O]):
+    /// `magic_heal` is in the skin, `BUT_magic_heal` is not.
+    #[test]
+    fn install_magic_rows_take_the_spell_icon() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/campaign_01/13_giant_ogre", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let heal = w.spells.get("magic_heal").unwrap().clone();
+        w.invent(k, heal.invention.as_deref().unwrap());
+        let mut hud = Hud::new(&gui, &vfs, 1280, 725).unwrap();
+        hud.fill_magic(&gui, &vfs, &w);
+        let row = hud.spells.iter().position(|n| n == "magic_heal").expect("magic_heal in the list");
+        let list = hud.win.root.find("LIST_magic").unwrap();
+        let item = list.children.iter().filter(|c| c.name.starts_with("item")).nth(row).unwrap();
+        let tex = item.find("spell_icon").unwrap().props.str("texture").to_string();
+        assert_eq!(tex, "magic_heal");
+        assert!(crate::panels::has_texture(&gui, &tex));
+        assert!(!crate::panels::has_texture(&gui, "BUT_magic_heal"));
+    }
+
     /// The magic panel at the start of 13_giant_ogre with no spell [R run
     /// r15-42292, 3840x2160, record_guitree.js "start"]: PANEL_magic
     /// (1690,2085,460,60) and LIST_magic (1692,2094,460,48) shown, the

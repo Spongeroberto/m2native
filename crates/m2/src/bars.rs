@@ -151,8 +151,14 @@ impl Bars {
         root.props.set("mouse_transparent", Value::Bool(true));
         let hw = health.props.int("width").max(1);
         let hh = health.props.int("height").max(1);
+        // Each bar's width is its own template's width times the scale,
+        // truncated (0x5ab3e0: in_ECX[4] / in_ECX[7], the widths 0x5ab030
+        // and 0x5ab220 read from TMP_INGAME_HEALTHBAR and
+        // TMP_INGAME_MANABAR, through 0x7f3840) [O, REA kai-decomp]; the
+        // mana bar's top is the health bar's plus twice its height.
+        let mw = self.mana.as_ref().map_or(hw, |m| m.props.int("width").max(1));
         for b in bars {
-            let width = (hw as f32 * b.scale).round() as i32;
+            let width = (hw as f32 * b.scale) as i32;
             let left = (b.x - width as f32 / 2.0).round() as i32;
             let top = (b.y + self.cvars.v_offset).round() as i32;
             let mut c = health.clone();
@@ -168,10 +174,13 @@ impl Bars {
             root.children.push(c);
             if let (Some(m), Some(v)) = (&self.mana, b.mana) {
                 let mut c = m.clone();
+                let mwidth = (mw as f32 * b.scale) as i32;
                 c.name = format!("mp{}", b.id);
-                c.props.set("left", Value::Int(left));
+                // Centred like the health bar [I: the x87 operands of its
+                // `left` are not in the decompile].
+                c.props.set("left", Value::Int((b.x - mwidth as f32 / 2.0).round() as i32));
                 c.props.set("top", Value::Int(top + 2 * hh));
-                c.props.set("width", Value::Int(width));
+                c.props.set("width", Value::Int(mwidth));
                 c.props.set("align", Value::Str("AL_NONE".into()));
                 if let Some(p) = c.find_mut("obj_mana_prog") {
                     p.props.set("value", Value::Int(v));
@@ -183,6 +192,13 @@ impl Bars {
         win.layout(size.0, size.1);
         Some(win)
     }
+}
+
+/// 0x5ab3e0's view test (eCamera::InView of the entity's +0x54) on the
+/// projected position of the entity itself, not of the bar's anchor
+/// moved by the radius [O, REA kai-decomp].
+pub fn in_view(projected: Option<(f32, f32)>, w: u32, h: u32) -> bool {
+    projected.is_some_and(|(x, y)| x >= 0.0 && y >= 0.0 && x <= w as f32 && y <= h as f32)
 }
 
 /// Percent of a bar: 0x5ab3e0 sets `value` to hp / max × 100.
@@ -215,6 +231,12 @@ mod tests {
         assert_eq!(bar_color(3), "M2_BAR_HEALTH_PLAYER");
         assert_eq!(bar_color(1), "M2_BAR_HEALTH_ENEMY");
         assert_eq!(percent(30.0, 120.0), 25);
+        // An entity just inside the bottom edge keeps its bar, though the
+        // anchor moved by its radius falls below the screen; one behind
+        // the camera has none.
+        assert!(in_view(Some((512.0, 767.0)), 1024, 768));
+        assert!(!in_view(Some((512.0, 769.0)), 1024, 768));
+        assert!(!in_view(None, 1024, 768));
     }
 
     #[test]
@@ -231,5 +253,7 @@ mod tests {
         assert_eq!(m2_ui::gui::progress_rect(prog).w, 52);
         let mp = win.root.find("mp7").unwrap();
         assert_eq!(mp.frame.y, 114);
+        let mw = gui.template(&vfs, "TMP_INGAME_MANABAR").unwrap().props.int("width");
+        assert_eq!(mp.frame.w, (mw as f32 * 1.3) as i32);
     }
 }

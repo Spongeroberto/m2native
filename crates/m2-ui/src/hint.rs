@@ -40,16 +40,29 @@ impl Window {
 /// left half of the screen, else left of it (`r.x - width`); below
 /// (`r.y + r.h - 1`) in the top half, else above (`r.y - height`); then
 /// kept `HINT_MARGIN` pixels inside the screen. [R] for the four
-/// positions and the clamp; the half-screen test is [I] (the constructor
-/// stores 0.5 twice).
+/// positions and the clamp. The half-screen test is `(2x + w − 1) / 2 <
+/// trunc(screen × 0.5)` in integers, the 0.5 the constructor's, and the
+/// clamp tests the far edge first, so a hint wider than the screen less
+/// both margins sits at `screen − w − 10` (0x7edbe0 [O, REA rest-c]),
+/// where the port compared `2x + w` with the screen and clamped to the
+/// near margin last.
 pub fn place_hint(r: Rect, size: (i32, i32), screen: (i32, i32)) -> (i32, i32) {
     let (w, h) = size;
-    let cx = r.x * 2 + r.w;
-    let cy = r.y * 2 + r.h;
-    let mut x = if cx < screen.0 { r.x + r.w - 1 } else { r.x - w };
-    let mut y = if cy < screen.1 { r.y + r.h - 1 } else { r.y - h };
-    x = x.min(screen.0 - HINT_MARGIN - w).max(HINT_MARGIN);
-    y = y.min(screen.1 - HINT_MARGIN - h).max(HINT_MARGIN);
+    let half = |s: i32| (s as f32 * 0.5) as i32;
+    let left_half = (r.x + r.w - 1 + r.x) / 2 < half(screen.0);
+    let top_half = (r.h - 1 + r.y * 2) / 2 < half(screen.1);
+    let mut x = if left_half { r.x + r.w - 1 } else { r.x - w };
+    let mut y = if top_half { r.y + r.h - 1 } else { r.y - h };
+    if screen.0 - HINT_MARGIN < x + w {
+        x = screen.0 - w - HINT_MARGIN;
+    } else if x < HINT_MARGIN {
+        x = HINT_MARGIN;
+    }
+    if screen.1 - HINT_MARGIN < y + h {
+        y = screen.1 - h - HINT_MARGIN;
+    } else if y < HINT_MARGIN {
+        y = HINT_MARGIN;
+    }
     (x, y)
 }
 
@@ -166,5 +179,10 @@ mod tests {
         assert_eq!(place_hint(Rect { x: 900, y: 700, w: 48, h: 48 }, (150, 23), screen), (750, 677));
         // Clamped 10 pixels inside.
         assert_eq!(place_hint(Rect { x: 0, y: 0, w: 4, h: 4 }, (150, 23), screen), (10, 10));
+        // 0x7edbe0: a rectangle centred on the middle (2x + w = 1024) is
+        // still in the left half, (1023) / 2 < 512.
+        assert_eq!(place_hint(Rect { x: 500, y: 100, w: 24, h: 24 }, (150, 23), screen), (523, 123));
+        // Wider than the screen less both margins: the far edge's clamp.
+        assert_eq!(place_hint(Rect { x: 100, y: 100, w: 4, h: 4 }, (1010, 23), screen), (4, 103));
     }
 }
