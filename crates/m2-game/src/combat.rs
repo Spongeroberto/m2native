@@ -624,7 +624,8 @@ impl PerkDb {
                             "MeleeResistance" => PerkBlock::Resistance(Channel::Melee, v),
                             "MissileResistance" => PerkBlock::Resistance(Channel::Missile, v),
                             "MagicResistance" => PerkBlock::Resistance(Channel::Magic, v),
-                            "Speed" => PerkBlock::Speed(v),
+                            // 0x48b8c0: `value` 1 by default, clamped to [0.01, 5].
+                            "Speed" => PerkBlock::Speed(tv_f(b, "value").unwrap_or(1.0).clamp(0.01, 5.0)),
                             "Stun" => PerkBlock::Stun,
                             "Petrify" => PerkBlock::Petrify,
                             "Imunity2Perks" => PerkBlock::Imunity2Perks(
@@ -682,6 +683,37 @@ impl Perks {
             self.list.push(ActivePerk { name: p.name.clone(), until, next_tick });
         }
         true
+    }
+
+    /// Whether the unit has the perk (PerkExt::Has 0x66c6e0).
+    pub fn has(&self, name: &str) -> bool {
+        self.list.iter().any(|a| a.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Take a perk off; returns the names of the perks taken.
+    pub fn remove(&mut self, name: &str) -> Vec<String> {
+        let mut gone = Vec::new();
+        self.list.retain(|a| {
+            let keep = !a.name.eq_ignore_ascii_case(name);
+            if !keep {
+                gone.push(a.name.clone());
+            }
+            keep
+        });
+        gone
+    }
+
+    /// Take off the perks whose time ran out at `now`; returns their names.
+    pub fn take_expired(&mut self, now: i64) -> Vec<String> {
+        let mut gone = Vec::new();
+        self.list.retain(|a| {
+            let keep = a.until == 0 || now < a.until;
+            if !keep {
+                gone.push(a.name.clone());
+            }
+            keep
+        });
+        gone
     }
 
     /// The immunity test of a perk being added (0x48cdd0) [O]: each of its

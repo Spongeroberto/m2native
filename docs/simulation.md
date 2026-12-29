@@ -416,8 +416,9 @@ if pending_deletes { PurgeDeletes() }
 - **`ApplySpeedFactor(f)`** (0x4eadc0) does `factor *= f`; **`Remove`** (0x4eae60) does `factor /= f`. If `|factor-1| <= 0.01`, factor snaps to exactly 1.0. Then `SpeedChanged` runs. Both are no-ops without the property.
 - **`SpeedFactor`** helper: `is_lock = 1` means not applied. `Apply` 0x4eaf00 multiplies via `ApplySpeedFactor`; `Remove` 0x4eaf30 divides via `RemoveSpeedFactor`.
 - **Sources:**
-  - Effect `speed` (0x48a100) also scales an unidentified second stat [U].
-  - Effect `roots` (0x48a170) uses factor 0.001.
+  - Perk block `speed` (applied in 0x48ac10, taken back in 0x48ade0): ApplySpeedFactor with its `value` (parser 0x48b8c0: default 1, clamped to [0.01, 5]), and it scales a second value held by the Perks extender (+0x28, vt+0x24 with `value × vt[1]+0x18`; read by the HUD only, not kept in the port [I]).
+  - Perk block `roots`: factor 0.001 (0x3a83126f).
+  - Both are skipped for a block an immunity switched off (§4.7). Port: `World::add_perk`/`remove_perk` → `World::perk_mover`, also for expiry; test `install_speed_and_roots_perks_scale_the_mover`. [I] A save written before this change holds a factor without the perks it carries, and their expiry divides it.
   - Party members: a SpeedFactor of 1.5 is applied when the 2-D distance to the party anchor is >= 15 and removed when it is <= 10, checked by the periodic timer `m2Party_UpdatePeriod` = 0.8 s (0x4c00e0). [O] The anchor is the leader: 0x4c00e0 takes it from 0x423a10 and warns "Party leader not found" when there is none (MCP procedure_pseudo_code ev_c0fbae6d52cd079cb0d7db5781d3b91096925e4bf1adc327ff1c88355655988c).
 
 ### 2.3 Per-quant order: `FootMover` NC_Quant → `Tick` 0x4ebb90 [O]

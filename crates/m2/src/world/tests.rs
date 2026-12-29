@@ -2280,6 +2280,46 @@ fn install_stun_perk_suspends_the_behaviour() {
     assert_eq!(lock(&w), (0, false), "refused: no lock");
 }
 
+/// `speed` and `roots` perk blocks scale the SpeedProperty factor on add
+/// (0x48ac10 → 0x4eadc0) and divide it back on removal or expiry
+/// (0x48ade0 → 0x4eae60); a refused perk leaves it.
+#[test]
+fn install_speed_and_roots_perks_scale_the_mover() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let base = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.is_building()).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, V2::new(base.x, base.y + 30.0), 3.0), Some(k), None).unwrap();
+    let foot = |w: &World| w.ents[&hero].unit.as_ref().unwrap().motion.foot.clone();
+    assert_eq!(foot(&w).factor, Some(1.0));
+    let now = w.now();
+    assert_eq!(w.defs.perks.get("state_slow").unwrap().blocks[0], m2_game::combat::PerkBlock::Speed(0.2));
+    assert_eq!(w.defs.perks.get("state_paralyse").unwrap().blocks[0], m2_game::combat::PerkBlock::Speed(0.01), "clamped");
+    assert!(w.add_perk(hero, "state_slow", now));
+    let f = foot(&w);
+    assert_eq!(f.factor, Some(0.2));
+    assert_eq!(f.cur_speed, m2_sim::num::st(f.speed[f.mode as usize] as f64 * 0.2f32 as f64));
+    // A refresh applies nothing again.
+    assert!(w.add_perk(hero, "state_slow", now + 1));
+    assert_eq!(foot(&w).factor, Some(0.2));
+    assert!(w.add_perk(hero, "state_roots", now));
+    assert_eq!(foot(&w).factor, Some(m2_sim::num::st(0.2f32 as f64 * f32::from_bits(0x3a83126f) as f64)));
+    w.remove_perk(hero, "state_roots");
+    assert!((foot(&w).factor.unwrap() - 0.2).abs() < 1e-6);
+    // Roots refused by an immunity (perk_boss: imunity2perks Roots).
+    assert!(w.add_perk(hero, "perk_boss", now));
+    assert!(!w.add_perk(hero, "state_roots", now));
+    assert!((foot(&w).factor.unwrap() - 0.2).abs() < 1e-6);
+    // The slow runs out after 15 s and the factor snaps back to 1.
+    let until = now + 15_000 + 2 * TICK_MS as i64;
+    while w.now() < until {
+        w.quant(TICK_MS);
+    }
+    assert!(!w.ents[&hero].fighter.perks.has("state_slow"));
+    assert_eq!(foot(&w).factor, Some(1.0));
+}
+
 /// Building force points (0x52bf90 → 0x5488b0, 0x52c020): two attackers
 /// of one building take different points (the fewest holders first, then
 /// the nearest); a missile at the held point draws nothing from the synced

@@ -769,12 +769,12 @@ impl MissionWorld for Adapter<'_> {
                 let now = self.w.now();
                 let db = self.w.defs.perks.clone();
                 for id in self.targets(p, subject) {
+                    if add {
+                        self.w.add_perk(id, &perk, now);
+                    } else {
+                        self.w.remove_perk(id, &perk);
+                    }
                     if let Some(e) = self.w.ents.get_mut(&id) {
-                        if add {
-                            e.fighter.perks.add(&db, &e.def.default_perks, &perk, now);
-                        } else {
-                            e.fighter.perks.list.retain(|a| !a.name.eq_ignore_ascii_case(&perk));
-                        }
                         e.fighter.refresh_cache(&db);
                     }
                     self.w.perk_locks(id, now);
