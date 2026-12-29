@@ -93,19 +93,22 @@ pub enum HintSrc {
     /// A control with a hint tag (`name{..}about{..}`, `perk{..}`), by the
     /// hash of its path.
     Tag(u64),
+    /// An entity row under the cursor (EntityListPanel_EntityMouseEnter,
+    /// 0x5d01b0): the entity's hint with the interface times.
+    ListEntity(Id),
 }
 
 impl HintSrc {
     fn pretime(self) -> f32 {
         match self {
-            HintSrc::Control(_) | HintSrc::Tag(_) => 0.0,
+            HintSrc::Control(_) | HintSrc::Tag(_) | HintSrc::ListEntity(_) => 0.0,
             HintSrc::Entity(_) => 0.1,
         }
     }
 
     fn holdtime(self) -> f32 {
         match self {
-            HintSrc::Control(_) | HintSrc::Tag(_) => 0.1,
+            HintSrc::Control(_) | HintSrc::Tag(_) | HintSrc::ListEntity(_) => 0.1,
             HintSrc::Entity(_) => 0.2,
         }
     }
@@ -125,6 +128,9 @@ pub struct Hud {
     pub hovered: Option<Id>,
     /// The building site under the cursor (the magnet cursor's zone).
     pub hovered_site: Option<Id>,
+    /// The entity row under the cursor, read from the last frame's layout
+    /// before the lists are refilled (`list_entity_at`).
+    list_hover: Option<Id>,
     hint_pending: Option<(HintSrc, std::time::Instant)>,
     hint_shown: Option<(HintSrc, std::time::Instant)>,
     /// Minimap pings.
@@ -417,7 +423,7 @@ impl Hud {
             c.props.set("value", Value::Str("1x".into()));
         }
         win.layout(w, h);
-        let mut hud = Hud { user_paused: false, speed_zero: false, win, chat: Default::default(), waiting: Default::default(), hovered: None, hovered_site: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: None, spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() };
+        let mut hud = Hud { user_paused: false, speed_zero: false, win, chat: Default::default(), waiting: Default::default(), hovered: None, hovered_site: None, list_hover: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: None, spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() };
         hud.panels.menus = std::sync::Arc::new(hud.menus.clone());
         hud.panels.modes = Some(crate::bpanels::UiModes::load(vfs));
         Ok(hud)
@@ -1140,7 +1146,11 @@ impl Hud {
         }
         match list {
             // EntityListPanel_EntityItemSelect: left selects and centres
-            // (0x5d09a0), right opens the card (0x5dd930).
+            // (0x5d09a0), right opens the card (0x5dd930). 0x5d09a0 is
+            // that class's handler: vtable 0x8a2260 slot 2, its RTTI COL
+            // 0x8ed81c naming `.?AUEntityListPanel_EntityItemSelect@Ui@Game@@`
+            // [O, REA]; the `EntityListPanel_ShowParty` string before it is
+            // only a neighbour in .rdata.
             "allheroes_LIST" => match self.panels.heroes.get(i).copied() {
                 Some(id) if right => {
                     self.panels.card = Some((id, Tab::Stats));
@@ -1173,6 +1183,7 @@ impl Hud {
     /// Fill the hero list, event log, entity card, hint panel and tool tip
     /// (each frame; the lists only change when their rows do).
     pub fn fill_panels(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World) {
+        self.list_hover = self.list_entity_at();
         if std::mem::take(&mut self.card_default) {
             if let Some((id, _)) = self.panels.card {
                 self.panels.open_card(w, id);
@@ -1344,6 +1355,66 @@ impl Hud {
         Some([res(&n), String::new(), res(&d), String::new(), String::new()])
     }
 
+    /// The entity of the row under the cursor whose list fires
+    /// `EntityListPanel_EntityMouseEnter` (MT_ITEM_MOUSEENTER on
+    /// visitors_LIST, tenants_LIST, FLAG_LIST_heroes, greveyard_LIST, the
+    /// party manager's lists, select_lord_LIST; MT_MOUSEENTER on a
+    /// TMP_PARTY_INDEX `party_member_<n>` [O: skin]). The action
+    /// (0x5d01b0; RTTI COL 0x8ed868 → `.?AUEntityListPanel_EntityMouseEnter
+    /// @Ui@Game@@`, handler slot 0x8a22a0 [O, REA]) reads the row's `tag`
+    /// (0x63f580), takes the entity of its number (0x63d810 → 0x750f50,
+    /// xEntity::Find) and calls HintPanel 0x5c4dd0 with (entity, 0, 0),
+    /// the interface times and no class flag [O]. A row naming no living
+    /// entity (the graveyard's dead heroes, looked up by name in the
+    /// kingdoms' records) shows nothing here [I], nor does the port
+    /// light the entity's bar (0x5ad930) [I].
+    fn list_entity_at(&self) -> Option<Id> {
+        let (x, y) = self.panels.cursor;
+        fn lists<'a>(c: &'a m2_ui::Component, out: &mut Vec<&'a str>) {
+            if !c.visible() {
+                return;
+            }
+            if c.events.iter().any(|(e, a)| e == "MT_ITEM_MOUSEENTER" && a == "EntityListPanel_EntityMouseEnter") {
+                out.push(&c.name);
+            }
+            for k in &c.children {
+                lists(k, out);
+            }
+        }
+        let mut names = Vec::new();
+        lists(&self.win.root, &mut names);
+        // Rows found as a click finds them (list_item_at), the party
+        // members as party_member_at.
+        let tag = names
+            .iter()
+            .find_map(|l| {
+                let i = self.win.list_item_at(l, x, y)?;
+                let list = self.win.root.find(l)?;
+                Some(list.children.iter().filter(|c| c.name.starts_with("item") && c.name[4..].chars().all(|ch| ch.is_ascii_digit())).nth(i)?.props.str("tag"))
+            })
+            .or_else(|| {
+                let (i, n) = self.party_member_at(x, y)?;
+                let list = self.win.root.find("party_LIST")?;
+                let row = list.children.iter().filter(|c| c.name.starts_with("item") && c.name[4..].chars().all(|ch| ch.is_ascii_digit())).nth(i)?;
+                Some(row.find(&format!("party_member_{n}"))?.props.str("tag"))
+            })?;
+        let digits: String = tag.trim().chars().take_while(|ch| ch.is_ascii_digit()).collect();
+        digits.parse().ok()
+    }
+
+    /// The hint of an entity row: its name and `#<raw>_desc`, as the
+    /// world's, for a living entity not under the fog (0x5c4dd0's test);
+    /// one inside a building keeps it [I].
+    fn list_entity_hint(gui: &Gui, w: &World, id: Id) -> Option<[String; 5]> {
+        let e = w.ents.get(&id).filter(|e| e.alive)?;
+        if !w.seen(e) {
+            return None;
+        }
+        let name = strip_tags(&crate::panels::entity_name(gui, &e.def.name));
+        let desc = gui.loc.get(&format!("#{}_desc", e.def.name)).map(str::to_owned).unwrap_or_default();
+        (!name.is_empty()).then(|| [name, String::new(), desc, String::new(), String::new()])
+    }
+
     /// What the hint panel would show for a world entity: its name and
     /// `#<raw>_desc` [I: the text is the port's reading of HintPanel
     /// 0x5c4dd0]. 0x5c4dd0 skips an entity under the fog (eFog +0x68) or of
@@ -1376,9 +1447,12 @@ impl Hud {
                     rows = r;
                     (Some(HintSrc::Tag(k)), Some(c))
                 }
-                None => match self.hovered.and_then(|id| Hud::entity_hint(gui, w, id).map(|c| (id, c))).or_else(|| self.hovered_site.and_then(|id| Hud::zone_hint(gui, w, id).map(|c| (id, c)))) {
-                    Some((id, c)) => (Some(HintSrc::Entity(id)), Some(c)),
-                    None => (None, None),
+                None => match self.list_hover.and_then(|id| Hud::list_entity_hint(gui, w, id).map(|c| (id, c))) {
+                    Some((id, c)) => (Some(HintSrc::ListEntity(id)), Some(c)),
+                    None => match self.hovered.and_then(|id| Hud::entity_hint(gui, w, id).map(|c| (id, c))).or_else(|| self.hovered_site.and_then(|id| Hud::zone_hint(gui, w, id).map(|c| (id, c)))) {
+                        Some((id, c)) => (Some(HintSrc::Entity(id)), Some(c)),
+                        None => (None, None),
+                    },
                 },
             },
         };
@@ -2067,6 +2141,38 @@ mod tests {
 
     /// The hint panel stacks its sections by their text and sizes itself
     /// `max(min_height, sum + margin_bottom)` (0x5c37b0, 0x5c32e0).
+    /// EntityListPanel_EntityMouseEnter (0x5d01b0 [O, REA]): a row of the
+    /// castle card's visitors list under the cursor shows its peasant's
+    /// hint with the interface times (0, 0.1), where the port showed none.
+    #[test]
+    fn install_visitor_row_shows_its_entity_hint() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let castle = w.player_castle().unwrap();
+        let at = w.ents[&castle].pos;
+        let peasant = w.spawn_unit_at("peasant_female", at, Some(k), None).unwrap();
+        w.ents.get_mut(&peasant).unwrap().inside = Some(castle);
+        let mut hud = Hud::new(&gui, &vfs, 1280, 725).unwrap();
+        hud.panels.card = Some((castle, crate::panels::Tab::Visitors));
+        hud.fill_panels(&mut gui, &vfs, &w);
+        hud.win.layout(1280, 725);
+        let list = hud.win.root.find("visitors_LIST").unwrap();
+        let item = list.children.iter().find(|c| c.name.starts_with("item") && c.props.str("tag") == peasant.to_string()).expect("the visitor's row");
+        let r = item.client;
+        hud.panels.cursor = (r.x + r.w / 2, r.y + r.h / 2);
+        assert_eq!(hud.list_entity_at(), Some(peasant));
+        hud.fill_panels(&mut gui, &vfs, &w);
+        assert_eq!(hud.hint_shown.map(|h| h.0), Some(HintSrc::ListEntity(peasant)));
+        assert_eq!((HintSrc::ListEntity(peasant).pretime(), HintSrc::ListEntity(peasant).holdtime()), (0.0, 0.1));
+        let p = hud.win.root.children.iter().find(|c| c.name == "PANEL_hint").unwrap();
+        assert!(p.visible());
+        assert!(!p.find("panel_hint_header_name").unwrap().props.str("caption").is_empty());
+    }
+
     #[test]
     fn install_hint_panel_sizes_to_its_text() {
         let Some(vfs) = m2_game::install::vfs() else { return };
