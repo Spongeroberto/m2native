@@ -1324,7 +1324,10 @@ impl Hud {
     /// player's castle (FindCastle 0x63e810), `place_<..>_<castle raw>`;
     /// the name `#<key>_name` and about `#<key>_desc` of the castle's key
     /// when both are in the string table, else of the plain key [O]. The
-    /// panel's times are the entity's [I].
+    /// panel's times are the entity's: the world hover (event 0x6ad018 in
+    /// 0x625060, data +4 = 0x40) calls 0x5c4ef0 with (1, 1), and its second
+    /// argument picks `pretime_entity`/`holdtime_entity` (+0x138/+0x13c)
+    /// over the interface pair (+0x140/+0x144) [O, REA instructions].
     fn zone_hint(gui: &Gui, w: &World, site: Id) -> Option<[String; 5]> {
         let (name, z) = w.site(site)?;
         if w.fog.as_ref().zip(w.player).is_some_and(|(f, k)| f.fogged(k, z.center.x, z.center.y)) {
@@ -1342,8 +1345,12 @@ impl Hud {
     }
 
     /// What the hint panel would show for a world entity: its name and
-    /// `#<raw>_desc` [I: the times are the game's, the text the port's
-    /// reading of HintPanel 0x5c4dd0].
+    /// `#<raw>_desc` [I: the text is the port's reading of HintPanel
+    /// 0x5c4dd0]. 0x5c4dd0 skips an entity under the fog (eFog +0x68) or of
+    /// selection class 0x80 / 0x100 (0x43d120), and from the world hover
+    /// (0x625060 pushes (1, 1) [O, REA instructions at 0x625630]) also one
+    /// whose class result has its flag byte clear; the port's pick has
+    /// neither class [I], so only the fog test is kept.
     fn entity_hint(gui: &Gui, w: &World, id: Id) -> Option<[String; 5]> {
         let e = w.ents.get(&id)?;
         if !e.visible() || !w.seen(e) {
