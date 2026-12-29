@@ -6017,3 +6017,26 @@ fn swing_poses_follow_the_game_13_fight13() {
         }
     }
 }
+
+/// The ActionManager of a fresh hero_warrior against run r60-40840
+/// (single_01, record_actmgr.js on 0x5da300: the selected entity's
+/// ActionManager vector +0x1c, 0x84 a row, the static data at +0x28 with
+/// its name +0xc, `system` +0x5c and the minimum level +0x2c) [R]:
+/// `warrior_basic_attack` (level 0) and `warrior_taunt` (level 5), neither
+/// a system action, in that order; the warriors' guild has none in use.
+#[test]
+fn install_hero_actions_match_run_r60() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+    let k = w.player;
+    let at = w.ents.values().find(|e| e.has_class("castle")).unwrap().pos;
+    let hero = w.spawn_unit_at("hero_warrior", at, k, None).unwrap();
+    let got: Vec<(String, u32)> = w.ents[&hero].def.actions.iter().map(|a| (a.name.clone(), a.min_unit_level)).collect();
+    assert_eq!(got[..2], [("warrior_basic_attack".to_owned(), 0), ("warrior_taunt".to_owned(), 5)], "{got:?}");
+    // The guild's ActionManager is empty until its call to arms is bought
+    // (BuyActionOrderCallback 0x585ac0 -> ActionManager::Add 0x70d110 [O]);
+    // the port keeps the buyable action switched off.
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior").unwrap();
+    let on: Vec<&str> = guild.def.actions.iter().enumerate().filter(|(i, _)| guild.fighter.active.get(*i).copied().unwrap_or(true)).map(|(_, a)| a.name.as_str()).collect();
+    assert!(on.is_empty(), "{on:?}");
+}
