@@ -115,6 +115,10 @@ pub struct AnimRun {
     /// The path's `{pose}` states ahead of the family's own: the one
     /// playing first, its time and duration.
     pub transit: Option<Transit>,
+    /// The unit's attack state (`attack_fight`): its `{pose}` blend or
+    /// the clip it plays; the pose stays when the clip stops, until a
+    /// request leaves the state.
+    pub blow: Option<Blow>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
@@ -122,6 +126,21 @@ pub struct Transit {
     pub path: Vec<u16>,
     pub t: f32,
     pub dur: f32,
+    /// A path the attack mode's end asked for ('idle', 0x4b3e30): its
+    /// states play their full time (no legs asking again), then the
+    /// family's idle blend.
+    pub idle: bool,
+}
+
+/// The attack state's animation (`AnimRun::blow`).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Blow {
+    /// The clip picked (the model's clip), `None` while the state's
+    /// `{pose}` blend runs.
+    pub clip: Option<u16>,
+    /// The clip's next frame and its frames a second.
+    pub frame: f32,
+    pub rate: f32,
 }
 
 /// A unit's death in its AnimationsFSM: `to_death`'s blend if its state
@@ -559,6 +578,155 @@ fn fam_state(m: &PoseModel, g: &m2_game::anim_fsm::Fsm, st: &PoseState, fam: u8)
     }
 }
 
+/// The attack state `tag` names, enabled in `subset` (`attack_fight`).
+pub fn attack_state(m: &PoseModel, tag: &str, subset: u8) -> Option<u16> {
+    let g = m.fsm.as_deref()?;
+    (0..g.states.len() as u16).find(|&s| g.tagged(s, tag) && g.enabled(s, Some(subset)) && !g.states[s as usize].work.pose)
+}
+
+/// The `{pose}` state that enters the attack state, and its blend
+/// (`pose_to_attack_fight`: `pose_to_blow_01`).
+fn attack_entry(m: &PoseModel, state: u16, subset: u8) -> Option<BlendTo> {
+    let g = m.fsm.as_deref()?;
+    (0..g.states.len() as u16)
+        .find(|&s| g.states[s as usize].work.pose && g.states[s as usize].next.contains(&state) && g.enabled(s, Some(subset)))
+        .and_then(|s| m.pose_states.get(s as usize).copied().flatten())
+}
+
+/// What the animators playing apply first this quant, for a request that
+/// captures it: the idle clip's or the walk's frame, else the pose.
+fn applied_now(m: &PoseModel, st: &PoseState, fam: &Family) -> Pose {
+    let cur = st.pose.clone().unwrap_or_else(|| m.bind());
+    if let Some((c, f)) = st.idle_next {
+        let c = c as usize;
+        return m.clip(c, f.min(m.clips.get(c).map_or(0.0, |x| x.last)));
+    }
+    match (&st.moving, fam.walk) {
+        (Some(Moving::Walk { frame }), Some((wc, _))) => m.clip(wc, frame.min(m.clips[wc].last)),
+        _ => cur,
+    }
+}
+
+/// One quant of a unit's attack state, after its swing's (`swing_anim`)
+/// [O: ActionManager 0x70d6f0's 'attack' request; R fight13-38644, the
+/// guard 0x460452b8 and the boss ogre, 'an'/'aq'/'bn']:
+/// - the request leaves the state the unit is in for the attack state's
+///   `{pose}` blend (`pose_to_attack_fight`: `pose_to_blow_01`, 0.11 s),
+///   from what the animators applied first (the guard's walk stopped at
+///   110245 ms), its weight the swing's time over the blend's length;
+/// - the clip picked as the blend ends (`World::swing_anim`, `Blow`)
+///   starts at frame 0 in that quant, then applies its frame and advances
+///   (`blow_02` at 2.688 frames after 110309 ms);
+/// - a clip that stops leaves the pose; the next swing in the state starts
+///   its clip with no blend (the ogre at 33268 ms).
+/// `swing` is the swing's FSM time, `None` with no swing (the state held).
+/// `false` when the unit is not in its attack state.
+pub fn swing_pose(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, tag: &str, swing: Option<super::fight::SwingFsm>, delta: f32) -> bool {
+    let cur = st.pose.clone().unwrap_or_else(|| m.bind());
+    let pose = match (swing, &mut run.blow) {
+        (Some(f), blow) if f.blend.is_some() => {
+            let b = f.blend.unwrap();
+            if !matches!(blow, Some(Blow { clip: None, .. })) {
+                let from = applied_now(m, st, &m.family(run.fam));
+                st.pre = Some(from.clone());
+                st.from = Some(from);
+                st.moving = None;
+                st.idle_next = None;
+                run.transit = None;
+                run.fam = run.subset;
+                run.blow = Some(Blow::default());
+            } else {
+                st.pre = Some(cur.clone());
+            }
+            let from = st.from.clone().unwrap_or_else(|| cur.clone());
+            match attack_state(m, tag, run.subset).and_then(|s| attack_entry(m, s, run.subset)) {
+                Some(to) => blend(&from, &m.target(to), if b > 0.0 { (f.time / b).min(1.0) } else { 1.0 }),
+                None => from,
+            }
+        }
+        (_, Some(Blow { clip: Some(c), frame, rate })) => {
+            let c = *c as usize;
+            let pose = m.clip(c, frame.min(m.clips[c].last));
+            if *frame != 0.0 || swing.is_none() {
+                st.pre = Some(cur.clone());
+            }
+            // A clip past its last frame stops on its last key, and the
+            // bones stay there [R fight13-38644: the guard's box at
+            // 113143 ms, blow_02 stopped a quant before, is its last
+            // frame's, not the frame it applied before].
+            if swing.is_some() {
+                *frame = m2_sim::num::st(*frame as f64 + *rate as f64 * delta as f64);
+            }
+            pose
+        }
+        (None, Some(_)) => {
+            st.pre = Some(cur.clone());
+            cur.clone()
+        }
+        _ => return false,
+    };
+    if pose != cur {
+        st.dirty = true;
+    }
+    st.pose = Some(pose);
+    true
+}
+
+/// The clip a swing picked (`World::swing_anim`, the blend's end or a swing
+/// in the attack state): it starts at frame 0 this quant.
+pub fn blow_start(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, clip: &str, rate: f32, tag: &str) {
+    let Some(c) = m.clip_index(clip) else { return };
+    let cur = st.pose.clone().unwrap_or_else(|| m.bind());
+    // What the zones extender ahead of the FSM sees: the blend's last
+    // quant applies its full weight before it stops.
+    st.pre = Some(match &run.blow {
+        Some(Blow { clip: None, .. }) => attack_state(m, tag, run.subset).and_then(|s| attack_entry(m, s, run.subset)).map_or(cur, |to| m.target(to)),
+        _ => cur,
+    });
+    if run.blow.is_none() {
+        // A swing straight into the attack state (no `{pose}`, or the
+        // state the unit was in): the animators' pose stops.
+        st.from = Some(applied_now(m, st, &m.family(run.fam)));
+        st.moving = None;
+        st.idle_next = None;
+        run.transit = None;
+        run.fam = run.subset;
+    }
+    run.blow = Some(Blow { clip: Some(c as u16), frame: 0.0, rate });
+}
+
+/// The attack state left for a request (a move, the legs' idle): the next
+/// blend starts from the pose the attack left.
+pub fn leave_attack(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun) {
+    if run.blow.take().is_some() {
+        st.from = Some(st.pose.clone().unwrap_or_else(|| m.bind()));
+        st.moving = None;
+        st.idle_next = None;
+    }
+}
+
+/// The attack mode's end (Behaviour 0x4b3e30: notify 0x39 "default",
+/// then 0x36 with the legs' idle tag → AnimationsFSM 0x5315f0, the legs'
+/// search, StartPath and Quant at once) [O], for a unit in its attack
+/// state: the path's `{pose}` states ahead of the family's idle blend play
+/// from the next quant, each its full time [R fight13-38644: the guard
+/// 0x4dc05c08's AttackEntityTask ends at 146089 ms, `pose_to_idle_fight`
+/// (`pose_to_ag_idle` 0.25) shows at 146152 at a quant's time].
+pub fn attack_end_idle(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, tag: &str, fight: u8) -> bool {
+    let (Some(g), true) = (m.fsm.as_deref(), run.blow.is_some()) else { return false };
+    let Some(s) = attack_state(m, tag, fight) else { return false };
+    leave_attack(m, st, run);
+    let path = g.legs_search(s, "idle", Some(run.subset)).unwrap_or_default();
+    let pre: Vec<u16> = path[..path.len().saturating_sub(2)].to_vec();
+    if pre.is_empty() {
+        return false;
+    }
+    let cur = st.pose.clone().unwrap_or_else(|| m.bind());
+    let dur = m.pose_states.get(pre[0] as usize).copied().flatten().map_or(0.0, |to| m.blend_dur(&cur, to));
+    run.transit = Some(Transit { path: pre, t: 0.0, dur, idle: true });
+    true
+}
+
 /// Before `animate`, the AnimationsFSM's way out of a family its subset
 /// switch disabled [O, scene.dll; R fight13-38644: the guard's walk at
 /// 108811 ms, its subset switched to "fight" at 108626]:
@@ -571,11 +739,13 @@ fn fam_state(m: &PoseModel, g: &m2_game::anim_fsm::Fsm, st: &PoseState, fam: u8)
 ///   bones are already near its pose, 0x1001c020) ends in the animation
 ///   system's quant, and the next starts in the same quant at `delta`
 ///   (the guard's `from_default` at 108872 ms);
-/// - while the walk waits the legs ask for 'move' again each quant after
-///   the FSM's own, which leaves the state playing for the next (the
-///   guard's `from_fight` starts and stops at 108872 ms) [I: the request's
-///   site; R: the guard, and the default family's one-quant
-///   `pose_to_walk`];
+/// - while the walk waits the legs ask for 'move' again each quant
+///   (FootAnimFoot 0x4203d0 sends it unless the current state and the
+///   path's target are both enabled move states [O]), which leaves the
+///   state playing for the next (the guard's `from_fight` starts and stops
+///   at 108872 ms); with no request (the walk stopped) each state plays its
+///   time [R: the guards 0x460452b8 and 0x4dc05c08, and the default
+///   family's one-quant `pose_to_walk`];
 /// - with the path's own states left, the family switches and `animate`
 ///   starts its walk blend in the same quant.
 ///
@@ -587,20 +757,30 @@ pub fn transit(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, walking: bo
     let req = std::mem::take(&mut run.move_req);
     let cur = st.pose.clone().unwrap_or_else(|| m.bind());
     let mut started = false;
+    // The state an idle path is in, left by a move request.
+    let mut from_state = None;
     let mut tr = match run.transit.take() {
-        Some(mut tr) if walking => {
+        Some(tr) if tr.idle && req && walking => {
+            from_state = tr.path.first().copied();
+            None
+        }
+        // A path plays on when the walk stops [R fight13-38644: the
+        // guard 0x4dc05c08's walk stops at 146212 ms, `from_fight` and
+        // `from_default` play their time and `pose_to_walk` starts at
+        // 146333].
+        Some(mut tr) => {
             tr.t = m2_sim::num::st(tr.t as f64 + delta as f64);
-            tr
+            Some(tr)
         }
-        Some(_) => {
-            run.fam = run.subset;
-            return false;
-        }
+        None => None,
+    };
+    let mut tr = match tr.take() {
+        Some(tr) => tr,
         None => {
-            if !(req && walking && run.fam != run.subset) {
+            if !(req && walking && (run.fam != run.subset || from_state.is_some())) {
                 return false;
             }
-            let path = fam_state(m, g, st, run.fam).and_then(|s| g.legs_search(s, "move", Some(run.subset))).unwrap_or_default();
+            let path = from_state.or_else(|| fam_state(m, g, st, run.fam)).and_then(|s| g.legs_search(s, "move", Some(run.subset))).unwrap_or_default();
             let pre: Vec<u16> = path[..path.len().saturating_sub(2)].to_vec();
             if pre.is_empty() {
                 // Straight into the family's `{pose}` state: the walk
@@ -619,7 +799,7 @@ pub fn transit(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, walking: bo
             st.moving = None;
             st.idle_next = None;
             let dur = m.pose_states.get(pre[0] as usize).copied().flatten().map_or(0.0, |to| m.blend_dur(&cur, to));
-            Transit { path: pre, t: delta, dur }
+            Transit { path: pre, t: delta, dur, idle: false }
         }
     };
     // The states whose time is up end, the next starting at `delta`.
@@ -648,7 +828,7 @@ pub fn transit(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, walking: bo
     // next, which starts from the pose it reached [R fight13-38644: the
     // guard's `from_fight` starts and stops at 108872 ms, its pose far from
     // `from_default`'s; the default family's `pose_to_walk` lasts a quant].
-    if !started && !tr.path.is_empty() {
+    if !started && req && !tr.path.is_empty() {
         tr.path.remove(0);
         st.from = Some(pose.clone());
         tr.t = delta;

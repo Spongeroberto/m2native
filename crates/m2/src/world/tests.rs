@@ -5756,6 +5756,8 @@ fn subset_paths_follow_the_game_13_fight13() {
     let mut frame = 0.0;
     for q in [108811u32, 108872, 108933, 108994] {
         let d = dt[&q];
+        // The walk waits on the legs: MoveStep asks for 'move' each quant.
+        run.move_req = true;
         let held = super::pose::transit(&m, &mut st, &mut run, true, d);
         if !held {
             super::pose::animate(&m, &mut st, None, None, None, d, &m.family(run.fam));
@@ -5808,6 +5810,172 @@ fn subset_paths_follow_the_game_13_fight13() {
                 let Some(Moving::Walk { frame: fr }) = st.moving else { panic!() };
                 let game = aq[&q][0][2].as_f64().unwrap() as f32;
                 assert!((fr - game).abs() < 1e-3, "{fr} {game}");
+            }
+        }
+    }
+}
+
+/// The attack state's poses in run fight13-38644 [R, 'an'/'aq'/'bn';
+/// O ActionManager 0x70d6f0, Behaviour 0x4b3e30, AnimationsFSM 0x5315f0]:
+/// - the guard 0x460452b8's swings from its walk at 110245 ms: the walk
+///   stops for `pose_to_blow_01` (0.11 s) from the frame the walk applied,
+///   `blow_02` starts as the blend's time passes its length and each later
+///   blow starts in the attack state with no blend; every clip frame after
+///   each quant is the game's, and every box the zones made is the port's
+///   pose's within 1 cm (the request quants', the pose before the request);
+/// - the second guard 0x4dc05c08, its attack state held after its last
+///   blow, at its AttackEntityTask's end (146089 ms): the idle path
+///   `pose_to_idle_fight`, `from_fight`, `from_default` starts, shows a
+///   quant later at that quant's time, and the legs' move requests cut it:
+///   `from_fight` at 146212, `from_default` at 146270, `pose_to_walk` at
+///   146333, then the new attack's switch turns the walk through
+///   `from_default` (146395), `from_fight` and `pose_to_ag_walk` (146456)
+///   to `ag_walk` (146517), each time as the game's.
+#[test]
+fn swing_poses_follow_the_game_13_fight13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/fight13-38644/m2oracle-38644-loadsteps.jsonl") else { return };
+    use super::fight::SwingFsm;
+    use super::pose::{AnimRun, Moving, PoseState};
+    use std::collections::HashMap;
+    let mut quants = Vec::new();
+    let mut dt: HashMap<u32, f32> = HashMap::new();
+    let mut aq: HashMap<(String, u32), Vec<(String, String, f32)>> = HashMap::new();
+    let mut an: HashMap<(String, u32), Vec<(String, u64, f32, f32)>> = HashMap::new();
+    let mut bn: HashMap<(String, u32), [f32; 6]> = HashMap::new();
+    for l in text.lines() {
+        let tag = |ev: &str| l.starts_with(&format!("{{\"ev\":\"{ev}\""));
+        if !(tag("nq") || tag("mv") || tag("aq") || tag("an") || tag("bn")) {
+            continue;
+        }
+        if !(tag("nq") || l.contains("0x460452b8") || l.contains("0x4dc05c08")) {
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["t"].as_u64().unwrap() as u32;
+        if tag("nq") {
+            quants.push(t);
+            continue;
+        }
+        if tag("mv") {
+            dt.insert(t, v["dt"].as_f64().unwrap() as f32);
+            continue;
+        }
+        let e = v["e"].as_str().unwrap_or("").to_owned();
+        if tag("aq") {
+            let rows = v["a"].as_array().unwrap().iter().map(|a| (a[0].as_str().unwrap().to_owned(), a[1].as_str().unwrap().to_owned(), a[2].as_f64().unwrap() as f32)).collect();
+            aq.insert((e, t), rows);
+        } else if tag("an") {
+            let after = v["after"].as_array().unwrap().last().unwrap().clone();
+            an.entry((e, t)).or_default().push((v["tag"].as_str().unwrap().to_owned(), v["f"].as_u64().unwrap(), v["x"].as_f64().unwrap() as f32, after[2].as_f64().unwrap() as f32));
+        } else if !v["box"].is_null() {
+            let b: Vec<f32> = v["box"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+            bn.insert((e, t), [b[0], b[1], b[2], b[3], b[4], b[5]]);
+        }
+    }
+    let vfs = Arc::new(vfs);
+    let mut defs = super::defs::Defs::new(&vfs);
+    let def = defs.get(&vfs, "guard_veteran").unwrap();
+    let m = def.pose.clone().unwrap();
+    let g = m.fsm.clone().unwrap();
+    let (fight, default) = (g.subset("fight").unwrap(), g.subset("default").unwrap());
+    let names = |p: &[u16]| p.iter().map(|&k| g.states[k as usize].name.clone()).collect::<Vec<_>>();
+    let started = |e: &str, q: u32| an.get(&(e.to_owned(), q)).map(|r| r.iter().filter(|r| r.1 != 8).cloned().collect::<Vec<_>>()).unwrap_or_default();
+    // The guard's swings from its walk.
+    let e = "0x460452b8";
+    let walk = aq[&(e.to_owned(), 110180)].iter().find(|r| r.1 == "ag_walk").unwrap().2;
+    let wc = m.clip_index("ag_walk").unwrap();
+    let mut st = PoseState { pose: Some(m.clip(wc, walk - m.clips[wc].fps * 0.9 * dt[&110180])), moving: Some(Moving::Walk { frame: walk }), ..Default::default() };
+    let mut run = AnimRun { subset: fight, fam: fight, attack: true, ..Default::default() };
+    let mut fsm: Option<SwingFsm> = None;
+    let (mut boxes, mut frames) = (0, 0);
+    let from = quants.iter().position(|&q| q == 110245).unwrap();
+    for &q in quants[from..].iter().take_while(|&&q| q < 119744) {
+        let d = dt[&q];
+        let k = (e.to_owned(), q);
+        let row = aq.get(&k).and_then(|a| a.iter().find(|r| r.1.starts_with("blow")).cloned());
+        let start = started(e, q).into_iter().find(|r| r.0.starts_with("blow") || r.0.starts_with("pose_to_blow"));
+        match (&start, fsm) {
+            (Some(s), _) if s.0.starts_with("pose_to_blow") => {
+                assert_eq!(q, 110245);
+                fsm = Some(SwingFsm { blend: Some(s.2), time: d, hit: 0.0, last: 0.0 });
+            }
+            (Some(s), _) => {
+                let c = m.clip_index(&s.0).unwrap();
+                if let Some(f) = fsm.filter(|f| f.blend.is_some()) {
+                    let time = m2_sim::num::st(f.time as f64 + d as f64);
+                    assert!(time >= f.blend.unwrap(), "{q}: the blend ends as its time passes its length");
+                }
+                super::pose::blow_start(&m, &mut st, &mut run, &s.0, m.clips[c].fps * s.2, "attack");
+                fsm = Some(SwingFsm { blend: None, time: d, hit: 0.0, last: 0.0 });
+            }
+            (None, Some(f)) if f.blend.is_some() => fsm = Some(SwingFsm { time: m2_sim::num::st(f.time as f64 + d as f64), ..f }),
+            _ => fsm = row.as_ref().and(fsm),
+        }
+        assert!(super::pose::swing_pose(&m, &mut st, &mut run, "attack", fsm, d), "{q}");
+        if let Some(r) = &row {
+            let b = run.blow.clone().unwrap();
+            assert_eq!(m.clips[b.clip.unwrap() as usize].name, r.1, "{q}");
+            assert!((b.frame - r.2).abs() < 1e-3, "{q}: frame {} game {}", b.frame, r.2);
+            frames += 1;
+        }
+        if q == 110245 {
+            let s = started(e, q);
+            assert!(s.len() == 1 && s[0].0 == "pose_to_blow_01" && (s[0].3 - d).abs() < 1e-6, "{s:?}");
+            assert!(st.moving.is_none() && run.blow == Some(super::pose::Blow::default()));
+        }
+        if let Some(gb) = bn.get(&k) {
+            let p = if an.contains_key(&k) { st.pre.clone() } else { st.pose.clone() };
+            let b = m.local_box(&p.unwrap());
+            let dmax = (0..6).map(|i| (b[i] - gb[i]).abs()).fold(0.0, f32::max);
+            assert!(dmax < 0.01, "{q}: box off by {dmax}");
+            boxes += 1;
+        }
+    }
+    assert!(frames > 100 && boxes > 20, "{frames} frames, {boxes} boxes");
+    // The second guard's attack end.
+    let e = "0x4dc05c08";
+    let last = quants.iter().rev().filter(|&&q| q < 146089).filter_map(|&q| aq.get(&(e.to_owned(), q)).and_then(|a| a.iter().find(|r| r.1.starts_with("blow")).cloned()).map(|r| (q, r))).take(1).collect::<Vec<_>>();
+    // Stopped on its last key.
+    let (name, past) = (last[0].1 .1.clone(), last[0].1 .2);
+    let c = m.clip_index(&name).unwrap();
+    assert!(past > m.clips[c].last, "{past}");
+    let mut st = PoseState { pose: Some(m.clip(c, m.clips[c].last)), ..Default::default() };
+    let mut run = AnimRun { subset: default, fam: fight, blow: Some(super::pose::Blow { clip: Some(c as u16), frame: past, rate: 0.0 }), ..Default::default() };
+    assert!(super::pose::attack_end_idle(&m, &mut st, &mut run, "attack", fight));
+    let tr = run.transit.clone().unwrap();
+    assert_eq!(names(&tr.path), ["pose_to_idle_fight", "from_fight", "from_default"]);
+    for q in [146152u32, 146212, 146270, 146333, 146395, 146456, 146517] {
+        let d = dt[&q];
+        // The legs' 'move' requests, made by MoveStep a quant before: the
+        // walk set at 146089 (after the guard's step) asks at 146152, then
+        // stops at 146212; the pursuit's walk set at 146333 asks from
+        // there. The new attack's switch at 146333.
+        run.move_req = [146212, 146395, 146456, 146517].contains(&q);
+        if q == 146395 {
+            run.subset = fight;
+        }
+        let held = super::pose::transit(&m, &mut st, &mut run, true, d);
+        if !held {
+            super::pose::animate(&m, &mut st, None, None, None, d, &m.family(run.fam));
+        }
+        let s = started(e, q);
+        let head = run.transit.as_ref().map(|t| (g.states[t.path[0] as usize].name.clone(), t.t, t.dur));
+        match q {
+            146152 => assert!(head == Some(("pose_to_idle_fight".into(), d, 0.25)) && s[0].0 == "pose_to_ag_idle" && s[0].2 == 0.25 && (s[0].3 - d).abs() < 1e-6, "{head:?} {s:?}"),
+            146212 => assert!(head == Some(("from_fight".into(), d, 0.07)) && s[0].0 == "pose_to_ag_idle" && s[0].2 == 0.07, "{head:?} {s:?}"),
+            146270 | 146395 => assert!(head == Some(("from_default".into(), d, 0.07)) && s[0].0 == "pose_to_idle" && (s[0].3 - d).abs() < 1e-6, "{q} {head:?} {s:?}"),
+            146333 => {
+                assert!(!held && s[0].0 == "pose_to_walk", "{s:?}");
+                assert_eq!(st.moving, Some(Moving::Blend { t: d, dur: 0.25 }));
+            }
+            146456 => {
+                assert!(!held && run.fam == fight && s.last().unwrap().0 == "pose_to_ag_walk", "{s:?}");
+                assert_eq!(st.moving, Some(Moving::Blend { t: s.last().unwrap().3, dur: 0.25 }));
+            }
+            _ => {
+                let Some(Moving::Walk { frame }) = st.moving else { panic!("{:?}", st.moving) };
+                assert!(s[0].0 == "ag_walk" && (frame - s[0].3).abs() < 1e-4, "{frame} {s:?}");
             }
         }
     }

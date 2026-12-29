@@ -2562,7 +2562,8 @@ impl World {
         // (FootAnimFoot 0x420320/0x420540) [O]; the FSM blends in from then
         // [R walkpos13b-42268: the taxer, at its escape point at 4455 ms,
         // picks its idle clip at 5072 ms, not 300 ms earlier].
-        let standing = idle_standing(e, u, repairing);
+        // An idle path the attack's end asked for plays first.
+        let standing = idle_standing(e, u, repairing) && !self.anim_runs.get(&id).is_some_and(|r| r.transit.as_ref().is_some_and(|t| t.idle));
         let fresh = u.fsm_new;
         let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
         u.fsm_new = false;
@@ -2685,22 +2686,68 @@ impl World {
         let Some(e) = self.ents.get(&id) else { return };
         let Some(m) = e.def.pose.clone() else { return };
         let idles = self.idle_set(id);
-        let idle = e.unit.as_ref().and_then(|u| u.idle.clone());
+        let mut idle = e.unit.as_ref().and_then(|u| u.idle.clone());
+        // The attack state (`pose::swing_pose`): a swing the Attacker
+        // started, or the state it left that no request ended yet.
+        let swing = e.fighter.swing.as_ref().and_then(|s| s.fsm.map(|f| (f, Self::swing_tag(e, s.action))));
+        let held = e.fighter.in_attack.is_some() && e.unit.as_ref().is_some_and(|u| !u.motion.moving);
+        if swing.is_some() && !self.anim_runs.contains_key(&id) {
+            if let Some(ws) = m.fsm.as_ref().and_then(|g| g.work_subset) {
+                self.anim_runs.insert(id, pose::AnimRun { subset: ws, fam: ws, ..Default::default() });
+            }
+        }
         let st = self.poses.entry(id).or_default();
         let fam = match self.anim_runs.get_mut(&id) {
             Some(run) => {
+                match &swing {
+                    Some((f, tag)) => {
+                        if pose::swing_pose(&m, st, run, tag, Some(*f), delta) {
+                            return;
+                        }
+                    }
+                    None if run.blow.is_some() => {
+                        if held && pose::swing_pose(&m, st, run, "", None, delta) {
+                            return;
+                        }
+                        pose::leave_attack(&m, st, run);
+                    }
+                    None => {}
+                }
                 let walking = match (&idle, &idles) {
                     (Some(i), Some(_)) => i.pose.is_some_and(|t| t <= 0.0) && st.moving.is_some(),
                     _ => true,
                 };
+                let idle_path = run.transit.as_ref().is_some_and(|t| t.idle);
                 if pose::transit(&m, st, run, walking, delta) {
                     return;
                 }
-                m.family(run.fam)
+                if idle_path && run.transit.is_none() && st.moving.is_none() {
+                    // The path's last `{pose}` state reached its time: the
+                    // family's idle blend starts in the same quant.
+                    let i = IdleAnim { pose: Some(delta), clip: None, frame: 0.0 };
+                    if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+                        u.idle = Some(i.clone());
+                    }
+                    idle = Some(i);
+                }
+                let st = self.poses.get_mut(&id).unwrap();
+                let fam = m.family(self.anim_runs[&id].fam);
+                pose::animate(&m, st, idle.as_ref(), was, idles.as_ref(), delta, &fam);
+                return;
             }
             None => m.family(m.fsm.as_ref().and_then(|g| g.work_subset).unwrap_or(0)),
         };
         pose::animate(&m, st, idle.as_ref(), was, idles.as_ref(), delta, &fam);
+    }
+
+    /// A swing's clip picked (`pose::blow_start`).
+    pub(super) fn blow_start(&mut self, id: Id, clip: &str, rate: f32) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let Some(m) = e.def.pose.clone() else { return };
+        let tag = e.fighter.swing.as_ref().map_or_else(|| "attack".to_owned(), |s| Self::swing_tag(e, s.action));
+        let Some(ws) = m.fsm.as_ref().and_then(|g| g.work_subset) else { return };
+        let run = self.anim_runs.entry(id).or_insert(pose::AnimRun { subset: ws, fam: ws, ..Default::default() });
+        pose::blow_start(&m, self.poses.entry(id).or_default(), run, clip, rate, &tag);
     }
 
     /// The behaviour's mode switches that reach the AnimationsFSM as notify
@@ -2721,8 +2768,12 @@ impl World {
             return;
         }
         let mut r = run;
+        let mut ended = None;
         if r.attack != attack {
             r.attack = attack;
+            if !attack {
+                ended = Some(r.subset);
+            }
             r.subset = if attack { g.subset("fight") } else { Some(ws) }.unwrap_or(r.subset);
         }
         if r.fear != fear {
@@ -2731,6 +2782,17 @@ impl World {
                 r.subset = g.subset("panic").unwrap_or(r.subset);
             } else if !r.attack {
                 r.subset = ws;
+            }
+        }
+        // The attack mode's end asks the legs' FSM for 'idle' at once
+        // (0x4b3e30 → 0x5315f0) [O]: a unit in its attack state leaves it.
+        if let (Some(fight), Some(m)) = (ended, e.def.pose.clone()) {
+            if r.blow.is_some() && e.alive {
+                let st = self.poses.entry(id).or_default();
+                pose::attack_end_idle(&m, st, &mut r, "attack", fight);
+                if let Some(e) = self.ents.get_mut(&id) {
+                    e.fighter.in_attack = None;
+                }
             }
         }
         self.anim_runs.insert(id, r);

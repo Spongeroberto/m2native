@@ -427,7 +427,7 @@ impl World {
 
     /// The animation tag action `i` plays (`attack` when the def has no
     /// state for its own).
-    fn swing_tag(e: &super::Ent, i: usize) -> String {
+    pub(super) fn swing_tag(e: &super::Ent, i: usize) -> String {
         let tag = e.def.actions[i].animation.to_ascii_lowercase();
         if e.def.anims.by_tag.contains_key(&tag) { tag } else { "attack".to_owned() }
     }
@@ -437,20 +437,26 @@ impl World {
     /// (most melee `attack_fight`s) draws from the synced generator
     /// (0x4c87b0, site 0x4c87b8) [O]; otherwise the clips take turns [I].
     fn swing_clip(&mut self, id: Id, i: usize) -> (f64, f64, f32) {
+        let (hit, dur, last, _) = self.swing_clip_named(id, i);
+        (hit, dur, last)
+    }
+
+    /// `swing_clip`, with the clip's name and frames a second.
+    fn swing_clip_named(&mut self, id: Id, i: usize) -> (f64, f64, f32, Option<(String, f32)>) {
         let e = &self.ents[&id];
         let tag = Self::swing_tag(e, i);
-        let of = |c: &m2_game::combat::AttackClip| (c.hit as f64, c.duration, m2_sim::num::st(c.frames.saturating_sub(1) as f64 / (c.fps as f64 * c.speed as f64)));
+        let of = |c: &m2_game::combat::AttackClip| (c.hit as f64, c.duration, m2_sim::num::st(c.frames.saturating_sub(1) as f64 / (c.fps as f64 * c.speed as f64)), Some((c.clip.clone(), c.fps * c.speed)));
         if e.def.anims.random.contains(&tag) {
             let anims = e.def.clone();
             match anims.anims.start_clip(&tag, &mut self.rng) {
                 Some(c) => of(c),
-                None => (0.5, 1.0, 1.0),
+                None => (0.5, 1.0, 1.0, None),
             }
         } else {
             match e.def.anims.by_tag.get(&tag) {
                 Some(c) if !c.is_empty() => of(&c[e.fighter.swings as usize % c.len()]),
                 // [I] no clip: one hit a second.
-                _ => (0.5, 1.0, 1.0),
+                _ => (0.5, 1.0, 1.0, None),
             }
         }
     }
@@ -505,7 +511,10 @@ impl World {
         fsm.time = m2_sim::num::st(fsm.time as f64 + delta as f64);
         if let Some(b) = fsm.blend {
             if fsm.time >= b {
-                let (hit, dur, last) = self.swing_clip(id, sw.action);
+                let (hit, dur, last, clip) = self.swing_clip_named(id, sw.action);
+                if let Some((name, rate)) = clip {
+                    self.blow_start(id, &name, rate);
+                }
                 let origin = now - (delta as f64 * 1000.0).round() as i64;
                 fsm = SwingFsm { blend: None, time: delta, hit: hit as f32, last };
                 sw.hit_at = origin + (hit * 1000.0) as i64;
