@@ -6302,8 +6302,11 @@ fn install_unit_death_phases_run_on_quant_deadlines() {
 /// run av2d-28544 [R, hooks on 0x553090] logged phase 0 → 2 after 3,143
 /// ms for two hero_warriors and 3,833 ms for an undead_skeleton (r60-40840:
 /// hero_warriors 3,077 and 3,083 ms; fight13-38644: skeletons 3.82 to
-/// 3.89 s), the game's frames moving it by up to about 70 ms; the port's
-/// death animation gets there within two quants.
+/// 3.89 s): the death clip's frames (hero_warrior 90 at 30 a second
+/// after its 0.075 s `to_death1` blend, the skeleton 115 with none) up to
+/// the quant whose frame passes the last (0x1001f190: ANM_STOP once
+/// `last < frame`, the frame advanced by fps · delta · speed, fps the
+/// list's speed · 50 in f32, 0x1001fe30 [O]).
 #[test]
 fn install_final_death_ends_phase_0_with_the_clip() {
     let Some(mut w) = single_01(5) else { return };
@@ -6316,7 +6319,9 @@ fn install_final_death_ends_phase_0_with_the_clip() {
     w.quant(TICK_MS);
     w.kill(hero, None);
     w.kill(skel, None);
-    let t0 = w.now();
+    // The game's phase-0 setter runs in the death quant; the port's is the
+    // quant after these kills.
+    let t0 = w.now() + TICK_MS as i64;
     let mut at = [None, None];
     while w.now() < t0 + 6000 && at.iter().any(|a| a.is_none()) {
         w.quant(TICK_MS);
@@ -6327,9 +6332,21 @@ fn install_final_death_ends_phase_0_with_the_clip() {
             }
         }
     }
-    for (got, want) in at.into_iter().zip([3143i64, 3833]) {
-        let got = got.expect("phase 2");
-        assert!((got - want).abs() <= 2 * TICK_MS as i64, "phase 0 lasted {got} ms against {want}: {at:?}");
+    let hero_m = w.ents[&hero].def.pose.clone().unwrap();
+    assert_eq!(hero_m.death.unwrap().to_death.map(|b| b.dur), Some(0.075), "hero_warrior's to_death1 blend");
+    // The rules give, in 50 ms quants: hero_warrior the blend's two quants
+    // (0.05, 0.10 ≥ 0.075; the clip starts in the second a quant's frames
+    // on), then the first quant whose frame passes 90 (60 × 1.5 at
+    // 30.000002 a second is 90.00001, as the game's f32 makes it): 61
+    // quants; the skeleton the first past 115: 77 quants.
+    assert_eq!(at, [Some(3050), Some(3850)]);
+    // The game's quants are not 50 ms: each crossing lands up to a quant
+    // late (the blend's and the clip's), so its times sit from a quant
+    // before the port's to two after.
+    for (got, game) in [(3050i64, &[3143i64, 3077, 3083][..]), (3850, &[3833, 3820, 3890][..])] {
+        for &g in game {
+            assert!(g - got > -(TICK_MS as i64) && g - got < 2 * TICK_MS as i64, "{got} against the game's {g}");
+        }
     }
 }
 
@@ -6397,3 +6414,4 @@ fn install_perk_ticks_leave_their_residue() {
     let b = World::restore(w.vfs.clone(), 0.0, &w.state().unwrap()).unwrap();
     assert_eq!(b.ents[&hero].fighter.perks.residue, (dps, def));
 }
+
