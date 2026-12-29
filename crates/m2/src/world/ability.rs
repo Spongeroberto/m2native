@@ -316,9 +316,9 @@ fn theft_victim(w: &World, id: Id, c: Id) -> bool {
     if e.alive {
         e.kind == Kind::Building && !e.has_class("castle") && !e.has_class("tower_guard") && super::ai::at_war(w, me.kingdom, e.kingdom)
     } else {
-        // 0x552c20: a unit whose Death state is 4 (the corpse) [I: a dead
-        // unit still in the world].
-        e.is_unit()
+        // 0x552c20: a unit whose UnitDeath phase is 4 (its tombstone
+        // stands, `grave_alive`) [O].
+        e.is_unit() && w.death_phase(c) == Some(4)
     }
 }
 

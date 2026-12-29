@@ -535,6 +535,13 @@ pub enum PerkBlock {
     /// looks the name up among the 23 types other than `dummy` and `fx`;
     /// an empty or unknown name is `None`, which keeps every block out).
     Imunity2Perks(Option<String>),
+    /// `tagname` modifier (DAT_00a131c8) and its `tag` (DAT_00887fa8):
+    /// no apply of its own; `imunity2tags` blocks find it by the tag.
+    TagName(Option<String>),
+    /// `imunity2tags` modifier (DAT_00a131cc) and its `tag`.
+    Imunity2Tags(Option<String>),
+    /// `visor` modifier (DAT_00a131c4): scales the FogVisor's `multi`.
+    Visor(f32),
     Other(String),
 }
 
@@ -563,6 +570,9 @@ impl PerkBlock {
             PerkBlock::Stun => "Stun",
             PerkBlock::Petrify => "Petrify",
             PerkBlock::Imunity2Perks(_) => "Imunity2Perks",
+            PerkBlock::Visor(_) => "Visor",
+            PerkBlock::TagName(_) => "TagName",
+            PerkBlock::Imunity2Tags(_) => "Imunity2Tags",
             PerkBlock::Other(t) => t,
         }
     }
@@ -572,14 +582,15 @@ impl PerkBlock {
     /// active block of every perk on the unit through 0x48a3f0) [O]:
     /// `imunity2perks` takes the blocks of its type, or all of them when
     /// it has none (0x48ce30); `imunity2specials` takes `taunted`;
-    /// `imunity2knockback` takes `knockback`. [I] `imunity2tags` takes
-    /// the `tagname` blocks of its tag in the game; tags are not kept, so
-    /// it takes nothing here (a `tagname` block never decides a refusal).
+    /// `imunity2knockback` takes `knockback`; `imunity2tags` takes the
+    /// `tagname` blocks of an equal tag (strcmp) — a `tagname` block never
+    /// decides a refusal, so that only takes the tag off the new perk.
     pub fn disables(&self, b: &PerkBlock) -> bool {
         let is = |t: &str| b.type_name().eq_ignore_ascii_case(t);
         match self {
             PerkBlock::Imunity2Perks(None) => true,
             PerkBlock::Imunity2Perks(Some(t)) => is(t),
+            PerkBlock::Imunity2Tags(Some(t)) => matches!(b, PerkBlock::TagName(Some(u)) if u == t),
             PerkBlock::Other(o) if o.eq_ignore_ascii_case("Imunity2Specials") => is("Taunted"),
             PerkBlock::Other(o) if o.eq_ignore_ascii_case("Imunity2Knockback") => is("Knockback"),
             _ => false,
@@ -587,8 +598,9 @@ impl PerkBlock {
     }
 }
 
-/// One perk of perks.xml (`liveTime` 0 = permanent, `period` of the
-/// periodic blocks).
+/// One perk of perks.xml: `liveTime` and `period` are -1 when absent
+/// (parser 0x48bd60) [O]. A negative `liveTime` is permanent; one below
+/// 1e-5 in magnitude is a one-shot ([`PerkDef::one_shot`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PerkDef {
     pub name: String,
@@ -601,6 +613,16 @@ pub struct PerkDef {
 #[derive(Debug, Clone, Default)]
 pub struct PerkDb {
     pub perks: HashMap<String, PerkDef>,
+}
+
+impl PerkDef {
+    /// PerkExt::Add (0x66dfc0) applies a perk whose `|liveTime| < 1e-5`
+    /// and takes it back at once (0x48ac10, then 0x48ade0 and delete)
+    /// instead of timing it [O]: the `health_*` perks and
+    /// `resurrect_if_can`.
+    pub fn one_shot(&self) -> bool {
+        self.live_time.abs() < 1e-5
+    }
 }
 
 impl PerkDb {
@@ -628,6 +650,10 @@ impl PerkDb {
                             "Speed" => PerkBlock::Speed(tv_f(b, "value").unwrap_or(1.0).clamp(0.01, 5.0)),
                             "Stun" => PerkBlock::Stun,
                             "Petrify" => PerkBlock::Petrify,
+                            // 0x48b8c0: `value` 1 by default, clamped to [0.01, 50].
+                            "Visor" => PerkBlock::Visor(tv_f(b, "value").unwrap_or(1.0).clamp(0.01, 50.0)),
+                            "TagName" => PerkBlock::TagName(tv_s(b, "tag").map(str::to_owned)),
+                            "Imunity2Tags" => PerkBlock::Imunity2Tags(tv_s(b, "tag").map(str::to_owned)),
                             "Imunity2Perks" => PerkBlock::Imunity2Perks(
                                 tv_s(b, "typeName").and_then(|n| MODIFIER_TYPES.iter().find(|t| t.eq_ignore_ascii_case(n))).map(|t| (*t).to_owned()),
                             ),
@@ -637,7 +663,7 @@ impl PerkDb {
                     .collect();
                 perks.insert(
                     name.to_ascii_lowercase(),
-                    PerkDef { name: name.to_owned(), live_time: tv_f(p, "liveTime").unwrap_or(0.0), period: tv_f(p, "period").unwrap_or(0.0), blocks },
+                    PerkDef { name: name.to_owned(), live_time: tv_f(p, "liveTime").unwrap_or(-1.0), period: tv_f(p, "period").unwrap_or(-1.0), blocks },
                 );
             }
         }
@@ -662,6 +688,10 @@ pub struct ActivePerk {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct Perks {
     pub list: Vec<ActivePerk>,
+    /// What the periodic ticks left in the cache: skill and resistance per
+    /// channel ([`Perks::tick_residue`]); saved apart (STATE_VERSION 48).
+    #[serde(skip)]
+    pub residue: ([f32; 3], [f32; 3]),
 }
 
 impl Perks {
@@ -673,8 +703,8 @@ impl Perks {
     /// period after the start.
     pub fn add(&mut self, db: &PerkDb, base: &[String], name: &str, now: i64) -> bool {
         let Some(p) = db.get(name) else { return false };
-        let until = if p.live_time > 0.0 { now + (p.live_time as f64 * 1000.0) as i64 } else { 0 };
-        let next_tick = now + (p.period.max(0.0) as f64 * 1000.0) as i64;
+        let until = if p.live_time > 0.0 { now + period_ms(p.live_time) } else { 0 };
+        let next_tick = now + period_ms(p.period.max(0.0));
         if let Some(a) = self.list.iter_mut().find(|a| a.name.eq_ignore_ascii_case(name)) {
             a.until = until;
         } else if self.refuses(db, base, p) {
@@ -732,28 +762,40 @@ impl Perks {
         })
     }
 
-    /// One quant: drop expired perks and return the health and mana changes
-    /// of the periodic blocks that came due.
-    pub fn quant(&mut self, db: &PerkDb, now: i64) -> (f32, f32) {
-        self.list.retain(|a| a.until == 0 || now < a.until);
-        let (mut hp, mut mana) = (0.0f32, 0.0f32);
+    /// The perks whose period timer fires at `now`, in list (add) order.
+    /// PerkInstance (ctor 0x48d010) starts a period timer when `period > 0`
+    /// and a `liveTime` timer when `liveTime > 0`, in that order, so on a
+    /// quant where both are due the tick comes first. The timer list
+    /// (0x7214b0) fires a timer once its deadline `<=` now and re-arms it
+    /// at `now + round(period * 1000)` (0x720e60); the period timer calls
+    /// Perks 0x66c060 (PerkInstance 0x48d110 slot 1 → listener slot 1),
+    /// which runs the whole apply 0x48ac10 again [O].
+    pub fn due(&mut self, db: &PerkDb, now: i64) -> Vec<String> {
+        let mut out = Vec::new();
         for a in &mut self.list {
             let Some(p) = db.get(&a.name) else { continue };
-            if p.period <= 0.0 {
-                continue;
-            }
-            while now >= a.next_tick {
-                a.next_tick += (p.period as f64 * 1000.0).max(1.0) as i64;
-                for b in &p.blocks {
-                    match b {
-                        PerkBlock::HealthChange(v) => hp += v,
-                        PerkBlock::ManaChange(v) => mana += v,
-                        _ => {}
-                    }
-                }
+            if p.period > 0.0 && now >= a.next_tick {
+                a.next_tick = now + period_ms(p.period);
+                out.push(a.name.clone());
             }
         }
-        (hp, mana)
+        out
+    }
+
+    /// A period tick of `name` (0x66c060 runs the whole apply 0x48ac10
+    /// again) [O]: its skill and resistance blocks add to the cache once
+    /// more (0x48a440, get + value, set), while the perk's removal takes
+    /// them back once (0x48ade0), so each tick's value stays on the unit
+    /// (`hand_a_p5_d_m1`, 30 s with a 2 s period, leaves MeleeSkill +75 and
+    /// MeleeResistance -15).
+    pub fn tick_residue(&mut self, db: &PerkDb, name: &str) {
+        for b in db.get(name).map(|p| p.blocks.as_slice()).unwrap_or(&[]).iter().take(10) {
+            match b {
+                PerkBlock::Skill(c, v) => self.residue.0[*c as usize] += v,
+                PerkBlock::Resistance(c, v) => self.residue.1[*c as usize] += v,
+                _ => {}
+            }
+        }
     }
 
     /// The `stun` and `petrify` blocks of the active perks: the modifier
@@ -767,10 +809,11 @@ impl Perks {
             .sum()
     }
 
-    /// The cache additions of the active perks: skill (dps) and resistance
-    /// (defence) per channel (cache aggregation 0x647e60 adds them).
+    /// The cache additions of the active perks and the ticks' residue:
+    /// skill (dps) and resistance (defence) per channel (cache aggregation
+    /// 0x647e60 adds them).
     pub fn cache(&self, db: &PerkDb) -> ([f32; 3], [f32; 3], bool) {
-        let (mut dps, mut def, mut stun) = ([0.0f32; 3], [0.0f32; 3], false);
+        let (mut dps, mut def, mut stun) = (self.residue.0, self.residue.1, false);
         for a in &self.list {
             for b in db.get(&a.name).map(|p| p.blocks.as_slice()).unwrap_or(&[]) {
                 match b {
@@ -783,6 +826,12 @@ impl Perks {
         }
         (dps, def, stun)
     }
+}
+
+/// A timer's duration in ms: `round(seconds * 1000)` (0x720e60, x87
+/// rounding to nearest even).
+fn period_ms(seconds: f32) -> i64 {
+    (seconds as f64 * 1000.0).round_ties_even() as i64
 }
 
 /// Seconds of a rest in a building to heal fully: CommodityRest's healing
@@ -875,6 +924,43 @@ mod tests {
         assert!(k.add(&db, &[], "state_stun", 0) && k.add(&db, &[], "state_imunity2stun", 0));
         assert!(k.add(&db, &[], "state_stun", 100));
         assert_eq!(k.list.iter().find(|a| a.name == "state_stun").unwrap().until, 100 + 3000);
+    }
+
+    /// liveTime/period default to -1 (0x48bd60); liveTime 0 is a one-shot;
+    /// `tag` and `visor` values (0x48b8c0).
+    #[test]
+    fn install_perk_one_shots_tags_and_visor() {
+        let Some(vfs) = crate::install::vfs() else { return };
+        let db = PerkDb::load(&vfs).unwrap();
+        let p = |n: &str| db.get(n).unwrap();
+        assert!(p("health_m50").one_shot() && p("resurrect_if_can").one_shot());
+        assert_eq!((p("perk_imunity2stun").live_time, p("perk_imunity2stun").period), (-1.0, -1.0));
+        assert!(!p("perk_imunity2stun").one_shot() && !p("state_poison").one_shot());
+        assert!(p("state_goblin_poison").blocks.contains(&PerkBlock::TagName(Some("goblin_poison".into()))));
+        assert_eq!(p("state_elixir_antipoison").blocks, [PerkBlock::Imunity2Tags(Some("goblin_poison".into()))]);
+        assert_eq!(p("state_recon").blocks[0], PerkBlock::Visor(2.0));
+        // An antipoison takes the tag off a later poison, but its health change stays: not refused.
+        let mut k = Perks::default();
+        assert!(k.add(&db, &[], "state_elixir_antipoison", 0));
+        assert!(k.add(&db, &[], "state_goblin_poison", 0));
+    }
+
+    /// The period timer (0x48d010, 0x7214b0, 0x720e60): due once its
+    /// deadline is reached, re-armed from the firing time.
+    #[test]
+    fn install_perk_period_timer() {
+        let Some(vfs) = crate::install::vfs() else { return };
+        let db = PerkDb::load(&vfs).unwrap();
+        let mut k = Perks::default();
+        assert!(k.add(&db, &[], "state_poison", 0));
+        assert_eq!((k.list[0].until, k.list[0].next_tick), (20_000, 1_000));
+        assert!(k.due(&db, 950).is_empty());
+        assert_eq!(k.due(&db, 1_000), ["state_poison"]);
+        assert!(k.due(&db, 1_000).is_empty(), "once per deadline");
+        // A late firing re-arms from the firing time, not the deadline.
+        assert_eq!(k.due(&db, 2_030), ["state_poison"]);
+        assert_eq!(k.list[0].next_tick, 3_030);
+        assert!(k.due(&db, 9_000).len() == 1 && k.list[0].next_tick == 10_000, "no catching up");
     }
 
     /// `alignment` "help" is the heal alignment (0x4a6590); the help and

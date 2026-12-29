@@ -1176,9 +1176,73 @@ impl World {
         let had = e.fighter.perks.has(name);
         let on = e.fighter.perks.add(&db, &e.def.default_perks, name, now);
         if on && !had {
+            self.perk_values(id, name);
             self.perk_mover(id, name, true);
+            let Some(p) = db.get(name) else { return on };
+            if p.one_shot() {
+                self.remove_perk(id, name);
+                return false;
+            }
+            // 0x66dea0 after a timed perk went on: its `imunity2tags`
+            // blocks take off (PerkExt::Remove 0x66d9f0) every perk on the
+            // unit with a `tagname` block of an equal tag [O].
+            for b in p.blocks.iter().take(10) {
+                let m2_game::combat::PerkBlock::Imunity2Tags(Some(t)) = b else { continue };
+                let gone: Vec<String> = self.ents[&id]
+                    .fighter
+                    .perks
+                    .list
+                    .iter()
+                    .filter(|a| !a.name.eq_ignore_ascii_case(name))
+                    .filter(|a| db.get(&a.name).is_some_and(|q| q.blocks.iter().take(10).any(|x| matches!(x, m2_game::combat::PerkBlock::TagName(Some(u)) if u == t))))
+                    .map(|a| a.name.clone())
+                    .collect();
+                for g in gone {
+                    self.remove_perk(id, &g);
+                }
+            }
         }
         on
+    }
+
+    /// The `healthchange` and `manachange` blocks of a perk being applied
+    /// (0x48ac10 → 0x48a880 / 0x48a9f0) [O]: on a living unit, Health
+    /// (ctx[4]) takes `value` at once, bounded (0x443010), when that moves
+    /// it by more than 1e-5; at 0 or below the unit dies (0x47f790). Mana
+    /// (ctx[5]) likewise (0x569580). The periodic ticks come on top
+    /// ([`Perks::quant`]).
+    pub(super) fn perk_values(&mut self, id: Id, name: &str) {
+        let db = self.defs.perks.clone();
+        let Some(p) = db.get(name) else { return };
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        let mut dies = false;
+        let mut rises = false;
+        for b in p.blocks.iter().take(10) {
+            match *b {
+                m2_game::combat::PerkBlock::HealthChange(v) if e.alive => {
+                    let mut h = Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
+                    h.add(v);
+                    if (h.value - e.hp).abs() > 1e-5 {
+                        e.hp = h.value;
+                        dies |= e.hp <= 0.0;
+                    }
+                }
+                m2_game::combat::PerkBlock::ManaChange(v) if e.fighter.has_mana => {
+                    let m = m2_sim::num::st(e.fighter.mana as f64 + v as f64).clamp(0.0, e.fighter.max_mana);
+                    if (m - e.fighter.mana).abs() > 1e-5 {
+                        e.fighter.mana = m;
+                    }
+                }
+                ref b if b.type_name().eq_ignore_ascii_case("Resurrect") => rises = true,
+                _ => {}
+            }
+        }
+        if dies {
+            self.kill(id, None);
+        }
+        if rises {
+            self.resurrect_in_place(id);
+        }
     }
 
     /// PerkExt::Remove (0x66d9f0): the perk comes off and takes its mover
@@ -1196,16 +1260,34 @@ impl World {
     /// (0x4eae60); `roots` does the same with 0.001 (0x3a83126f). [I] the
     /// second value `speed` scales (Perks +0x28 vt+0x24, read by the HUD
     /// only) is not kept.
+    ///
+    /// `visor` scales the FogVisor (ctx[10]): 0x59b600 with the value on
+    /// apply and with `1/value` on removal does `multi *= f` and, when
+    /// that moves `multi` by more than 1e-5, redoes the disc (0x59b190)
+    /// with `multi * radius`; the next explore uses it [O]. [I] the port
+    /// keeps only `multi * radius`, so it scales that (equal while
+    /// `multi` starts at 1; a removal can differ by a rounding).
     pub(super) fn perk_mover(&mut self, id: Id, name: &str, on: bool) {
         let db = self.defs.perks.clone();
         let Some(p) = db.get(name) else { return };
-        let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) else { return };
+        let Some(e) = self.ents.get_mut(&id) else { return };
         for b in p.blocks.iter().take(10) {
             let f = match b {
                 m2_game::combat::PerkBlock::Speed(v) => *v,
+                m2_game::combat::PerkBlock::Visor(v) => {
+                    if let Some(vis) = e.visor.as_mut() {
+                        let f = if on { *v } else { m2_sim::num::st(1.0 / *v as f64) };
+                        let r = m2_sim::num::st(vis.radius as f64 * f as f64);
+                        if (vis.radius - r).abs() > 1e-5 {
+                            vis.radius = r;
+                        }
+                    }
+                    continue;
+                }
                 b if b.type_name() == "Roots" => f32::from_bits(0x3a83126f),
                 _ => continue,
             };
+            let Some(u) = e.unit.as_mut() else { continue };
             if on {
                 u.motion.foot.apply_speed_factor(f);
             } else {
@@ -1396,7 +1478,6 @@ impl World {
         let db = self.defs.perks.clone();
         let rest = self.defs.rest_healing_time;
         let ids: Vec<Id> = self.ents.iter().filter(|(_, e)| e.alive && e.unit.is_some()).map(|(i, _)| *i).collect();
-        let mut dead = Vec::new();
         // Units a stun or petrify perk ran out on (0x48ade0; the mover
         // blocks are taken back at once).
         let mut expired = Vec::new();
@@ -1404,26 +1485,34 @@ impl World {
         for id in ids {
             let e = self.ents.get_mut(&id).unwrap();
             if !e.fighter.perks.list.is_empty() {
+                // Period ticks first, then the liveTime ends ([`Perks::due`]).
+                let ticks = e.fighter.perks.due(&db, now);
                 let held = e.fighter.perks.locks(&db);
                 let gone = e.fighter.perks.take_expired(now);
-                let (hp, mana) = e.fighter.perks.quant(&db, now);
                 ran_out.extend(gone.into_iter().map(|n| (id, n)));
                 if held != e.fighter.perks.locks(&db) {
                     expired.push(id);
                 }
-                if mana != 0.0 && e.fighter.has_mana {
-                    e.fighter.mana = m2_sim::num::st(e.fighter.mana as f64 + mana as f64).clamp(0.0, e.fighter.max_mana);
-                }
-                e.fighter.refresh_cache(&db);
-                if hp != 0.0 {
-                    let mut h = Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
-                    h.add(hp);
-                    e.hp = h.value;
-                    if e.hp <= 0.0 {
-                        dead.push(id);
+                // A tick runs the apply again (0x66c060 → 0x48ac10): each
+                // perk's health and mana blocks in order, bounded each time,
+                // its skill and resistance into the cache once more and its
+                // speed, roots and visor factors again; the removal takes
+                // each back once, so the ticks' share stays
+                // ([`Perks::tick_residue`]; `test_speed` and
+                // `hand_a_p5_d_m1` are the periodic perks with such
+                // blocks). [I] the stun / petrify / kicked / fearless
+                // counters are not run again (no periodic perk has them).
+                for n in &ticks {
+                    self.perk_values(id, n);
+                    self.perk_mover(id, n, true);
+                    if let Some(e) = self.ents.get_mut(&id) {
+                        e.fighter.perks.tick_residue(&db, n);
                     }
                 }
+                let e = self.ents.get_mut(&id).unwrap();
+                e.fighter.refresh_cache(&db);
             }
+            let e = self.ents.get_mut(&id).unwrap();
             // Mana regeneration (0x569630 notify 9, only in game mode,
             // the_exref+0x504): `delta` seconds of mana a quant while below
             // the maximum [R].
@@ -1442,9 +1531,6 @@ impl World {
         }
         for id in expired {
             self.perk_locks(id, now);
-        }
-        for id in dead {
-            self.kill(id, None);
         }
     }
 }

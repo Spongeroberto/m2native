@@ -248,8 +248,8 @@ pub struct DefData {
     pub parts_builder: bool,
     /// A `GraveExtender` (the graveyard).
     pub grave: bool,
-    /// How long a dead unit stays in the world (ms): see [`corpse_ms`].
-    pub corpse_ms: i64,
+    /// The `IDeath.UnitDeath` phase timers: see [`UnitDeath`].
+    pub death: UnitDeath,
     /// `IDeath.UnitDeath` names a `grave_name` (+0x50): such a unit keeps
     /// `m2Economics_PercentTreasuresForDie` of its purse when it dies
     /// (0x4e30b0) [O].
@@ -926,7 +926,7 @@ impl Defs {
         let items = initial_items(&def);
         let item_cache = cache_of(&items, &self.decour);
         let anims = if actions.is_empty() { AttackAnims::default() } else { AttackAnims::load(vfs, &def) };
-        let corpse_ms = corpse_ms(vfs, &def, &anims);
+        let death = UnitDeath::of(vfs, &def, &anims);
         let view_radius = m2_game::targets::data::sensor(&def).map_or(0.0, |s| s.view_radius);
         let max_health = def.rpg.as_ref().map_or(100.0, |r| rpg_of(r, hero, level.level).max_health()).max(1.0);
         Some(DefData {
@@ -1046,7 +1046,7 @@ impl Defs {
             loot_pickup: def.component("LootPickup").is_some(),
             parts_builder: def.component("parts_builder").is_some(),
             grave: def.component("grave_extender").is_some(),
-            corpse_ms,
+            death,
             // Both blocks sit inside a component (`Building`, the unit's).
             card_classes: def.nodes.iter().find_map(|n| n.child("PersonalCashCard")).and_then(|n| n.child("Classes")).map(|c| c.values().filter_map(Value::as_str).map(|s| s.to_ascii_lowercase()).collect()).unwrap_or_default(),
             tax_card_classes: def.nodes.iter().find_map(|n| n.child("TaxCashCard")).and_then(|n| n.child("Classes")).map(|c| c.values().filter_map(Value::as_str).map(|s| s.to_ascii_lowercase()).collect()).unwrap_or_default(),
@@ -1106,43 +1106,103 @@ impl Defs {
     }
 }
 
-/// A dead unit's stay in ms, from its `IDeath.UnitDeath` block. UnitDeath
-/// (phases 0x553090, tick 0x553e90 [O]) plays the death clip (phase 1, until
-/// the FSM's FINAL_DEATH notify), then phase 2 for `unit_putrefaction`
-/// seconds (+0x28); without a `grave_name` it goes to phase 7 (gone),
-/// otherwise through phases 6, 4 and 5 (`grave_alive`,
-/// `grave_putrefaction`, `grave_resurrection`: +0x38, +0x30, +0x34) to 7.
-/// A lair or a spawner counts the unit until phase 7 (0x68bbf0). The death
-/// clip is the `death` / `death_anim` tagged clip's duration plus 0.2 s
-/// (the pose blend; [R] single_03: guard 4.33 s, skeleton 30.6 s, serpent
-/// 29.1 s, zombie 30.4 s from death to gone); 3 s without one [R].
-pub fn corpse_ms(vfs: &Vfs, def: &EntityDef, anims: &AttackAnims) -> i64 {
-    const DEFAULT: i64 = 8000;
-    let Some(d) = def.component("IDeath.UnitDeath") else { return DEFAULT };
-    let grave = d.child("grave_name").and_then(|c| c.value(0)).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
-    let mut phase = HashMap::new();
-    if let Some(lp) = d.child("long_phases") {
-        let v: Vec<&Value> = lp.values().collect();
-        for p in v.chunks(2) {
-            if let [k, t] = p {
-                if let (Some(k), Some(t)) = (k.as_str(), t.as_f64()) {
-                    phase.insert(k.to_ascii_lowercase(), t);
+/// The phase names of UnitDeath's timer table (0x9b97a0, by phase): the
+/// `long_phases` keys (0x554590 looks a key up; 0x5546d0 stores its
+/// seconds at +0x20 + 4 * phase) [O].
+pub const DEATH_PHASES: [&str; 8] = ["unit_die", "unit_alive", "unit_putrefaction", "unit_resurrection", "grave_alive", "grave_putrefaction", "grave_resurrection", "soul"];
+
+/// A unit's `IDeath.UnitDeath` block (Game::UnitDeath, ctor 0x552af0,
+/// loader 0x5546d0) [O]: the seconds of each phase (`long_phases`, by
+/// [`DEATH_PHASES`]; the ctor's defaults are -1 for phases 0, 1 and 7 and
+/// 1 for the others) and whether `grave_name` names a tombstone. The
+/// phase setter 0x553090 arms the phase timer (+0x40) at `now +
+/// round(seconds * 1000)` (0x420760) for phases 2 (+0x28), 3 (+0x2c),
+/// 4 (+0x30), 5 (+0x34) and 6 (+0x38).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnitDeath {
+    /// The def has the block (a unit without one stays [`NO_DEATH_MS`]).
+    pub has: bool,
+    /// `grave_name` is not empty (+0x50): phase 2 ends in a tombstone.
+    pub grave: bool,
+    /// Phase 0 (the death clip) until the FSM's FINAL_DEATH notify (0x37
+    /// in 0x553950): the `death` / `death_anim` clip's duration plus 0.2 s
+    /// (the pose blend), 2.8 s without one [R single_03, r60-40840].
+    pub clip_ms: i64,
+    /// Each phase's timer, `round(seconds * 1000)`.
+    pub phase_ms: [i64; 8],
+}
+
+/// How long a dead unit without a UnitDeath block stays [I].
+pub const NO_DEATH_MS: i64 = 8000;
+
+impl UnitDeath {
+    pub fn of(vfs: &Vfs, def: &EntityDef, anims: &AttackAnims) -> UnitDeath {
+        let mut secs = [-1.0f32, -1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -1.0];
+        let Some(d) = def.component("IDeath.UnitDeath") else {
+            return UnitDeath { has: false, grave: false, clip_ms: NO_DEATH_MS, phase_ms: [0; 8] };
+        };
+        let grave = d.child("grave_name").and_then(|c| c.value(0)).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+        if let Some(lp) = d.child("long_phases") {
+            let v: Vec<&Value> = lp.values().collect();
+            for p in v.chunks(2) {
+                if let [k, t] = p {
+                    if let (Some(k), Some(t)) = (k.as_str(), t.as_f64()) {
+                        if let Some(i) = DEATH_PHASES.iter().position(|n| n.eq_ignore_ascii_case(k)) {
+                            secs[i] = t as f32;
+                        }
+                    }
                 }
             }
         }
+        let own;
+        let anims = if anims.by_tag.is_empty() {
+            own = AttackAnims::load(vfs, def);
+            &own
+        } else {
+            anims
+        };
+        let clip = ["death", "death_anim"].iter().find_map(|t| anims.by_tag.get(*t).and_then(|c| c.first())).map_or(2.8, |c| c.duration);
+        UnitDeath { has: true, grave, clip_ms: ((clip + 0.2) * 1000.0).round() as i64, phase_ms: secs.map(|s| (s as f64 * 1000.0).round_ties_even() as i64) }
     }
-    let at = |k: &str| phase.get(k).copied().unwrap_or(0.0);
-    let own;
-    let anims = if anims.by_tag.is_empty() {
-        own = AttackAnims::load(vfs, def);
-        &own
-    } else {
-        anims
-    };
-    let clip = ["death", "death_anim"].iter().find_map(|t| anims.by_tag.get(*t).and_then(|c| c.first())).map_or(2.8, |c| c.duration);
-    let mut s = clip + 0.2 + at("unit_putrefaction");
-    if grave {
-        s += at("grave_alive") + at("grave_putrefaction") + at("grave_resurrection");
+
+    /// The phase after `phase` when its timer runs out (0x553e90) [O]: 0
+    /// (the death clip) → 2 (putrefaction) → 7 (gone), or with a grave
+    /// 2 → 6 (the tombstone rises) → 4 (it stands) → 5 (it sinks) → 7; 3
+    /// (resurrection) → 1 (alive).
+    pub fn next(&self, phase: u8) -> u8 {
+        match phase {
+            0 if !self.has => 7,
+            0 => 2,
+            2 if self.grave => 6,
+            6 => 4,
+            4 => 5,
+            3 => 1,
+            _ => 7,
+        }
     }
-    (s * 1000.0).round() as i64
+
+    /// The timer a phase starts with (0x553090), in ms; 0 for phases
+    /// without one.
+    pub fn timer(&self, phase: u8) -> i64 {
+        match phase {
+            0 => self.clip_ms,
+            2..=6 => self.phase_ms[phase as usize],
+            _ => 0,
+        }
+    }
+
+    /// A dead unit's stay from its death to phase 7, without the quants'
+    /// lateness: every timer from the death clip on ([R] single_03: guard
+    /// 4.33 s, skeleton 30.6 s, serpent 29.1 s, zombie 30.4 s from death to
+    /// gone).
+    pub fn total_ms(&self) -> i64 {
+        let mut t = 0;
+        let mut p = 0;
+        while p != 7 {
+            t += self.timer(p);
+            p = self.next(p);
+        }
+        t
+    }
 }
+
