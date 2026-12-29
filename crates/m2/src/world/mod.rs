@@ -853,6 +853,9 @@ pub struct World {
     pub piece_rests: Vec<(i64, [f32; 3])>,
     /// The dead units' death animations (saved).
     pub death_poses: BTreeMap<Id, pose::DeathAnim>,
+    /// The units' AnimationsFSM subsets, once one left its `WorkSubset`
+    /// (saved; [`pose::AnimRun`]).
+    pub anim_runs: BTreeMap<Id, pose::AnimRun>,
     /// Units fading at a building's door, going in or out ([`ai::Fade`]).
     pub fades: BTreeMap<Id, ai::Fade>,
     /// The m2sensors' InfrequentQuantManager game-time sections
@@ -1570,6 +1573,7 @@ impl World {
             piece_zone_draws: Vec::new(),
             piece_rests: Vec::new(),
             death_poses: BTreeMap::new(),
+            anim_runs: BTreeMap::new(),
             piece_memo: BTreeMap::new(),
             fades: BTreeMap::new(),
             sensors: Vec::new(),
@@ -2238,6 +2242,7 @@ impl World {
                 self.zone_quant(id, now);
                 ai::walk_timer(self, id);
                 self.unit_think(id, now, &hits);
+                self.anim_subset(id);
                 // The game quants each entity whole, its behaviour and then
                 // its FootMover (0x4ebb90), whose handle update (0x4bd150)
                 // runs a requested FindPath: a repath's draws come right
@@ -2290,7 +2295,13 @@ impl World {
         let (p, f, moving, radius, offset) = {
             let nav = &self.nav;
             let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
-            let (p, f) = u.motion.step(pos, fwd, delta, normal, |q| nav.blocked_in(net, q));
+            let off = self.anim_runs.get(&id).is_some_and(|r| r.fam != r.subset);
+            let (p, f) = u.motion.step(pos, fwd, delta, normal, off, |q| nav.blocked_in(net, q));
+            if u.motion.requested {
+                if let Some(r) = self.anim_runs.get_mut(&id) {
+                    r.move_req = true;
+                }
+            }
             let moving = u.motion.moving;
             if moving != u.anim_moving {
                 u.anim_moving = moving;
@@ -2487,7 +2498,7 @@ impl World {
         let mut out = std::collections::HashMap::new();
         for &id in ids {
             let Some(e) = self.ents.get(&id) else { continue };
-            let (Some(anims), Some(u)) = (e.def.idle.as_ref(), e.unit.as_ref()) else { continue };
+            let (Some(anims), Some(u)) = (self.idle_set(id), e.unit.as_ref()) else { continue };
             let Some(st) = u.idle.clone() else { continue };
             if !e.quanted || u.fsm_new || st.pose.is_some() {
                 continue;
@@ -2534,7 +2545,16 @@ impl World {
     /// Returns the idle state the quant began with.
     pub(crate) fn idle_anims(&mut self, id: Id, delta: f32) -> Option<IdleAnim> {
         let Some(e) = self.ents.get(&id) else { return None };
-        let Some(anims) = e.def.idle.clone() else { return None };
+        // An idle start takes the subset's family at once [U: the paths'
+        // `from_*` states between families are not played].
+        let standing = e.unit.as_ref().is_some_and(|u| idle_standing(e, u, u.task.as_ref().is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::RepairBuilding)));
+        if standing {
+            if let Some(r) = self.anim_runs.get_mut(&id).filter(|r| r.fam != r.subset && r.transit.is_none()) {
+                r.fam = r.subset;
+            }
+        }
+        let Some(e) = self.ents.get(&id) else { return None };
+        let Some(anims) = self.idle_set(id) else { return None };
         let Some(u) = e.unit.as_ref() else { return None };
         let was = u.idle.clone();
         let repairing = u.task.as_ref().is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::RepairBuilding);
@@ -2639,6 +2659,7 @@ impl World {
     fn death_animations(&mut self, delta: f32) {
         let ids: Vec<Id> = self.ents.values().filter(|e| !e.alive && e.unit.as_ref().is_some_and(|u| u.died.is_some()) && e.def.pose.as_ref().is_some_and(|m| m.death.is_some())).map(|e| e.id).collect();
         self.death_poses.retain(|id, _| self.ents.contains_key(id));
+        self.anim_runs.retain(|id, _| self.ents.get(id).is_some_and(|e| e.alive));
         for id in ids {
             let Some(m) = self.ents.get(&id).and_then(|e| e.def.pose.clone()) else { continue };
             let was = self.death_poses.get(&id).cloned();
@@ -2649,14 +2670,70 @@ impl World {
         }
     }
 
-    /// One quant of the unit's animation ([`pose::animate`]).
+    /// The idle state of the family the unit plays (`Def::idle_sets`).
+    fn idle_set(&self, id: Id) -> Option<m2_game::combat::IdleAnims> {
+        let e = self.ents.get(&id)?;
+        match self.anim_runs.get(&id) {
+            Some(r) if !e.def.idle_sets.is_empty() => e.def.idle_sets.get(r.fam as usize).cloned().flatten(),
+            _ => e.def.idle.clone(),
+        }
+    }
+
+    /// One quant of the unit's animation ([`pose::transit`], then
+    /// [`pose::animate`] in the family it plays).
     fn pose_animate(&mut self, id: Id, delta: f32, was: Option<&IdleAnim>) {
         let Some(e) = self.ents.get(&id) else { return };
         let Some(m) = e.def.pose.clone() else { return };
-        let idles = e.def.idle.clone();
+        let idles = self.idle_set(id);
         let idle = e.unit.as_ref().and_then(|u| u.idle.clone());
         let st = self.poses.entry(id).or_default();
-        pose::animate(&m, st, idle.as_ref(), was, idles.as_ref(), delta);
+        let fam = match self.anim_runs.get_mut(&id) {
+            Some(run) => {
+                let walking = match (&idle, &idles) {
+                    (Some(i), Some(_)) => i.pose.is_some_and(|t| t <= 0.0) && st.moving.is_some(),
+                    _ => true,
+                };
+                if pose::transit(&m, st, run, walking, delta) {
+                    return;
+                }
+                m.family(run.fam)
+            }
+            None => m.family(m.fsm.as_ref().and_then(|g| g.work_subset).unwrap_or(0)),
+        };
+        pose::animate(&m, st, idle.as_ref(), was, idles.as_ref(), delta, &fam);
+    }
+
+    /// The behaviour's mode switches that reach the AnimationsFSM as notify
+    /// 0x39 (Behaviour 0x4b3d00, 0x4b3e30, 0x4b6290, 0x4b3410) [O]: the
+    /// attack mode while the unit fights (AttackEntityTask's start 0x50c600
+    /// and stop 0x50c730, here its task's fight), "fight"; its end,
+    /// "default" (the everyday tag); fear (safety mode), "panic", and its
+    /// end "default" unless it fights. [I: the task's fight stands for the
+    /// AttackEntityTask's life.]
+    fn anim_subset(&mut self, id: Id) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let (Some(g), Some(u)) = (e.def.pose.as_ref().and_then(|m| m.fsm.clone()), e.unit.as_ref()) else { return };
+        let Some(ws) = g.work_subset else { return };
+        let attack = e.alive && u.task.as_ref().is_some_and(|t| t.fight.is_some() || t.kind == m2_game::behaviour::ids::TaskKind::AttackEntity);
+        let fear = e.alive && u.behaviour.as_ref().is_some_and(|b| b.is_safety_mode);
+        let run = self.anim_runs.get(&id).cloned().unwrap_or(pose::AnimRun { subset: ws, fam: ws, ..Default::default() });
+        if run.attack == attack && run.fear == fear {
+            return;
+        }
+        let mut r = run;
+        if r.attack != attack {
+            r.attack = attack;
+            r.subset = if attack { g.subset("fight") } else { Some(ws) }.unwrap_or(r.subset);
+        }
+        if r.fear != fear {
+            r.fear = fear;
+            if fear {
+                r.subset = g.subset("panic").unwrap_or(r.subset);
+            } else if !r.attack {
+                r.subset = ws;
+            }
+        }
+        self.anim_runs.insert(id, r);
     }
 
     /// The main storage's leaf boxes: the map's static areas and the units'

@@ -453,9 +453,15 @@ pub struct IdleAnims {
 
 impl IdleAnims {
     pub fn load(vfs: &Vfs, def: &EntityDef) -> Option<IdleAnims> {
+        Self::load_state(vfs, def, "idle_default", "pose_to_idle_default")
+    }
+
+    /// The idle work state `state` and the `{pose}` state `pose` into it
+    /// (another subset's: `idle_fight`, `pose_to_idle_fight`).
+    pub fn load_state(vfs: &Vfs, def: &EntityDef, state: &str, pose: &str) -> Option<IdleAnims> {
         let fsm = def.component("FSM.AnimationsFSM")?;
         let work = |name: &str| fsm.children().find(|c| c.name.eq_ignore_ascii_case("StateWork") && c.value(0).and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name)));
-        let idle = work("idle_default")?;
+        let idle = work(state)?;
         let has = |k: &str| idle.children().any(|c| c.name.eq_ignore_ascii_case(k));
         if !has("looped") {
             return None;
@@ -487,7 +493,7 @@ impl IdleAnims {
         if clips.is_empty() {
             return None;
         }
-        let pose = work("pose_to_idle_default").and_then(|w| w.children().find(|c| c.name.eq_ignore_ascii_case("AnimName"))).and_then(|e| sdl_f(e, "speed")).unwrap_or(0.0) as f32;
+        let pose = work(pose).and_then(|w| w.children().find(|c| c.name.eq_ignore_ascii_case("AnimName"))).and_then(|e| sdl_f(e, "speed")).unwrap_or(0.0) as f32;
         Some(IdleAnims { pose, random, clips })
     }
 

@@ -31,6 +31,7 @@
 //!   mirroring].
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use m2_def::EntityDef;
 use m2_sdl::Value;
@@ -76,6 +77,51 @@ pub struct PoseModel {
     pub to_idle: Option<BlendTo>,
     /// The FSM's way to the corpse (`to_death`, `death_anim`, `death`).
     pub death: Option<DeathModel>,
+    /// The AnimationsFSM's graph (`m2_game::anim_fsm`).
+    pub fsm: Option<Rc<m2_game::anim_fsm::Fsm>>,
+    /// Each subset's move and idle family, by subset index (the
+    /// `WorkSubset`'s is `walk`, `to_walk` and `to_idle`).
+    pub families: Vec<Family>,
+    /// Each FSM state's `{pose}` blend, by state index.
+    pub pose_states: Vec<Option<BlendTo>>,
+}
+
+/// One subset's move and idle family: its move state's clip and speed,
+/// and the `{pose}` states the FSM's paths enter its move and idle states
+/// by (`move_fight`, `pose_to_move_fight`, `pose_to_idle_fight`).
+#[derive(Clone, Copy, Default)]
+pub struct Family {
+    pub walk: Option<(usize, f32)>,
+    pub to_walk: Option<BlendTo>,
+    pub to_idle: Option<BlendTo>,
+}
+
+/// A unit's place in its AnimationsFSM's subsets (`World::anim_runs`;
+/// absent: the `WorkSubset`, its family playing).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AnimRun {
+    /// The subset the behaviour last switched to (notify 0x39,
+    /// AnimationsFSM 0x530cd0 → SwitchSubset).
+    pub subset: u8,
+    /// The subset whose family the unit plays: it follows `subset` at the
+    /// next 'move' request (or idle start) after a switch.
+    pub fam: u8,
+    /// The behaviour's attack and fear modes as last seen (0x4b3d00 /
+    /// 0x4b3e30, 0x4b6290 / 0x4b3410).
+    pub attack: bool,
+    pub fear: bool,
+    /// MoveStep asked the legs for 'move' in its last quant.
+    pub move_req: bool,
+    /// The path's `{pose}` states ahead of the family's own: the one
+    /// playing first, its time and duration.
+    pub transit: Option<Transit>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Transit {
+    pub path: Vec<u16>,
+    pub t: f32,
+    pub dur: f32,
 }
 
 /// A unit's death in its AnimationsFSM: `to_death`'s blend if its state
@@ -188,7 +234,36 @@ impl PoseModel {
             let clip = index(&n)?;
             Some(DeathModel { to_death: blend("to_death"), clip, rate: clips[clip].fps * sp, from_death: blend("death") })
         });
-        Some(PoseModel { sk, mirror, scale, volumes, clips, walk, to_walk, to_idle, death })
+        let graph = m2_game::anim_fsm::Fsm::load(def).map(Rc::new);
+        let (mut families, mut pose_states) = (Vec::new(), Vec::new());
+        if let Some(g) = graph.as_deref() {
+            let state_blend = |s: u16| {
+                let w = &g.states[s as usize].work;
+                let (b, dur, _) = w.anims.first().filter(|_| w.pose)?;
+                let (to, begin) = blends.get(b)?;
+                Some(BlendTo { clip: index(to)?, begin: *begin, dur: *dur })
+            };
+            pose_states = (0..g.states.len() as u16).map(state_blend).collect();
+            for k in 0..g.subsets.len() as u8 {
+                let sub = Some(k);
+                if Some(k) == g.work_subset {
+                    families.push(Family { walk, to_walk, to_idle });
+                    continue;
+                }
+                let mv = g.work_state("move", sub);
+                let idle = g.work_state("idle", sub);
+                let walk = mv.and_then(|s| g.states[s as usize].work.anims.first()).and_then(|(n, sp, _)| Some((index(n)?, *sp)));
+                let to_walk = idle.and_then(|s| g.entry(s, "move", sub)).and_then(state_blend);
+                let to_idle = mv.and_then(|s| g.entry(s, "idle", sub)).and_then(state_blend);
+                families.push(Family { walk, to_walk, to_idle });
+            }
+        }
+        Some(PoseModel { sk, mirror, scale, volumes, clips, walk, to_walk, to_idle, death, fsm: graph, families, pose_states })
+    }
+
+    /// The family of subset `k` (the `WorkSubset`'s when there is none).
+    pub fn family(&self, k: u8) -> Family {
+        self.families.get(k as usize).copied().unwrap_or(Family { walk: self.walk, to_walk: self.to_walk, to_idle: self.to_idle })
     }
 
     pub fn clip_index(&self, name: &str) -> Option<usize> {
@@ -341,7 +416,8 @@ pub struct PoseState {
 /// - a walk that ends stops and starts `pose_to_idle` when the port's idle
 ///   blend has its first time (`IdleAnim::pose` above 0, a quant after its
 ///   START), and the idle clip follows when it ends, as `idle_anims` has it.
-pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>, was: Option<&super::IdleAnim>, idles: Option<&m2_game::combat::IdleAnims>, delta: f32) {
+pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>, was: Option<&super::IdleAnim>, idles: Option<&m2_game::combat::IdleAnims>, delta: f32, fam: &Family) {
+    let Family { walk: fam_walk, to_walk: fam_to_walk, to_idle: fam_to_idle } = *fam;
     let first = st.pose.is_none();
     let cur = st.pose.clone().unwrap_or_else(|| m.bind());
     let idle_clip = |anims: &m2_game::combat::IdleAnims| anims.clips.iter().position(|c| c.name.eq_ignore_ascii_case("idle")).or((!anims.clips.is_empty()).then_some(0)).and_then(|k| m.clip_index(&anims.clips[k].name));
@@ -357,13 +433,13 @@ pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>
         // left it [R anim13-13568: the boss ogre's 'aq' at 4925 ms, the
         // blend at 0.123 before the FSM's move request].
         if let (None, Some(from), Some(t), Some(anims)) = (&st.moving, &st.from, was.and_then(|i| i.pose).filter(|t| *t > 0.0), idles) {
-            let to = m.to_idle.unwrap_or(BlendTo { clip: idle_clip(anims).unwrap_or(0), begin: true, dur: anims.pose });
+            let to = fam_to_idle.unwrap_or(BlendTo { clip: idle_clip(anims).unwrap_or(0), begin: true, dur: anims.pose });
             let w = if anims.pose > 0.0 { ((t + delta) / anims.pose).clamp(0.0, 1.0) } else { 1.0 };
             return blend(from, &m.target(to), w);
         }
-        match (&st.moving, m.walk) {
+        match (&st.moving, fam_walk) {
             (Some(Moving::Walk { frame }), Some((wc, _))) => m.clip(wc, frame.min(m.clips[wc].last)),
-            (Some(Moving::Blend { t, dur }), _) => match (&st.from, m.to_walk) {
+            (Some(Moving::Blend { t, dur }), _) => match (&st.from, fam_to_walk) {
                 (Some(from), Some(to)) => blend(from, &m.target(to), ((t + delta) / dur).min(1.0)),
                 _ => cur.clone(),
             },
@@ -397,7 +473,7 @@ pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>
                     st.moving = None;
                     st.idle_next = None;
                 }
-                let to = m.to_idle.unwrap_or(BlendTo { clip: idle_clip(anims).unwrap_or(0), begin: true, dur: anims.pose });
+                let to = fam_to_idle.unwrap_or(BlendTo { clip: idle_clip(anims).unwrap_or(0), begin: true, dur: anims.pose });
                 let w = if anims.pose > 0.0 { (t / anims.pose).clamp(0.0, 1.0) } else { 1.0 };
                 blend(st.from.as_ref().unwrap_or(&cur), &m.target(to), w)
             }
@@ -423,7 +499,7 @@ pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>
             }
         }
     } else {
-        match m.walk {
+        match fam_walk {
             Some((wc, speed)) => {
                 let rate = m.clips[wc].fps * speed;
                 let last = m.clips[wc].last;
@@ -433,7 +509,7 @@ pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>
                         let from = applied(st);
                         pre = Some(from.clone());
                         st.idle_next = None;
-                        let pose = match m.to_walk {
+                        let pose = match fam_to_walk {
                             Some(to) => {
                                 let dur = m.blend_dur(&from, to);
                                 blend(&from, &m.target(to), (delta / dur).min(1.0))
@@ -441,7 +517,7 @@ pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>
                             None => from.clone(),
                         };
                         st.from = Some(from);
-                        (pose, Moving::Blend { t: delta, dur: m.to_walk.map_or(0.001, |to| to.dur) })
+                        (pose, Moving::Blend { t: delta, dur: fam_to_walk.map_or(0.001, |to| to.dur) })
                     }
                     Some(Moving::Blend { .. }) => {
                         pre = Some(applied(st));
@@ -466,6 +542,131 @@ pub fn animate(m: &PoseModel, st: &mut PoseState, idle: Option<&super::IdleAnim>
     }
     st.pre = Some(pre.unwrap_or_else(|| next.clone()));
     st.pose = Some(next);
+}
+
+/// The FSM state the unit's pose stands for in family `fam`: its move
+/// state while it walks, the `{pose}` state into it while it blends there,
+/// else its idle state (or the blend into it).
+fn fam_state(m: &PoseModel, g: &m2_game::anim_fsm::Fsm, st: &PoseState, fam: u8) -> Option<u16> {
+    let sub = Some(fam);
+    let (mv, idle) = (g.work_state("move", sub), g.work_state("idle", sub));
+    let _ = m;
+    match (&st.moving, &st.idle_next, &st.from) {
+        (Some(Moving::Walk { .. }), ..) => mv,
+        (Some(Moving::Blend { .. }), ..) => idle.and_then(|s| g.entry(s, "move", sub)).or(mv),
+        (None, None, Some(_)) => mv.and_then(|s| g.entry(s, "idle", sub)).or(idle),
+        _ => idle,
+    }
+}
+
+/// Before `animate`, the AnimationsFSM's way out of a family its subset
+/// switch disabled [O, scene.dll; R fight13-38644: the guard's walk at
+/// 108811 ms, its subset switched to "fight" at 108626]:
+/// - a 'move' request (MoveStep, the legs out of an enabled move state)
+///   takes the path `Fsm::search` gives from the state the unit is in; the
+///   path's `{pose}` states ahead of the new family's own play first (the
+///   guard's `from_default`, `pose_to_idle` 0.07 s, then `from_fight`,
+///   `pose_to_ag_idle` 0.07 s), each blending from the pose it found;
+/// - a state whose time reaches its duration (`blend_dur`: 0.001 when the
+///   bones are already near its pose, 0x1001c020) ends in the animation
+///   system's quant, and the next starts in the same quant at `delta`
+///   (the guard's `from_default` at 108872 ms);
+/// - while the walk waits the legs ask for 'move' again each quant after
+///   the FSM's own, which leaves the state playing for the next (the
+///   guard's `from_fight` starts and stops at 108872 ms) [I: the request's
+///   site; R: the guard, and the default family's one-quant
+///   `pose_to_walk`];
+/// - with the path's own states left, the family switches and `animate`
+///   starts its walk blend in the same quant.
+///
+/// Returns whether the transit holds the pose this quant (`animate` is
+/// not run then). A walk that ends mid-way drops it [U: the idle paths
+/// out of a disabled family, `from_*` there, are not played].
+pub fn transit(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, walking: bool, delta: f32) -> bool {
+    let Some(g) = m.fsm.as_deref() else { return false };
+    let req = std::mem::take(&mut run.move_req);
+    let cur = st.pose.clone().unwrap_or_else(|| m.bind());
+    let mut started = false;
+    let mut tr = match run.transit.take() {
+        Some(mut tr) if walking => {
+            tr.t = m2_sim::num::st(tr.t as f64 + delta as f64);
+            tr
+        }
+        Some(_) => {
+            run.fam = run.subset;
+            return false;
+        }
+        None => {
+            if !(req && walking && run.fam != run.subset) {
+                return false;
+            }
+            let path = fam_state(m, g, st, run.fam).and_then(|s| g.legs_search(s, "move", Some(run.subset))).unwrap_or_default();
+            let pre: Vec<u16> = path[..path.len().saturating_sub(2)].to_vec();
+            if pre.is_empty() {
+                // Straight into the family's `{pose}` state: the walk
+                // starts again by its blend [R fight13-38644: the boss
+                // ogre's walk at 0.7 stops at 29157 ms for `pose_to_walk`
+                // and its fight walk at 0.8].
+                if !path.is_empty() {
+                    st.moving = None;
+                    st.idle_next = None;
+                }
+                run.fam = run.subset;
+                return false;
+            }
+            started = true;
+            st.from = Some(cur.clone());
+            st.moving = None;
+            st.idle_next = None;
+            let dur = m.pose_states.get(pre[0] as usize).copied().flatten().map_or(0.0, |to| m.blend_dur(&cur, to));
+            Transit { path: pre, t: delta, dur }
+        }
+    };
+    // The states whose time is up end, the next starting at `delta`.
+    let play = |tr: &mut Transit, st: &mut PoseState, mut pose: Pose| -> Pose {
+        loop {
+            let Some(&s) = tr.path.first() else { return pose };
+            let Some(to) = m.pose_states.get(s as usize).copied().flatten() else {
+                tr.path.remove(0);
+                continue;
+            };
+            let from = st.from.clone().unwrap_or_else(|| pose.clone());
+            if tr.t >= tr.dur {
+                pose = m.target(to);
+                tr.path.remove(0);
+                st.from = Some(pose.clone());
+                tr.t = delta;
+                tr.dur = tr.path.first().and_then(|&n| m.pose_states.get(n as usize).copied().flatten()).map_or(0.0, |to| m.blend_dur(&pose, to));
+                continue;
+            }
+            return blend(&from, &m.target(to), tr.t / tr.dur);
+        }
+    };
+    let mut pose = play(&mut tr, st, cur.clone());
+    // After the FSM's quant the legs ask for 'move' again (the walk still
+    // waits on them): the search from the state playing leaves it for the
+    // next, which starts from the pose it reached [R fight13-38644: the
+    // guard's `from_fight` starts and stops at 108872 ms, its pose far from
+    // `from_default`'s; the default family's `pose_to_walk` lasts a quant].
+    if !started && !tr.path.is_empty() {
+        tr.path.remove(0);
+        st.from = Some(pose.clone());
+        tr.t = delta;
+        tr.dur = tr.path.first().and_then(|&n| m.pose_states.get(n as usize).copied().flatten()).map_or(0.0, |to| m.blend_dur(&pose, to));
+        pose = play(&mut tr, st, pose);
+    }
+    if pose != cur {
+        st.dirty = true;
+    }
+    // The zones extender ahead of the FSM saw the pose before the request.
+    st.pre = Some(if started { cur.clone() } else { pose.clone() });
+    st.pose = Some(pose);
+    if tr.path.is_empty() {
+        run.fam = run.subset;
+        return false;
+    }
+    run.transit = Some(tr);
+    true
 }
 
 /// One quant of a dead unit's animation (`World::death_poses`); `None` at

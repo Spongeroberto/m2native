@@ -17,6 +17,7 @@
 //! * [`economy`]: treasuries, cash cards and machines, taxes, income,
 //!   rewards, shops and prices.
 
+pub mod anim_fsm;
 pub mod behaviour;
 pub mod buildings;
 pub mod campaign;

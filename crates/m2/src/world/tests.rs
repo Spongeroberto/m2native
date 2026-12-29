@@ -5539,9 +5539,10 @@ fn install_treasury_row_steps_xrnd_std_in_every_mode() {
     assert_eq!(v45[0] as u32, super::save::STATE_VERSION);
     v45[0] = 45;
     // Drop the day and the 47 trailers after it (no fights, swings,
-    // freed healths, pieces or deaths here: one empty-collection byte each).
+    // freed healths, pieces, deaths or subset switches here: one
+    // empty-collection byte each).
     let day = postcard::to_allocvec(&headless.treasury_row_day).unwrap().len();
-    v45.truncate(v45.len() - day - 8);
+    v45.truncate(v45.len() - day - 9);
     assert_eq!(World::restore(vfs, 0.0, &v45).expect("load v45").treasury_row_day, 0);
 }
 
@@ -5669,4 +5670,145 @@ fn install_death_animation_is_saved_13() {
     let before = w.death_poses[&id].clone();
     let b = World::restore(vfs, water, &w.state().expect("save")).expect("load");
     assert_eq!(b.death_poses.get(&id), Some(&before));
+}
+
+
+/// The guard of run fight13-38644 after its behaviour switched its
+/// AnimationsFSM to "fight" at 108626 ms (AttackEntityTask) [R, 'an'/'aq'
+/// of 0x460452b8; O, scene.dll eFsm]:
+/// - the paths `Fsm::search` gives are the ones the FSM took: from its
+///   disabled `move_default` to "move", `from_default`, `from_fight`,
+///   `pose_to_move_fight`, `move_fight` (108811 to 108933 ms); from
+///   `attack_fight` to "idle" (119806), from `pose_to_idle_fight` to "move"
+///   (119937) and from `move_fight` to "attack" (110245);
+/// - replayed from its walk at 108811 ms (the frame the animation system
+///   had, the quants' deltas), the legs' 'move' request plays
+///   `from_default` (0.07 s, at 0.064 s in its first quant), passes
+///   `from_fight` within the next (the legs' 'move' again) and starts
+///   `pose_to_ag_walk` there at its delta, then `ag_walk` at 0.9 a quant
+///   on, each frame as the game's;
+/// - from its `pose_to_idle_fight` blend, a walk at 119937 ms starts the
+///   fight family's blend and `ag_walk` at the game's times and frames.
+#[test]
+fn subset_paths_follow_the_game_13_fight13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/fight13-38644/m2oracle-38644-loadsteps.jsonl") else { return };
+    use super::pose::{AnimRun, Moving, PoseState};
+    use std::collections::HashMap;
+    let guard = "0x460452b8";
+    let mut dt: HashMap<u32, f32> = HashMap::new();
+    let mut aq: HashMap<u32, serde_json::Value> = HashMap::new();
+    let mut an: Vec<(u32, serde_json::Value)> = Vec::new();
+    for l in text.lines() {
+        let tag = |ev: &str| l.starts_with(&format!("{{\"ev\":\"{ev}\""));
+        if !(tag("mv") || tag("aq") || tag("an")) || !l.contains(guard) {
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["t"].as_u64().unwrap() as u32;
+        if tag("mv") {
+            if v["o"] == guard {
+                dt.insert(t, v["dt"].as_f64().unwrap() as f32);
+            }
+        } else if v["e"] != guard {
+            continue;
+        } else if tag("aq") {
+            aq.insert(t, v["a"].clone());
+        } else {
+            an.push((t, v));
+        }
+    }
+    let started = |t: u32| -> Vec<(String, f32, f32)> {
+        an.iter().filter(|r| r.0 == t && r.1["f"] != 8).map(|r| {
+            let a = r.1["after"].as_array().unwrap().last().unwrap().clone();
+            (r.1["tag"].as_str().unwrap().to_owned(), a[2].as_f64().unwrap() as f32, r.1["x"].as_f64().unwrap() as f32)
+        }).collect()
+    };
+    let vfs = Arc::new(vfs);
+    let mut defs = super::defs::Defs::new(&vfs);
+    let def = defs.get(&vfs, "guard_veteran").unwrap();
+    let m = def.pose.clone().unwrap();
+    let g = m.fsm.clone().unwrap();
+    let (fight, default) = (g.subset("fight").unwrap(), g.subset("default").unwrap());
+    assert_eq!(g.work_subset, Some(default));
+    let s = |n: &str| g.state(n).unwrap();
+    let names = |p: Option<Vec<u16>>| p.unwrap().iter().map(|&k| g.states[k as usize].name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(g.legs_search(s("move_default"), "move", Some(fight))), ["from_default", "from_fight", "pose_to_move_fight", "move_fight"]);
+    assert_eq!(names(g.search(s("move_default"), "move", Some(fight))), Vec::<String>::new());
+    assert_eq!(names(g.legs_search(s("move_default"), "move", Some(default))), Vec::<String>::new());
+    assert_eq!(names(g.search(s("attack_fight"), "idle", Some(fight))), ["pose_to_idle_fight", "idle_fight"]);
+    assert_eq!(names(g.legs_search(s("pose_to_idle_fight"), "move", Some(fight))), ["pose_to_move_fight", "move_fight"]);
+    assert_eq!(names(g.search(s("move_fight"), "attack", Some(fight))), ["pose_to_attack_fight", "attack_fight"]);
+    // The fight family, and its idle (ag_idle, no draw).
+    let f = m.family(fight);
+    let (wc, speed) = f.walk.unwrap();
+    assert_eq!((m.clips[wc].name.as_str(), speed), ("ag_walk", 0.9));
+    let to_walk = f.to_walk.unwrap();
+    assert_eq!((m.clips[to_walk.clip].name.as_str(), to_walk.begin, to_walk.dur), ("ag_walk", true, 0.25));
+    let idles = def.idle_sets[fight as usize].clone().unwrap();
+    assert!(!idles.random && idles.clips.len() == 1 && idles.clips[0].name == "ag_idle" && idles.pose == 0.25);
+    let rate = m.clips[wc].fps * speed;
+    // From its walk at 108811 ms.
+    let walk = m.walk.unwrap().0;
+    let f0 = aq[&108811][0][2].as_f64().unwrap() as f32;
+    let mut st = PoseState { pose: Some(m.clip(walk, f0)), moving: Some(Moving::Walk { frame: f0 }), ..Default::default() };
+    let mut run = AnimRun { subset: fight, fam: default, attack: true, move_req: true, ..Default::default() };
+    let mut frame = 0.0;
+    for q in [108811u32, 108872, 108933, 108994] {
+        let d = dt[&q];
+        let held = super::pose::transit(&m, &mut st, &mut run, true, d);
+        if !held {
+            super::pose::animate(&m, &mut st, None, None, None, d, &m.family(run.fam));
+        }
+        match q {
+            108811 => {
+                assert_eq!(started(q), [("pose_to_idle".to_owned(), d, 0.07)]);
+                let tr = run.transit.clone().expect("from_default");
+                assert!(held && g.states[tr.path[0] as usize].name == "from_default" && tr.t == d && tr.dur == 0.07, "{tr:?}");
+            }
+            108872 => {
+                let game = started(q);
+                assert_eq!(game.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["pose_to_ag_idle", "pose_to_ag_walk"]);
+                assert!(!held && run.fam == fight && run.transit.is_none());
+                assert_eq!(st.moving, Some(Moving::Blend { t: game[1].1, dur: 0.25 }));
+            }
+            108933 => {
+                assert!(started(q).len() == 1 && started(q)[0].0 == "ag_walk" && started(q)[0].2 == 0.9);
+                let Some(Moving::Walk { frame: fr }) = st.moving else { panic!("{:?}", st.moving) };
+                assert!((fr - started(q)[0].1).abs() < 1e-4, "{fr}");
+                frame = fr;
+            }
+            _ => {
+                let Some(Moving::Walk { frame: fr }) = st.moving else { panic!() };
+                let game = aq[&q][0][2].as_f64().unwrap() as f32;
+                assert!((fr - game).abs() < 1e-3 && (fr - frame - rate * d).abs() < 1e-4, "{fr} {game}");
+            }
+        }
+    }
+    // From its pose_to_idle_fight blend, the walk at 119937 ms.
+    let ag_idle = m.clip_index("ag_idle").unwrap();
+    let p = m.clip(ag_idle, 0.0);
+    let mut st = PoseState { pose: Some(p.clone()), from: Some(p), ..Default::default() };
+    let mut run = AnimRun { subset: fight, fam: fight, attack: true, move_req: true, ..Default::default() };
+    for q in [119937u32, 119990, 120055] {
+        let d = dt[&q];
+        assert!(!super::pose::transit(&m, &mut st, &mut run, true, d));
+        super::pose::animate(&m, &mut st, None, None, None, d, &m.family(run.fam));
+        match q {
+            119937 => {
+                assert_eq!(started(q), [("pose_to_ag_walk".to_owned(), d, 0.25)]);
+                assert_eq!(st.moving, Some(Moving::Blend { t: d, dur: 0.25 }));
+            }
+            119990 => {
+                let game = started(q);
+                let Some(Moving::Walk { frame: fr }) = st.moving else { panic!() };
+                assert!(game[0].0 == "ag_walk" && (fr - game[0].1).abs() < 1e-4, "{fr} {game:?}");
+            }
+            _ => {
+                let Some(Moving::Walk { frame: fr }) = st.moving else { panic!() };
+                let game = aq[&q][0][2].as_f64().unwrap() as f32;
+                assert!((fr - game).abs() < 1e-3, "{fr} {game}");
+            }
+        }
+    }
 }

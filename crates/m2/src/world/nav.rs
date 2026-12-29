@@ -844,6 +844,10 @@ pub struct Motion {
     /// pending: the legs were sent back to 'move' since.
     #[serde(default = "legs_idle")]
     pub idle: f32,
+    /// The last step asked the legs for 'move' (notify 0x36; made and read
+    /// within the mover's quant, not saved).
+    #[serde(skip)]
+    pub requested: bool,
 }
 
 fn legs_idle() -> f32 {
@@ -859,7 +863,7 @@ const LEGS_IDLE: f32 = 0.3;
 
 impl Motion {
     pub fn new(foot: FootMover) -> Motion {
-        Motion { foot, radius: PROFILE_RADIUS, next: 1, cur: None, offset: V2::new(0.0, 0.0), moving: false, idle: LEGS_IDLE }
+        Motion { foot, radius: PROFILE_RADIUS, next: 1, cur: None, offset: V2::new(0.0, 0.0), moving: false, idle: LEGS_IDLE, requested: false }
     }
 
     fn handle(&mut self) -> u32 {
@@ -1028,7 +1032,9 @@ impl Motion {
 
     /// One quant of `MoveStep`: arm, turn on the spot towards the path, or
     /// follow it. Returns the new position and facing.
-    pub fn step(&mut self, pos: V2, fwd: V2, delta: f32, normal: (f32, f32), blocked: impl Fn(V2) -> bool) -> (V2, V2) {
+    /// `off`: the legs' FSM state is a move state its subset disabled
+    /// (FootAnimFoot's `can_move` is clear then too: 0x420180, 0x531020).
+    pub fn step(&mut self, pos: V2, fwd: V2, delta: f32, normal: (f32, f32), off: bool, blocked: impl Fn(V2) -> bool) -> (V2, V2) {
         let active = |m: &Motion| m.cur.as_ref().is_some_and(|m| m.status & (bits::DONE | bits::FAILED | bits::NOT_FOUND) == 0);
         let was = active(self);
         // FootAnimFoot (anim.tick at the top of the mover quant): the move
@@ -1038,7 +1044,8 @@ impl Motion {
         // R walkpos13b-42268: the boss ogre, turning on the spot for its
         // next waypoint since 63 ms after arriving, pauses two quants 311
         // ms after arriving].
-        let legs_idle = self.idle >= LEGS_IDLE;
+        let legs_idle = self.idle >= LEGS_IDLE || off;
+        self.requested = false;
         let r = self.step_legs(pos, fwd, delta, normal, blocked, legs_idle);
         if !active(self) && (was || self.idle < 0.0) {
             self.idle = 0.0;
@@ -1080,6 +1087,7 @@ impl Motion {
             }
             if m.armed && legs_idle {
                 self.idle = -1.0;
+                self.requested = true;
                 return (pos, fwd);
             }
             if !off {
@@ -1107,6 +1115,7 @@ impl Motion {
         if legs_idle {
             m.wait = 1;
             self.idle = -1.0;
+            self.requested = true;
             return (pos, fwd);
         }
         let tan = ctl.tangent(&m.segs);
@@ -1578,7 +1587,7 @@ mod tests {
         let (mut pos, mut fwd) = (V2::new(10.0, 10.0), V2::new(1.0, 0.0));
         let h = m.walk(&nav, pos, fwd, V2::new(20.0, 10.0), -1.0, true, None);
         for _ in 0..200 {
-            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0), |_| false);
+            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0), false, |_| false);
         }
         assert_ne!(m.status(h) & bits::DONE, 0);
         assert!(dist(pos, V2::new(20.0, 10.0)) < 0.01, "{pos:?}");
@@ -1623,7 +1632,7 @@ mod tests {
         assert!(m.cur.as_ref().unwrap().look.is_some(), "a new path has its tables");
         m.cur.as_mut().unwrap().look = None;
         for _ in 0..200 {
-            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0), |_| false);
+            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0), false, |_| false);
         }
         assert_ne!(m.status(h) & bits::DONE, 0);
         assert!(dist(pos, V2::new(20.0, 10.0)) < 0.01, "{pos:?}");

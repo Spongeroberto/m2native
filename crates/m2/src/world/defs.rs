@@ -75,6 +75,10 @@ pub struct DefData {
     /// The looped `{random}` idle work state, when the def has one: each
     /// clip start draws (`World::idle_anims`).
     pub idle: Option<m2_game::combat::IdleAnims>,
+    /// Each AnimationsFSM subset's idle state like `idle`, by subset index
+    /// (the `WorkSubset`'s is `idle`; `idle_fight`, `ag_idle` with no
+    /// `{random}`, draws nothing).
+    pub idle_sets: Vec<Option<m2_game::combat::IdleAnims>>,
     /// The model's first `{"volumes"}` `{cylinder R H}` (a tree's trunk):
     /// radius and height as written. A felled tree's physics start samples
     /// random points in it (xTraceable::eObject::CalculateRandomPoints,
@@ -798,6 +802,7 @@ impl Defs {
         let mut doors: Vec<(i64, [f32; 3])> = Vec::new();
         let mut obstacles_raw = Vec::new();
         let pose_model = mdl.as_ref().filter(|_| def.mover.is_some()).and_then(|doc| super::pose::PoseModel::load(vfs, &def, &dir, doc, scale)).map(Rc::new);
+        let idle = m2_game::combat::IdleAnims::load(vfs, &def);
         let (obstacles, door) = match &mdl {
             Some(doc) => {
                 let sk = Skeleton::parse(doc);
@@ -954,7 +959,21 @@ impl Defs {
             // Late-starting ones draw their delay instead (0x71c000).
             fx_defaults: def.components("FXAttachment").filter(|n| fx_delay(n).is_none()).flat_map(|n| n.children()).filter(|c| c.name.eq_ignore_ascii_case("defaults")).count() as u32,
             fx_delays: def.components("FXAttachment").filter_map(fx_delay).collect(),
-            idle: m2_game::combat::IdleAnims::load(vfs, &def),
+            idle: idle.clone(),
+            idle_sets: match pose_model.as_ref().and_then(|m| m.fsm.clone()) {
+                Some(g) => (0..g.subsets.len() as u8)
+                    .map(|k| {
+                        if Some(k) == g.work_subset {
+                            return idle.clone();
+                        }
+                        let s = g.work_state("idle", Some(k))?;
+                        let mv = g.work_state("move", Some(k));
+                        let pose = mv.and_then(|m| g.entry(m, "idle", Some(k))).map_or(String::new(), |p| g.states[p as usize].name.clone());
+                        m2_game::combat::IdleAnims::load_state(vfs, &def, &g.states[s as usize].name, &pose)
+                    })
+                    .collect(),
+                None => Vec::new(),
+            },
             level,
             actions,
             mana: def.component("Mana").is_some(),
