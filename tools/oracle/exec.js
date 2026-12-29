@@ -586,8 +586,13 @@ function special(cmd) {
   // &name) then Game::ApplyUserAction) and `unitup HERO UPG [i]`
   // (UpgradeUnitAction 0x6216e0: ctor 0x635d30(0x40fdf0(hero), hero, &upg,
   // handle) then Game::ApplyUserAction). BLD is the first living building
-  // whose def name holds it; the actions and strings are left (a small leak).
-  if ((m = /^(recruit|buytmp|invent|cancelprod)\s+(\S+)\s+(\S+)$/.exec(cmd)) || (m = /^(unitup)\s+(\S+)\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
+  // whose def name holds it, or `BLD#I` the I-th of them (scene building
+  // list order, as `bldinfo` lists them), or `BLD@X,Y` the one nearest to
+  // (X, Y); the last argument may be double-quoted to hold spaces
+  // (`invent market@47,47 "mana potion"`); the actions and strings are
+  // left (a small leak).
+  if ((m = /^(recruit|buytmp|invent|cancelprod)\s+(\S+)\s+("[^"]+"|\S+)$/.exec(cmd)) || (m = /^(unitup)\s+(\S+)\s+("[^"]+"|\S+)(?:\s+(\d+))?$/.exec(cmd))) {
+    m = m.slice(); if (m[3][0] === '"') m[3] = m[3].slice(1, -1);
     let stage = 'find';
     try {
       const nf = (a, r, args, abi) => new NativeFunction(ptr(a), r, args, abi, { exceptions: 'propagate' });
@@ -598,11 +603,17 @@ function special(cmd) {
       let o = null;
       if (m[1] === 'unitup') o = living(m[2])[parseInt(m[4] || '0', 10)] || null;
       else {
-        const bl = seGet(ptr(0xacad98));
-        for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0 && !o; p = p.add(4)) {
-          const e = p.readPointer(); if (e.isNull() || (nameOf(e) || '').indexOf(m[2]) < 0) continue;
-          const hp = ext(e, HEALTH); if (!hp.isNull() && hp.add(0x1c).readFloat() > 0) o = e;
+        const sel = /^([^#@]+)(?:#(\d+)|@(-?[\d.]+),(-?[\d.]+))?$/.exec(m[2]) || [m[2], m[2]];
+        const bl = seGet(ptr(0xacad98)); const found = [];
+        for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0; p = p.add(4)) {
+          const e = p.readPointer(); if (e.isNull() || (nameOf(e) || '').indexOf(sel[1]) < 0) continue;
+          const hp = ext(e, HEALTH); if (!hp.isNull() && hp.add(0x1c).readFloat() > 0) found.push(e);
         }
+        if (sel[3] !== undefined) {
+          const d2 = (e) => (e.add(0x54).readFloat() - parseFloat(sel[3])) ** 2 + (e.add(0x58).readFloat() - parseFloat(sel[4])) ** 2;
+          o = found.reduce((a, e) => (a === null || d2(e) < d2(a) ? e : a), null);
+        } else o = found[parseInt(sel[2] || '0', 10)] || null;
+        if (o) m[2] = sel[1];
       }
       if (!o) return m[1] + ': no living ' + m[2];
       const link = Memory.alloc(8); link.writePointer(o);

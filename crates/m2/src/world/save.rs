@@ -95,7 +95,7 @@ use super::{fight, fog, Ent, Id, World};
 /// ([`m2_game::combat::Perks::tick_residue`]); a save below 48 lays each
 /// dead unit's phase timers end to end from its death time and has no
 /// residue.
-pub const STATE_VERSION: u32 = 48;
+pub const STATE_VERSION: u32 = 49;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -358,7 +358,9 @@ impl World {
         // STATE_VERSION 48: the dead units' UnitDeath phases, then the
         // perks' tick residue by unit.
         let residue: BTreeMap<Id, ([f32; 3], [f32; 3])> = self.ents.values().filter(|e| e.fighter.perks.residue != Default::default()).map(|e| (e.id, e.fighter.perks.residue)).collect();
-        postcard::to_extend(&(&self.deaths, residue), bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&(&self.deaths, residue), bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        // STATE_VERSION 49: the researched part of the SpellBooks.
+        postcard::to_extend(&self.spell_books, bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -446,7 +448,14 @@ impl World {
         let (anim_runs, rest): (BTreeMap<Id, super::pose::AnimRun>, &[u8]) = if rest.is_empty() { (Default::default(), rest) } else { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state anim runs: {e}"))? };
         // The UnitDeath phases and the perks' tick residue (48).
         type Deaths = (BTreeMap<Id, super::death::Death>, BTreeMap<Id, ([f32; 3], [f32; 3])>);
-        let deaths: Option<Deaths> = if s.version >= 48 { Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state deaths: {e}"))?) } else { None };
+        let (deaths, rest): (Option<Deaths>, &[u8]) = if s.version >= 48 {
+            let (d, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state deaths: {e}"))?;
+            (Some(d), rest)
+        } else {
+            (None, rest)
+        };
+        // The researched SpellBooks (49).
+        let spell_books: Option<BTreeMap<usize, Vec<String>>> = if s.version >= 49 { Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state spell books: {e}"))?) } else { None };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
@@ -497,6 +506,12 @@ impl World {
         self.flags = s.flags;
         self.inventions = s.inventions;
         self.lab_inventions = s.lab_inventions;
+        // An older save keeps no book: every table spell of a researched
+        // invention, in the table's order (what the panel listed then).
+        self.spell_books = match spell_books {
+            Some(b) => b,
+            None => self.inventions.iter().map(|(k, inv)| (*k, self.spells.spells.iter().filter(|s| s.invention.as_ref().is_some_and(|i| inv.contains(&i.to_ascii_lowercase()))).map(|s| s.name.clone()).collect())).collect(),
+        };
         if let Some(d) = nav_delta {
             self.nav.apply_delta(d)?;
         } else if let Some(net) = s.nav {

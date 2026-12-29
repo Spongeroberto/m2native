@@ -40,6 +40,16 @@ impl World {
     /// Mark `name` researched for kingdom `k` only (its record, not a lab).
     pub fn invent(&mut self, k: usize, name: &str) {
         self.inventions.entry(k).or_default().insert(name.to_ascii_lowercase());
+        // The research event 0x6ad168 -> 0x654d10 -> 0x4dd4a0: every
+        // table spell whose `invention` (+0x40) is this one joins the
+        // kingdom's SpellBook unless it is there (at most 50) [O].
+        let add: Vec<String> = self.spells.spells.iter().filter(|s| s.invention.as_deref().is_some_and(|i| i.eq_ignore_ascii_case(name))).map(|s| s.name.clone()).collect();
+        let book = self.spell_books.entry(k).or_default();
+        for n in add {
+            if !book.iter().any(|x| x.eq_ignore_ascii_case(&n)) && book.len() < 50 {
+                book.push(n);
+            }
+        }
     }
 
     /// Is `name` a global invention (+0x44, 0x644140)? None are shipped.
