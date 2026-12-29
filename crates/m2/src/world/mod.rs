@@ -624,9 +624,11 @@ pub enum Event {
     /// A lord's unit was made from the roster: the game's 0x6ad13f (the
     /// lord row's event), raised only by 0x61a3f0, which the lords
     /// transfer window's lists (0x61aa50 from Open 0x61c7a0, 0x61b110 on
-    /// `selected_lord`) and an event-log row's click on a lord no longer
-    /// on the map (EventLogPanel_ItemSelect 0x5d01b0) call [O, REA
-    /// decompile-all]. The Hall of Lords summon (SummonSelectedLord
+    /// `selected_lord`) and the cursor entering a row whose lord is not on
+    /// the map (EntityListPanel_EntityMouseEnter 0x5d01b0, by its RTTI COL
+    /// 0x8ed868, which the skin binds on select_lord_LIST, greveyard_LIST
+    /// and the party lists, not on the event log) call [O, REA
+    /// decompile-all, read_bytes]. The Hall of Lords summon (SummonSelectedLord
     /// 0x5c0690 → 0x5c0400 → 0x4da040) does not [O], and raised no row
     /// [R run lords13-6436], so the port raises it nowhere yet.
     #[allow(dead_code)]
