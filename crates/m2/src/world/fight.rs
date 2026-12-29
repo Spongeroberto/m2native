@@ -1176,9 +1176,68 @@ impl World {
         let had = e.fighter.perks.has(name);
         let on = e.fighter.perks.add(&db, &e.def.default_perks, name, now);
         if on && !had {
+            self.perk_values(id, name);
             self.perk_mover(id, name, true);
+            let Some(p) = db.get(name) else { return on };
+            if p.one_shot() {
+                self.remove_perk(id, name);
+                return false;
+            }
+            // 0x66dea0 after a timed perk went on: its `imunity2tags`
+            // blocks take off (PerkExt::Remove 0x66d9f0) every perk on the
+            // unit with a `tagname` block of an equal tag [O].
+            for b in p.blocks.iter().take(10) {
+                let m2_game::combat::PerkBlock::Imunity2Tags(Some(t)) = b else { continue };
+                let gone: Vec<String> = self.ents[&id]
+                    .fighter
+                    .perks
+                    .list
+                    .iter()
+                    .filter(|a| !a.name.eq_ignore_ascii_case(name))
+                    .filter(|a| db.get(&a.name).is_some_and(|q| q.blocks.iter().take(10).any(|x| matches!(x, m2_game::combat::PerkBlock::TagName(Some(u)) if u == t))))
+                    .map(|a| a.name.clone())
+                    .collect();
+                for g in gone {
+                    self.remove_perk(id, &g);
+                }
+            }
         }
         on
+    }
+
+    /// The `healthchange` and `manachange` blocks of a perk being applied
+    /// (0x48ac10 → 0x48a880 / 0x48a9f0) [O]: on a living unit, Health
+    /// (ctx[4]) takes `value` at once, bounded (0x443010), when that moves
+    /// it by more than 1e-5; at 0 or below the unit dies (0x47f790). Mana
+    /// (ctx[5]) likewise (0x569580). The periodic ticks come on top
+    /// ([`Perks::quant`]).
+    pub(super) fn perk_values(&mut self, id: Id, name: &str) {
+        let db = self.defs.perks.clone();
+        let Some(p) = db.get(name) else { return };
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        let mut dies = false;
+        for b in p.blocks.iter().take(10) {
+            match *b {
+                m2_game::combat::PerkBlock::HealthChange(v) if e.alive => {
+                    let mut h = Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
+                    h.add(v);
+                    if (h.value - e.hp).abs() > 1e-5 {
+                        e.hp = h.value;
+                        dies |= e.hp <= 0.0;
+                    }
+                }
+                m2_game::combat::PerkBlock::ManaChange(v) if e.fighter.has_mana => {
+                    let m = m2_sim::num::st(e.fighter.mana as f64 + v as f64).clamp(0.0, e.fighter.max_mana);
+                    if (m - e.fighter.mana).abs() > 1e-5 {
+                        e.fighter.mana = m;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if dies {
+            self.kill(id, None);
+        }
     }
 
     /// PerkExt::Remove (0x66d9f0): the perk comes off and takes its mover
@@ -1196,16 +1255,34 @@ impl World {
     /// (0x4eae60); `roots` does the same with 0.001 (0x3a83126f). [I] the
     /// second value `speed` scales (Perks +0x28 vt+0x24, read by the HUD
     /// only) is not kept.
+    ///
+    /// `visor` scales the FogVisor (ctx[10]): 0x59b600 with the value on
+    /// apply and with `1/value` on removal does `multi *= f` and, when
+    /// that moves `multi` by more than 1e-5, redoes the disc (0x59b190)
+    /// with `multi * radius`; the next explore uses it [O]. [I] the port
+    /// keeps only `multi * radius`, so it scales that (equal while
+    /// `multi` starts at 1; a removal can differ by a rounding).
     pub(super) fn perk_mover(&mut self, id: Id, name: &str, on: bool) {
         let db = self.defs.perks.clone();
         let Some(p) = db.get(name) else { return };
-        let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) else { return };
+        let Some(e) = self.ents.get_mut(&id) else { return };
         for b in p.blocks.iter().take(10) {
             let f = match b {
                 m2_game::combat::PerkBlock::Speed(v) => *v,
+                m2_game::combat::PerkBlock::Visor(v) => {
+                    if let Some(vis) = e.visor.as_mut() {
+                        let f = if on { *v } else { m2_sim::num::st(1.0 / *v as f64) };
+                        let r = m2_sim::num::st(vis.radius as f64 * f as f64);
+                        if (vis.radius - r).abs() > 1e-5 {
+                            vis.radius = r;
+                        }
+                    }
+                    continue;
+                }
                 b if b.type_name() == "Roots" => f32::from_bits(0x3a83126f),
                 _ => continue,
             };
+            let Some(u) = e.unit.as_mut() else { continue };
             if on {
                 u.motion.foot.apply_speed_factor(f);
             } else {

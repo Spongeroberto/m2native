@@ -535,6 +535,13 @@ pub enum PerkBlock {
     /// looks the name up among the 23 types other than `dummy` and `fx`;
     /// an empty or unknown name is `None`, which keeps every block out).
     Imunity2Perks(Option<String>),
+    /// `tagname` modifier (DAT_00a131c8) and its `tag` (DAT_00887fa8):
+    /// no apply of its own; `imunity2tags` blocks find it by the tag.
+    TagName(Option<String>),
+    /// `imunity2tags` modifier (DAT_00a131cc) and its `tag`.
+    Imunity2Tags(Option<String>),
+    /// `visor` modifier (DAT_00a131c4): scales the FogVisor's `multi`.
+    Visor(f32),
     Other(String),
 }
 
@@ -563,6 +570,9 @@ impl PerkBlock {
             PerkBlock::Stun => "Stun",
             PerkBlock::Petrify => "Petrify",
             PerkBlock::Imunity2Perks(_) => "Imunity2Perks",
+            PerkBlock::Visor(_) => "Visor",
+            PerkBlock::TagName(_) => "TagName",
+            PerkBlock::Imunity2Tags(_) => "Imunity2Tags",
             PerkBlock::Other(t) => t,
         }
     }
@@ -572,14 +582,15 @@ impl PerkBlock {
     /// active block of every perk on the unit through 0x48a3f0) [O]:
     /// `imunity2perks` takes the blocks of its type, or all of them when
     /// it has none (0x48ce30); `imunity2specials` takes `taunted`;
-    /// `imunity2knockback` takes `knockback`. [I] `imunity2tags` takes
-    /// the `tagname` blocks of its tag in the game; tags are not kept, so
-    /// it takes nothing here (a `tagname` block never decides a refusal).
+    /// `imunity2knockback` takes `knockback`; `imunity2tags` takes the
+    /// `tagname` blocks of an equal tag (strcmp) — a `tagname` block never
+    /// decides a refusal, so that only takes the tag off the new perk.
     pub fn disables(&self, b: &PerkBlock) -> bool {
         let is = |t: &str| b.type_name().eq_ignore_ascii_case(t);
         match self {
             PerkBlock::Imunity2Perks(None) => true,
             PerkBlock::Imunity2Perks(Some(t)) => is(t),
+            PerkBlock::Imunity2Tags(Some(t)) => matches!(b, PerkBlock::TagName(Some(u)) if u == t),
             PerkBlock::Other(o) if o.eq_ignore_ascii_case("Imunity2Specials") => is("Taunted"),
             PerkBlock::Other(o) if o.eq_ignore_ascii_case("Imunity2Knockback") => is("Knockback"),
             _ => false,
@@ -587,8 +598,9 @@ impl PerkBlock {
     }
 }
 
-/// One perk of perks.xml (`liveTime` 0 = permanent, `period` of the
-/// periodic blocks).
+/// One perk of perks.xml: `liveTime` and `period` are -1 when absent
+/// (parser 0x48bd60) [O]. A negative `liveTime` is permanent; one below
+/// 1e-5 in magnitude is a one-shot ([`PerkDef::one_shot`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PerkDef {
     pub name: String,
@@ -601,6 +613,16 @@ pub struct PerkDef {
 #[derive(Debug, Clone, Default)]
 pub struct PerkDb {
     pub perks: HashMap<String, PerkDef>,
+}
+
+impl PerkDef {
+    /// PerkExt::Add (0x66dfc0) applies a perk whose `|liveTime| < 1e-5`
+    /// and takes it back at once (0x48ac10, then 0x48ade0 and delete)
+    /// instead of timing it [O]: the `health_*` perks and
+    /// `resurrect_if_can`.
+    pub fn one_shot(&self) -> bool {
+        self.live_time.abs() < 1e-5
+    }
 }
 
 impl PerkDb {
@@ -628,6 +650,10 @@ impl PerkDb {
                             "Speed" => PerkBlock::Speed(tv_f(b, "value").unwrap_or(1.0).clamp(0.01, 5.0)),
                             "Stun" => PerkBlock::Stun,
                             "Petrify" => PerkBlock::Petrify,
+                            // 0x48b8c0: `value` 1 by default, clamped to [0.01, 50].
+                            "Visor" => PerkBlock::Visor(tv_f(b, "value").unwrap_or(1.0).clamp(0.01, 50.0)),
+                            "TagName" => PerkBlock::TagName(tv_s(b, "tag").map(str::to_owned)),
+                            "Imunity2Tags" => PerkBlock::Imunity2Tags(tv_s(b, "tag").map(str::to_owned)),
                             "Imunity2Perks" => PerkBlock::Imunity2Perks(
                                 tv_s(b, "typeName").and_then(|n| MODIFIER_TYPES.iter().find(|t| t.eq_ignore_ascii_case(n))).map(|t| (*t).to_owned()),
                             ),
@@ -637,7 +663,7 @@ impl PerkDb {
                     .collect();
                 perks.insert(
                     name.to_ascii_lowercase(),
-                    PerkDef { name: name.to_owned(), live_time: tv_f(p, "liveTime").unwrap_or(0.0), period: tv_f(p, "period").unwrap_or(0.0), blocks },
+                    PerkDef { name: name.to_owned(), live_time: tv_f(p, "liveTime").unwrap_or(-1.0), period: tv_f(p, "period").unwrap_or(-1.0), blocks },
                 );
             }
         }
@@ -875,6 +901,25 @@ mod tests {
         assert!(k.add(&db, &[], "state_stun", 0) && k.add(&db, &[], "state_imunity2stun", 0));
         assert!(k.add(&db, &[], "state_stun", 100));
         assert_eq!(k.list.iter().find(|a| a.name == "state_stun").unwrap().until, 100 + 3000);
+    }
+
+    /// liveTime/period default to -1 (0x48bd60); liveTime 0 is a one-shot;
+    /// `tag` and `visor` values (0x48b8c0).
+    #[test]
+    fn install_perk_one_shots_tags_and_visor() {
+        let Some(vfs) = crate::install::vfs() else { return };
+        let db = PerkDb::load(&vfs).unwrap();
+        let p = |n: &str| db.get(n).unwrap();
+        assert!(p("health_m50").one_shot() && p("resurrect_if_can").one_shot());
+        assert_eq!((p("perk_imunity2stun").live_time, p("perk_imunity2stun").period), (-1.0, -1.0));
+        assert!(!p("perk_imunity2stun").one_shot() && !p("state_poison").one_shot());
+        assert!(p("state_goblin_poison").blocks.contains(&PerkBlock::TagName(Some("goblin_poison".into()))));
+        assert_eq!(p("state_elixir_antipoison").blocks, [PerkBlock::Imunity2Tags(Some("goblin_poison".into()))]);
+        assert_eq!(p("state_recon").blocks[0], PerkBlock::Visor(2.0));
+        // An antipoison takes the tag off a later poison, but its health change stays: not refused.
+        let mut k = Perks::default();
+        assert!(k.add(&db, &[], "state_elixir_antipoison", 0));
+        assert!(k.add(&db, &[], "state_goblin_poison", 0));
     }
 
     /// `alignment` "help" is the heal alignment (0x4a6590); the help and

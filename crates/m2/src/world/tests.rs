@@ -2331,6 +2331,49 @@ fn install_speed_and_roots_perks_scale_the_mover() {
     assert!(!w.perk_test(hero, "test_taunt") && !w.perk_test(hero, "test_knockback"));
 }
 
+/// PerkExt::Add's apply (0x48ac10): health changes land at once
+/// (0x48a880), a liveTime-0 perk is taken back at once, an antipoison
+/// takes a tagged poison off (0x66dea0), a visor perk scales the FogVisor
+/// (0x59b600).
+#[test]
+fn install_perk_apply_one_shots_tags_and_visor() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let base = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.is_building()).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, V2::new(base.x, base.y + 30.0), 3.0), Some(k), None).unwrap();
+    let hp = |w: &World| w.ents[&hero].hp;
+    let max = w.ents[&hero].max_hp;
+    assert!(max > 60.0);
+    let now = w.now();
+    assert!(!w.add_perk(hero, "health_m50", now), "a one-shot does not stay");
+    assert_eq!(hp(&w), m2_sim::num::st(max as f64 - 50.0));
+    assert!(w.ents[&hero].fighter.perks.list.is_empty());
+    assert!(!w.add_perk(hero, "health_p250", now));
+    assert_eq!(hp(&w), max, "bounded by the maximum");
+    // A periodic perk's first change lands when it goes on.
+    assert!(w.add_perk(hero, "state_poison", now));
+    assert_eq!(hp(&w), m2_sim::num::st(max as f64 - 3.0));
+    w.remove_perk(hero, "state_poison");
+    // An antipoison going on takes a goblin poison off; one already on lets a new poison stay.
+    assert!(w.add_perk(hero, "state_goblin_poison", now));
+    assert!(w.add_perk(hero, "state_elixir_antipoison", now));
+    assert!(!w.ents[&hero].fighter.perks.has("state_goblin_poison"));
+    assert!(w.add_perk(hero, "state_goblin_poison", now));
+    assert!(w.ents[&hero].fighter.perks.has("state_goblin_poison"));
+    // Visor: the FogVisor radius doubles and comes back.
+    let r0 = w.ents[&hero].visor.unwrap().radius;
+    assert!(w.add_perk(hero, "state_recon", now));
+    assert_eq!(w.ents[&hero].visor.unwrap().radius, m2_sim::num::st(r0 as f64 * 2.0));
+    w.remove_perk(hero, "state_recon");
+    assert_eq!(w.ents[&hero].visor.unwrap().radius, r0);
+    // A one-shot that kills.
+    w.ents.get_mut(&hero).unwrap().hp = max.min(200.0);
+    assert!(!w.add_perk(hero, "health_m250", now));
+    assert!(!w.ents[&hero].alive, "killed by the health change");
+}
+
 /// Building force points (0x52bf90 → 0x5488b0, 0x52c020): two attackers
 /// of one building take different points (the fewest holders first, then
 /// the nearest); a missile at the held point draws nothing from the synced
