@@ -389,17 +389,17 @@ fn read_items(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) {
                 }
             }
             let now = w.now();
-            let db = w.defs.perks.clone();
-            let e = w.ents.get_mut(&id).unwrap();
-            e.fighter.items.clear();
+            w.ents.get_mut(&id).unwrap().fighter.items.clear();
             for it in items {
                 // Activate as the delivery does: an artefact's or a static
                 // enchant's perk goes on the owner.
                 match &it {
-                    m2_game::items::Item::Artefact { perk, .. } | m2_game::items::Item::Enchant { kind: m2_game::items::ENCHANT_STATIC, perk, .. } => e.fighter.perks.add(&db, perk, now),
+                    m2_game::items::Item::Artefact { perk, .. } | m2_game::items::Item::Enchant { kind: m2_game::items::ENCHANT_STATIC, perk, .. } => {
+                        w.add_perk(id, perk, now);
+                    }
                     _ => {}
                 }
-                e.fighter.items.push(it);
+                w.ents.get_mut(&id).unwrap().fighter.items.push(it);
             }
             w.items_changed(id);
         }

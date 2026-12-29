@@ -2204,9 +2204,131 @@ fn install_knockback_throws_and_lands() {
     assert!(e.hp < hp0 || !e.alive, "the deferred hit landed");
     eprintln!("landed after {q} quants, {:.2} m away", nav::dist(e.pos, p0));
     if let Some(bear) = w.spawn_unit_at("beast_bearman", near_spot(&w, V2::new(c.x - 3.0, c.y), 2.0), Some(enemy), None) {
-        assert!(w.immune(bear, "Imunity2Knockback") && w.immune(bear, "Imunity2Specials"));
+        assert!(!w.perk_test(bear, "test_knockback") && !w.perk_test(bear, "test_taunt"));
+        assert!(w.perk_test(hero, "test_knockback") && w.perk_test(hero, "test_taunt") && !w.perk_test(hero, "no_such_perk"));
         assert!(!w.knockback(hero, bear, 0, 1.0));
     }
+}
+
+/// A stun perk (`state_dk_stun`, a `Stun` block, 5 s; 0x48ac10 →
+/// 0x48a660 → 0x4b4df0): the hero's behaviour takes lock bit 2, its task
+/// stops and it stands; when the perk runs out (0x48ade0 → 0x4b4e30) the
+/// lock clears and the behaviour picks a task again.
+#[test]
+fn install_stun_perk_suspends_the_behaviour() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let base = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.is_building()).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, V2::new(base.x, base.y + 30.0), 3.0), Some(k), None).unwrap();
+    let task = |w: &World| w.ents[&hero].unit.as_ref().unwrap().task.as_ref().map(|t| t.kind);
+    let lock = |w: &World| w.ents[&hero].unit.as_ref().unwrap().behaviour.as_ref().map(|b| (b.lock, b.disabled)).unwrap();
+    let mut q = 0;
+    while task(&w).is_none() {
+        w.quant(TICK_MS);
+        q += 1;
+        assert!(q < 400, "the hero takes a task");
+    }
+    assert_eq!(lock(&w), (0, false));
+    let now = w.now();
+    let db = w.defs.perks.clone();
+    assert_eq!(db.get("state_dk_stun").map(|p| p.blocks.contains(&m2_game::combat::PerkBlock::Stun)), Some(true));
+    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, &[], "state_dk_stun", now);
+    w.perk_locks(hero, now);
+    assert_eq!(lock(&w), (2, true), "locked and disabled");
+    assert_eq!(task(&w), None, "the task stopped");
+    let until = now + 5000;
+    while w.now() < until - TICK_MS as i64 {
+        w.quant(TICK_MS);
+        assert_eq!(lock(&w).0, 2);
+        assert_eq!(task(&w), None, "no task while stunned");
+        assert!(w.ents[&hero].unit.as_ref().unwrap().motion.cur.is_none(), "stands while stunned");
+    }
+    let mut q = 0;
+    while lock(&w) != (0, false) {
+        w.quant(TICK_MS);
+        q += 1;
+        assert!(q < 10, "the lock ends with the perk");
+    }
+    assert!(w.ents[&hero].fighter.perks.list.is_empty());
+    let mut q = 0;
+    while task(&w).is_none() {
+        w.quant(TICK_MS);
+        q += 1;
+        assert!(q < 400, "a task again after the stun");
+    }
+    // A second stun perk while the first runs adds nothing; the lock ends with the last.
+    let now = w.now();
+    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, &[], "state_dk_stun", now);
+    w.perk_locks(hero, now);
+    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, &[], "state_stun", now + 1);
+    w.perk_locks(hero, now);
+    assert_eq!(w.ents[&hero].fighter.perks.locks(&db), 2);
+    assert_eq!(lock(&w), (2, true));
+    w.ents.get_mut(&hero).unwrap().fighter.perks.list.retain(|a| a.name != "state_stun");
+    w.perk_locks(hero, now);
+    assert_eq!(lock(&w), (2, true), "one stun block left");
+    // An immunity on the unit refuses the next stun (0x48cdd0); the running one stays.
+    let e = w.ents.get_mut(&hero).unwrap();
+    assert!(e.fighter.perks.add(&db, &e.def.default_perks, "state_imunity2stun", now));
+    e.fighter.perks.list.retain(|a| a.name != "state_dk_stun");
+    w.perk_locks(hero, now);
+    assert_eq!(lock(&w), (0, false));
+    let e = w.ents.get_mut(&hero).unwrap();
+    assert!(!e.fighter.perks.add(&db, &e.def.default_perks, "state_stun", now));
+    w.perk_locks(hero, now);
+    assert_eq!(lock(&w), (0, false), "refused: no lock");
+}
+
+/// `speed` and `roots` perk blocks scale the SpeedProperty factor on add
+/// (0x48ac10 → 0x4eadc0) and divide it back on removal or expiry
+/// (0x48ade0 → 0x4eae60); a refused perk leaves it.
+#[test]
+fn install_speed_and_roots_perks_scale_the_mover() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let base = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.is_building()).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, V2::new(base.x, base.y + 30.0), 3.0), Some(k), None).unwrap();
+    let foot = |w: &World| w.ents[&hero].unit.as_ref().unwrap().motion.foot.clone();
+    assert_eq!(foot(&w).factor, Some(1.0));
+    let now = w.now();
+    assert_eq!(w.defs.perks.get("state_slow").unwrap().blocks[0], m2_game::combat::PerkBlock::Speed(0.2));
+    assert_eq!(w.defs.perks.get("state_paralyse").unwrap().blocks[0], m2_game::combat::PerkBlock::Speed(0.01), "clamped");
+    assert!(w.add_perk(hero, "state_slow", now));
+    let f = foot(&w);
+    assert_eq!(f.factor, Some(0.2));
+    assert_eq!(f.cur_speed, m2_sim::num::st(f.speed[f.mode as usize] as f64 * 0.2f32 as f64));
+    // A refresh applies nothing again.
+    assert!(w.add_perk(hero, "state_slow", now + 1));
+    assert_eq!(foot(&w).factor, Some(0.2));
+    assert!(w.add_perk(hero, "state_roots", now));
+    assert_eq!(foot(&w).factor, Some(m2_sim::num::st(0.2f32 as f64 * f32::from_bits(0x3a83126f) as f64)));
+    w.remove_perk(hero, "state_roots");
+    assert!((foot(&w).factor.unwrap() - 0.2).abs() < 1e-6);
+    // Roots refused by an immunity (perk_boss: imunity2perks Roots).
+    assert!(w.add_perk(hero, "perk_boss", now));
+    assert!(!w.add_perk(hero, "state_roots", now));
+    assert!((foot(&w).factor.unwrap() - 0.2).abs() < 1e-6);
+    // The slow runs out after 15 s and the factor snaps back to 1.
+    let until = now + 15_000 + 2 * TICK_MS as i64;
+    while w.now() < until {
+        w.quant(TICK_MS);
+    }
+    assert!(!w.ents[&hero].fighter.perks.has("state_slow"));
+    assert_eq!(foot(&w).factor, Some(1.0));
+    // An imunity2perks without typeName refuses every later perk, and the
+    // Perks Test of taunt and knockback with it (0x66c620).
+    assert!(!w.perk_test(hero, "test_taunt") && !w.perk_test(hero, "test_knockback"), "perk_boss");
+    w.remove_perk(hero, "perk_boss");
+    assert!(w.perk_test(hero, "test_taunt") && w.perk_test(hero, "test_knockback"));
+    let now = w.now();
+    assert!(w.add_perk(hero, "state_dwarf_magic_immunity", now));
+    assert!(!w.add_perk(hero, "state_slow", now));
+    assert_eq!(foot(&w).factor, Some(1.0));
+    assert!(!w.perk_test(hero, "test_taunt") && !w.perk_test(hero, "test_knockback"));
 }
 
 /// Building force points (0x52bf90 → 0x5488b0, 0x52c020): two attackers

@@ -399,10 +399,10 @@ impl World {
             let Some(e) = self.ents.get_mut(&t) else { continue };
             if let Some(p) = &s.perk {
                 if e.fighter.rpg.is_some() {
-                    let db = self.defs.perks.clone();
-                    e.fighter.perks.add(&db, p, now);
+                    self.add_perk(t, p, now);
                 }
             }
+            let Some(e) = self.ents.get_mut(&t) else { continue };
             if s.strength.abs() > f32::EPSILON && e.alive && e.inside.is_none() {
                 // Buildings carry an RPG module in the game; without one
                 // here their defence is 0 [I].
@@ -417,6 +417,11 @@ impl World {
                         dead.push(t);
                     }
                 }
+            }
+        }
+        if s.perk.is_some() {
+            for &t in targets {
+                self.perk_locks(t, now);
             }
         }
         for t in dead {

@@ -90,18 +90,23 @@ impl World {
     /// non-static enchant; the world carries no enchants yet.
     pub fn give_item(&mut self, id: Id, item: Item) {
         let now = self.now();
-        let db = self.defs.perks.clone();
-        let Some(e) = self.ents.get_mut(&id) else { return };
+        if !self.ents.contains_key(&id) {
+            return;
+        }
         // Activate (vt+0x28) after AddItem: an artefact (0x64d380) or a
         // static enchant (0x4f95d0 case 8) puts its perk on the owner
         // (PerkExt::Add 0x66dfc0). Delivery 0x583250 and the script's
         // 0x47c530 both call it.
         match &item {
-            Item::Artefact { perk, .. } | Item::Enchant { kind: ENCHANT_STATIC, perk, .. } => e.fighter.perks.add(&db, perk, now),
+            Item::Artefact { perk, .. } | Item::Enchant { kind: ENCHANT_STATIC, perk, .. } => {
+                self.add_perk(id, perk, now);
+            }
             _ => {}
         }
+        let Some(e) = self.ents.get_mut(&id) else { return };
         equip(&mut e.fighter.items, item);
         self.items_changed(id);
+        self.perk_locks(id, now);
     }
 
     /// Remove the first artefact or elixir called `name` (the script's
@@ -116,9 +121,11 @@ impl World {
             return false;
         };
         if let Item::Artefact { perk, .. } = e.fighter.items.remove(i) {
-            e.fighter.perks.list.retain(|a| !a.name.eq_ignore_ascii_case(&perk));
+            self.remove_perk(id, &perk);
         }
         self.items_changed(id);
+        let now = self.now();
+        self.perk_locks(id, now);
         true
     }
 
@@ -128,7 +135,6 @@ impl World {
     /// callers walk M2Inventory +0x104 (0x4b3fe0, 0x4b6980, task starts).
     pub fn use_elixir(&mut self, id: Id, kinds: &[u8]) -> bool {
         let now = self.now();
-        let db = self.defs.perks.clone();
         let Some(e) = self.ents.get_mut(&id) else { return false };
         let Some(i) = e.fighter.items.iter().position(|i| match i {
             Item::Elixir { kind, perk, .. } => kinds.contains(kind) && !e.fighter.perks.list.iter().any(|a| a.name.eq_ignore_ascii_case(perk)),
@@ -137,8 +143,9 @@ impl World {
             return false;
         };
         let Item::Elixir { perk, .. } = e.fighter.items.remove(i) else { return false };
-        e.fighter.perks.add(&db, &perk, now);
+        self.add_perk(id, &perk, now);
         self.items_changed(id);
+        self.perk_locks(id, now);
         true
     }
 

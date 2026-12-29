@@ -1022,28 +1022,28 @@ impl World {
             let mut hp = Health { value: t.hp, min: 0.0, max: t.max_hp, locked: self.script.hp_locked(target) };
             hp.add(-h.dmg);
             t.hp = hp.value;
-            for e in &act.effects {
-                match e {
-                    Effect::AddPerk(p) => {
-                        let db = self.defs.perks.clone();
-                        t.fighter.perks.add(&db, p, now);
-                    }
-                    // Type 7 (0x4a9320 -> Perks 0x66d9f0).
-                    Effect::RemovePerk(p) => t.fighter.perks.list.retain(|x| !x.name.eq_ignore_ascii_case(p)),
-                    _ => {}
-                }
-            }
             t.hp <= 0.0
         };
+        for e in &act.effects {
+            match e {
+                Effect::AddPerk(p) => {
+                    self.add_perk(target, p, now);
+                }
+                // Type 7 (0x4a9320 -> Perks 0x66d9f0).
+                Effect::RemovePerk(p) => self.remove_perk(target, p),
+                _ => {}
+            }
+        }
+        if act.effects.iter().any(|e| matches!(e, Effect::AddPerk(_) | Effect::RemovePerk(_))) {
+            self.perk_locks(target, now);
+        }
         let mut summons = 0;
         for e in &act.effects {
             match e {
                 // Type 8 (0x4a92b0): the perk on the user.
                 Effect::AddPerkSelf(p) => {
-                    let db = self.defs.perks.clone();
-                    if let Some(a) = self.ents.get_mut(&id) {
-                        a.fighter.perks.add(&db, p, now);
-                    }
+                    self.add_perk(id, p, now);
+                    self.perk_locks(id, now);
                 }
                 Effect::Taunt if !killed => self.taunt(target, id),
                 // Type 3 (0x4a8e00 -> the steal 0x4d2fd0, `World::steal`).
@@ -1099,7 +1099,7 @@ impl World {
     /// 2.9802322e-05` with r a draw of the synced generator (so 300..800).
     pub(super) fn knockback(&mut self, id: Id, target: Id, action: usize, duration: f64) -> bool {
         let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
-        if !t.def.knockback || t.unit.as_ref().is_none_or(|u| u.flight.is_some()) || self.immune(target, "Imunity2Knockback") {
+        if !t.def.knockback || t.unit.as_ref().is_none_or(|u| u.flight.is_some()) || !self.perk_test(target, "test_knockback") {
             return false;
         }
         let (dx, dy) = (t.pos.x - a.pos.x, t.pos.y - a.pos.y);
@@ -1148,29 +1148,115 @@ impl World {
         }
     }
 
-    /// The Perks guards of taunt (0x66c780, test perk `test_taunt`, block
-    /// `Taunted`) and knockback (0x66c750, `test_knockback`, block
-    /// `Knockback`): 0x66c620 offers the test perk to the unit's perks
-    /// (0x48a3f0) and refuses when one of them masks it (0x48cdd0). [I] a
-    /// perk with an `Imunity2Specials` block refuses a taunt and one with
-    /// `Imunity2Knockback` a knockback; the def's permanent perks count with
-    /// the active ones. [R] run 31532: the bearman (perk_imunity2specials)
-    /// refused both warrior taunts while alive; rats, wolves, zombies and
-    /// hunters took them.
-    pub fn immune(&self, id: Id, block: &str) -> bool {
+    /// PerkExt::Test (0x66c620) [O]: whether the unit would take the perk
+    /// `name`. False without a definition or when the perk is refused on
+    /// its own (0x48cdd0); else the unit's perks switch its blocks off
+    /// (0x48a3f0) and the test passes unless 0x48cdd0 refuses it. The
+    /// guards of taunt (0x66c780, `test_taunt`, a `Taunted` block) and
+    /// knockback (0x66c750, `test_knockback`, a `Knockback` block) use it:
+    /// `imunity2specials` and `imunity2knockback` refuse them, and so does
+    /// an `imunity2perks` without `typeName` (`state_dwarf_magic_immunity`).
+    /// [I] the def's permanent perks count with the active ones. [R] run
+    /// 31532: the bearman (perk_imunity2specials) refused both warrior
+    /// taunts while alive; rats, wolves, zombies and hunters took them.
+    pub fn perk_test(&self, id: Id, name: &str) -> bool {
         let Some(e) = self.ents.get(&id) else { return false };
         let db = &self.defs.perks;
-        let has = |p: &str| db.get(p).is_some_and(|d| d.blocks.iter().any(|b| matches!(b, m2_game::combat::PerkBlock::Other(o) if o.eq_ignore_ascii_case(block))));
-        e.def.default_perks.iter().any(|p| has(p)) || e.fighter.perks.list.iter().any(|a| has(&a.name))
+        db.get(name).is_some_and(|p| !e.fighter.perks.refuses(db, &e.def.default_perks, p))
+    }
+
+    /// PerkExt::Add (0x66dfc0) on one entity: the perk goes on, is
+    /// refreshed or is refused ([`Perks::add`] against the def's perks);
+    /// a perk new on the entity applies its mover blocks
+    /// ([`World::perk_mover`]). Returns whether the perk is on it.
+    /// The caller runs [`World::perk_locks`].
+    pub(super) fn add_perk(&mut self, id: Id, name: &str, now: i64) -> bool {
+        let db = self.defs.perks.clone();
+        let Some(e) = self.ents.get_mut(&id) else { return false };
+        let had = e.fighter.perks.has(name);
+        let on = e.fighter.perks.add(&db, &e.def.default_perks, name, now);
+        if on && !had {
+            self.perk_mover(id, name, true);
+        }
+        on
+    }
+
+    /// PerkExt::Remove (0x66d9f0): the perk comes off and takes its mover
+    /// blocks back (0x48ade0). The caller runs [`World::perk_locks`].
+    pub(super) fn remove_perk(&mut self, id: Id, name: &str) {
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        for n in e.fighter.perks.remove(name) {
+            self.perk_mover(id, &n, false);
+        }
+    }
+
+    /// The `speed` and `roots` blocks of a perk that came (`on`, 0x48ac10)
+    /// or went (0x48ade0) [O]: `speed` multiplies the SpeedProperty factor
+    /// by its value (ApplySpeedFactor 0x4eadc0) and divides it back
+    /// (0x4eae60); `roots` does the same with 0.001 (0x3a83126f). [I] the
+    /// second value `speed` scales (Perks +0x28 vt+0x24, read by the HUD
+    /// only) is not kept.
+    pub(super) fn perk_mover(&mut self, id: Id, name: &str, on: bool) {
+        let db = self.defs.perks.clone();
+        let Some(p) = db.get(name) else { return };
+        let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) else { return };
+        for b in p.blocks.iter().take(10) {
+            let f = match b {
+                m2_game::combat::PerkBlock::Speed(v) => *v,
+                b if b.type_name() == "Roots" => f32::from_bits(0x3a83126f),
+                _ => continue,
+            };
+            if on {
+                u.motion.foot.apply_speed_factor(f);
+            } else {
+                u.motion.foot.remove_speed_factor(f);
+            }
+        }
+    }
+
+    /// The `stun`/`petrify` modifiers after a perk came or went (perks
+    /// 0x66dfc0 applies a new perk's blocks, 0x48ac10; its removal takes
+    /// them back, 0x48ade0) [O]: the modifier counter is the number of
+    /// such blocks on the unit's perks ([`Perks::locks`]); its first count
+    /// on a living unit locks the behaviour (0x48a660 → 0x4b4df0), its
+    /// return to 0 unlocks it (0x4b4e30). [I] the counter is read from the
+    /// perk list instead of kept: a perk added to a dead unit counts here.
+    pub(super) fn perk_locks(&mut self, id: Id, now: i64) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let n = e.fighter.perks.locks(&self.defs.perks);
+        let alive = e.alive;
+        let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) else { return };
+        let Some(locked) = u.behaviour.as_ref().map(|b| b.lock & 2 != 0) else { return };
+        if (n > 0 && (locked || !alive)) || (n == 0 && !locked) {
+            return;
+        }
+        let Some(mut b) = u.behaviour.take() else { return };
+        let mut mot = u.motivator.take();
+        let mods = u.modifiers.take();
+        let set = self.behaviour_set;
+        let speed = self.clock.speed_target();
+        {
+            let mut env = super::ai::UnitEnv { w: self, id };
+            let mut cx = m2_game::behaviour::behaviour::Ctx { now, speed, set: &set, motivator: mot.as_mut(), modifiers: mods.as_ref(), env: &mut env };
+            if n > 0 {
+                b.stun_lock(&mut cx);
+            } else {
+                b.stun_unlock(&mut cx);
+            }
+        }
+        if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+            u.behaviour = Some(b);
+            u.motivator = mot;
+            u.modifiers = mods;
+        }
     }
 
     /// Taunt, effect type 4 (0x4a8fe0 -> 0x4d2ab0) [O]: a living target
     /// with a Behaviour switches to the golem strategy and attacks the
-    /// user (AttackEntityTask), as an attack order does. [I] the Perks
-    /// guard 0x66c780 (`test_taunt` sent to the target's perks, 0x66c620)
-    /// is taken to pass: no shipped perk block is known to answer it.
+    /// user (AttackEntityTask), as an attack order does. The Perks guard
+    /// 0x66c780 sends `test_taunt` to the target's perks ([`World::perk_test`]).
     fn taunt(&mut self, target: Id, attacker: Id) {
-        if self.immune(target, "Imunity2Specials") {
+        if !self.perk_test(target, "test_taunt") {
             return;
         }
         if self.ents.get(&target).is_some_and(|t| t.alive && t.unit.as_ref().is_some_and(|u| u.behaviour.is_some())) {
@@ -1311,10 +1397,20 @@ impl World {
         let rest = self.defs.rest_healing_time;
         let ids: Vec<Id> = self.ents.iter().filter(|(_, e)| e.alive && e.unit.is_some()).map(|(i, _)| *i).collect();
         let mut dead = Vec::new();
+        // Units a stun or petrify perk ran out on (0x48ade0; the mover
+        // blocks are taken back at once).
+        let mut expired = Vec::new();
+        let mut ran_out = Vec::new();
         for id in ids {
             let e = self.ents.get_mut(&id).unwrap();
             if !e.fighter.perks.list.is_empty() {
+                let held = e.fighter.perks.locks(&db);
+                let gone = e.fighter.perks.take_expired(now);
                 let (hp, mana) = e.fighter.perks.quant(&db, now);
+                ran_out.extend(gone.into_iter().map(|n| (id, n)));
+                if held != e.fighter.perks.locks(&db) {
+                    expired.push(id);
+                }
                 if mana != 0.0 && e.fighter.has_mana {
                     e.fighter.mana = m2_sim::num::st(e.fighter.mana as f64 + mana as f64).clamp(0.0, e.fighter.max_mana);
                 }
@@ -1340,6 +1436,12 @@ impl World {
                 h.add(rest_heal(e.max_hp, rest, delta));
                 e.hp = h.value;
             }
+        }
+        for (id, n) in ran_out {
+            self.perk_mover(id, &n, false);
+        }
+        for id in expired {
+            self.perk_locks(id, now);
         }
         for id in dead {
             self.kill(id, None);
