@@ -2233,7 +2233,7 @@ fn install_stun_perk_suspends_the_behaviour() {
     let now = w.now();
     let db = w.defs.perks.clone();
     assert_eq!(db.get("state_dk_stun").map(|p| p.blocks.contains(&m2_game::combat::PerkBlock::Stun)), Some(true));
-    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, "state_dk_stun", now);
+    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, &[], "state_dk_stun", now);
     w.perk_locks(hero, now);
     assert_eq!(lock(&w), (2, true), "locked and disabled");
     assert_eq!(task(&w), None, "the task stopped");
@@ -2259,15 +2259,25 @@ fn install_stun_perk_suspends_the_behaviour() {
     }
     // A second stun perk while the first runs adds nothing; the lock ends with the last.
     let now = w.now();
-    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, "state_dk_stun", now);
+    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, &[], "state_dk_stun", now);
     w.perk_locks(hero, now);
-    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, "state_stun", now + 1);
+    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, &[], "state_stun", now + 1);
     w.perk_locks(hero, now);
     assert_eq!(w.ents[&hero].fighter.perks.locks(&db), 2);
     assert_eq!(lock(&w), (2, true));
     w.ents.get_mut(&hero).unwrap().fighter.perks.list.retain(|a| a.name != "state_stun");
     w.perk_locks(hero, now);
     assert_eq!(lock(&w), (2, true), "one stun block left");
+    // An immunity on the unit refuses the next stun (0x48cdd0); the running one stays.
+    let e = w.ents.get_mut(&hero).unwrap();
+    assert!(e.fighter.perks.add(&db, &e.def.default_perks, "state_imunity2stun", now));
+    e.fighter.perks.list.retain(|a| a.name != "state_dk_stun");
+    w.perk_locks(hero, now);
+    assert_eq!(lock(&w), (0, false));
+    let e = w.ents.get_mut(&hero).unwrap();
+    assert!(!e.fighter.perks.add(&db, &e.def.default_perks, "state_stun", now));
+    w.perk_locks(hero, now);
+    assert_eq!(lock(&w), (0, false), "refused: no lock");
 }
 
 /// Building force points (0x52bf90 → 0x5488b0, 0x52c020): two attackers

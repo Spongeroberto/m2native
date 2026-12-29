@@ -1089,6 +1089,15 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
   - Locks Level.
 - **End** (0x70b100): restores the mins, applies the stored hit and unlocks Level.
 - **`Test`** (0x66c620): perk definitions come from the merged `perks.xml`. `resource_patch` defines `test_knockback`/`test_taunt`. A missing definition makes Test false.
+- **Perk immunity** (PerkExt::Add 0x66dfc0) [O]:
+  - A perk the unit already has (0x66c590) is only refreshed (0x48ce50).
+  - A new perk starts with every block active (mask at perk +0xc). For each perk on the unit, 0x48a3f0 runs 0x48a220 for each of its active blocks:
+    - `imunity2perks` switches off the new perk's blocks of its `typeName` type (0x48d0e0). With no `typeName` it switches off all of them (0x48ce30). The parser 0x48b770 looks the name up among the 23 types other than `dummy`/`fx` (list 0x48b140), so an unknown name also means all.
+    - `imunity2specials` switches off `taunted`; `imunity2knockback` switches off `knockback`; `imunity2tags` switches off the `tagname` blocks with an equal tag.
+  - 0x48cdd0 then refuses the perk when none of its first 10 blocks is active other than `fx`/`tagname`. A refused perk is taken back (0x48ade0) and deleted; otherwise it is applied (0x48ac10).
+  - A perk with `liveTime` below 1e-5 in magnitude is applied and taken back at once (the `health_*` one-shots).
+  - In the shipped data every block an immunity can switch off sits beside `fx` blocks only (`state_stun`, `state_dk_stun`, `state_frozen`, `state_petrify`, `state_roots`, `state_cocoon`, `test_*`), except `tagname`. So the refusal is the whole effect. `state_dwarf_magic_immunity` and `no_perks_4_building` have an `imunity2perks` without `typeName` and refuse every later perk.
+  - Port: `Perks::add` takes the def's default perks as `base` and returns whether the perk is on the unit; the test is `Perks::refuses` over `PerkBlock::disables`. [I] No mask is kept; tags are not modelled. Tests: m2-game `install_perk_immunities_refuse`; `install_stun_perk_suspends_the_behaviour`.
 
 ### 4.8 Level [O]
 

@@ -530,7 +530,61 @@ pub enum PerkBlock {
     Stun,
     /// `petrify` modifier (DAT_00a131bc): the same lock as `Stun`.
     Petrify,
+    /// `imunity2perks` modifier (DAT_00a13198) and its `typeName`, the
+    /// modifier type it keeps out of perks added later (parser 0x48b770
+    /// looks the name up among the 23 types other than `dummy` and `fx`;
+    /// an empty or unknown name is `None`, which keeps every block out).
+    Imunity2Perks(Option<String>),
     Other(String),
+}
+
+/// The modifier types `typeName` may name (list 0x48b140: every type but
+/// `dummy` and `fx`).
+const MODIFIER_TYPES: [&str; 23] = [
+    "MeleeResistance", "MeleeSkill", "MissileResistance", "MissileSkill", "MagicResistance", "MagicSkill",
+    "HealthChange", "ManaChange", "Imunity2Perks", "Imunity2Specials", "Imunity2Knockback", "Resurrect",
+    "Speed", "Roots", "Kicked", "Taunted", "Knockback", "Petrify", "Stun", "Visor", "TagName", "Imunity2Tags",
+    "Fearless",
+];
+
+impl PerkBlock {
+    /// The block's modifier type, as perks.xml names it.
+    pub fn type_name(&self) -> &str {
+        match self {
+            PerkBlock::HealthChange(_) => "HealthChange",
+            PerkBlock::ManaChange(_) => "ManaChange",
+            PerkBlock::Skill(Channel::Melee, _) => "MeleeSkill",
+            PerkBlock::Skill(Channel::Missile, _) => "MissileSkill",
+            PerkBlock::Skill(Channel::Magic, _) => "MagicSkill",
+            PerkBlock::Resistance(Channel::Melee, _) => "MeleeResistance",
+            PerkBlock::Resistance(Channel::Missile, _) => "MissileResistance",
+            PerkBlock::Resistance(Channel::Magic, _) => "MagicResistance",
+            PerkBlock::Speed(_) => "Speed",
+            PerkBlock::Stun => "Stun",
+            PerkBlock::Petrify => "Petrify",
+            PerkBlock::Imunity2Perks(_) => "Imunity2Perks",
+            PerkBlock::Other(t) => t,
+        }
+    }
+
+    /// Whether this block of a perk the unit has switches `b` of a perk
+    /// being added off (0x48a220, run by PerkExt::Add 0x66dfc0 for every
+    /// active block of every perk on the unit through 0x48a3f0) [O]:
+    /// `imunity2perks` takes the blocks of its type, or all of them when
+    /// it has none (0x48ce30); `imunity2specials` takes `taunted`;
+    /// `imunity2knockback` takes `knockback`. [I] `imunity2tags` takes
+    /// the `tagname` blocks of its tag in the game; tags are not kept, so
+    /// it takes nothing here (a `tagname` block never decides a refusal).
+    pub fn disables(&self, b: &PerkBlock) -> bool {
+        let is = |t: &str| b.type_name().eq_ignore_ascii_case(t);
+        match self {
+            PerkBlock::Imunity2Perks(None) => true,
+            PerkBlock::Imunity2Perks(Some(t)) => is(t),
+            PerkBlock::Other(o) if o.eq_ignore_ascii_case("Imunity2Specials") => is("Taunted"),
+            PerkBlock::Other(o) if o.eq_ignore_ascii_case("Imunity2Knockback") => is("Knockback"),
+            _ => false,
+        }
+    }
 }
 
 /// One perk of perks.xml (`liveTime` 0 = permanent, `period` of the
@@ -573,6 +627,9 @@ impl PerkDb {
                             "Speed" => PerkBlock::Speed(v),
                             "Stun" => PerkBlock::Stun,
                             "Petrify" => PerkBlock::Petrify,
+                            "Imunity2Perks" => PerkBlock::Imunity2Perks(
+                                tv_s(b, "typeName").and_then(|n| MODIFIER_TYPES.iter().find(|t| t.eq_ignore_ascii_case(n))).map(|t| (*t).to_owned()),
+                            ),
                             t => PerkBlock::Other(t.to_owned()),
                         }
                     })
@@ -607,18 +664,40 @@ pub struct Perks {
 }
 
 impl Perks {
-    /// Add (or refresh) a perk at `now`. [I] the first periodic tick is one
+    /// Add (or refresh) a perk at `now`; `base` are the unit's default
+    /// perks (the def's), which keep perks out as the list's do. Returns
+    /// whether the perk is on the unit afterwards. PerkExt::Add 0x66dfc0
+    /// [O]: a perk the unit has is only refreshed (0x48ce50); a new one is
+    /// refused when [`Perks::refuses`]. [I] the first periodic tick is one
     /// period after the start.
-    pub fn add(&mut self, db: &PerkDb, name: &str, now: i64) {
-        let Some(p) = db.get(name) else { return };
+    pub fn add(&mut self, db: &PerkDb, base: &[String], name: &str, now: i64) -> bool {
+        let Some(p) = db.get(name) else { return false };
         let until = if p.live_time > 0.0 { now + (p.live_time as f64 * 1000.0) as i64 } else { 0 };
         let next_tick = now + (p.period.max(0.0) as f64 * 1000.0) as i64;
-        match self.list.iter_mut().find(|a| a.name.eq_ignore_ascii_case(name)) {
-            Some(a) => {
-                a.until = until;
-            }
-            None => self.list.push(ActivePerk { name: p.name.clone(), until, next_tick }),
+        if let Some(a) = self.list.iter_mut().find(|a| a.name.eq_ignore_ascii_case(name)) {
+            a.until = until;
+        } else if self.refuses(db, base, p) {
+            return false;
+        } else {
+            self.list.push(ActivePerk { name: p.name.clone(), until, next_tick });
         }
+        true
+    }
+
+    /// The immunity test of a perk being added (0x48cdd0) [O]: each of its
+    /// first 10 blocks stays active unless a block of a perk on the unit
+    /// switches it off ([`PerkBlock::disables`]); the perk is refused
+    /// (0x48ade0, then deleted) when no active block is other than `fx` or
+    /// `tagname`. [I] the game keeps the per-perk mask of active blocks
+    /// (perk +0xc) and leaves the switched-off blocks out of the apply
+    /// (0x48ac10); in the shipped perks.xml every block an immunity can
+    /// switch off sits beside `fx` blocks only, or is a `tagname`, so the
+    /// refusal is the whole effect and no mask is kept.
+    pub fn refuses(&self, db: &PerkDb, base: &[String], p: &PerkDef) -> bool {
+        let have: Vec<&PerkDef> = base.iter().map(String::as_str).chain(self.list.iter().map(|a| a.name.as_str())).filter_map(|n| db.get(n)).collect();
+        !p.blocks.iter().take(10).any(|b| {
+            !matches!(b.type_name(), "FX" | "TagName") && !have.iter().any(|h| h.blocks.iter().take(10).any(|i| i.disables(b)))
+        })
     }
 
     /// One quant: drop expired perks and return the health and mana changes
@@ -731,6 +810,39 @@ mod tests {
         let perks = PerkDb::load(&vfs).unwrap();
         assert!(perks.get("state_poison").is_some_and(|p| p.period == 1.0 && p.blocks[0] == PerkBlock::HealthChange(-3.0)));
         assert!(perks.perks.len() > 100, "{}", perks.perks.len());
+    }
+
+    /// The immunity test of PerkExt::Add (0x48cdd0 over 0x48a220).
+    #[test]
+    fn install_perk_immunities_refuse() {
+        let Some(vfs) = crate::install::vfs() else { return };
+        let db = PerkDb::load(&vfs).unwrap();
+        let imm = |p: &str| db.get(p).unwrap().blocks.clone();
+        assert_eq!(imm("perk_imunity2stun"), [PerkBlock::Imunity2Perks(Some("Stun".into()))]);
+        assert!(imm("state_dwarf_magic_immunity").contains(&PerkBlock::Imunity2Perks(None)), "no typeName: every block");
+        let add = |base: &[&str], have: &[&str], p: &str| {
+            let base: Vec<String> = base.iter().map(|s| s.to_string()).collect();
+            let mut k = Perks::default();
+            for h in have {
+                assert!(k.add(&db, &[], h, 0), "{h}");
+            }
+            k.add(&db, &base, p, 10)
+        };
+        // A default (def) perk and an active one keep a stun out alike.
+        assert!(!add(&["perk_imunity2stun"], &[], "state_stun"));
+        assert!(!add(&[], &["state_imunity2stun"], "state_dk_stun"));
+        assert!(add(&[], &["state_imunity2stun"], "state_petrify"), "another type");
+        assert!(!add(&[], &["perk_boss"], "state_petrify") && !add(&[], &["perk_boss"], "state_roots"));
+        // Imunity2Specials and Imunity2Knockback take taunted and knockback.
+        assert!(!add(&[], &["perk_imunity2specials"], "test_taunt") && !add(&[], &["perk_imunity2specials"], "test_knockback"));
+        // No typeName refuses every perk, a buff too.
+        assert!(!add(&[], &["state_dwarf_magic_immunity"], "state_poison"));
+        assert!(add(&[], &[], "state_poison"));
+        // A perk the unit has is refreshed, never refused.
+        let mut k = Perks::default();
+        assert!(k.add(&db, &[], "state_stun", 0) && k.add(&db, &[], "state_imunity2stun", 0));
+        assert!(k.add(&db, &[], "state_stun", 100));
+        assert_eq!(k.list.iter().find(|a| a.name == "state_stun").unwrap().until, 100 + 3000);
     }
 
     /// `alignment` "help" is the heal alignment (0x4a6590); the help and

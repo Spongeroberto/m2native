@@ -97,7 +97,7 @@ impl World {
         // (PerkExt::Add 0x66dfc0). Delivery 0x583250 and the script's
         // 0x47c530 both call it.
         match &item {
-            Item::Artefact { perk, .. } | Item::Enchant { kind: ENCHANT_STATIC, perk, .. } => e.fighter.perks.add(&db, perk, now),
+            Item::Artefact { perk, .. } | Item::Enchant { kind: ENCHANT_STATIC, perk, .. } => { e.fighter.perks.add(&db, &e.def.default_perks, perk, now); }
             _ => {}
         }
         equip(&mut e.fighter.items, item);
@@ -140,7 +140,7 @@ impl World {
             return false;
         };
         let Item::Elixir { perk, .. } = e.fighter.items.remove(i) else { return false };
-        e.fighter.perks.add(&db, &perk, now);
+        e.fighter.perks.add(&db, &e.def.default_perks, &perk, now);
         self.items_changed(id);
         self.perk_locks(id, now);
         true

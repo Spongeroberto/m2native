@@ -400,7 +400,7 @@ impl World {
             if let Some(p) = &s.perk {
                 if e.fighter.rpg.is_some() {
                     let db = self.defs.perks.clone();
-                    e.fighter.perks.add(&db, p, now);
+                    e.fighter.perks.add(&db, &e.def.default_perks, p, now);
                 }
             }
             if s.strength.abs() > f32::EPSILON && e.alive && e.inside.is_none() {

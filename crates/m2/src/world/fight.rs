@@ -1026,7 +1026,7 @@ impl World {
                 match e {
                     Effect::AddPerk(p) => {
                         let db = self.defs.perks.clone();
-                        t.fighter.perks.add(&db, p, now);
+                        t.fighter.perks.add(&db, &t.def.default_perks, p, now);
                     }
                     // Type 7 (0x4a9320 -> Perks 0x66d9f0).
                     Effect::RemovePerk(p) => t.fighter.perks.list.retain(|x| !x.name.eq_ignore_ascii_case(p)),
@@ -1045,7 +1045,7 @@ impl World {
                 Effect::AddPerkSelf(p) => {
                     let db = self.defs.perks.clone();
                     if let Some(a) = self.ents.get_mut(&id) {
-                        a.fighter.perks.add(&db, p, now);
+                        a.fighter.perks.add(&db, &a.def.default_perks, p, now);
                     }
                     self.perk_locks(id, now);
                 }

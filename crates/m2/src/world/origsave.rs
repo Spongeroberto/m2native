@@ -396,7 +396,7 @@ fn read_items(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) {
                 // Activate as the delivery does: an artefact's or a static
                 // enchant's perk goes on the owner.
                 match &it {
-                    m2_game::items::Item::Artefact { perk, .. } | m2_game::items::Item::Enchant { kind: m2_game::items::ENCHANT_STATIC, perk, .. } => e.fighter.perks.add(&db, perk, now),
+                    m2_game::items::Item::Artefact { perk, .. } | m2_game::items::Item::Enchant { kind: m2_game::items::ENCHANT_STATIC, perk, .. } => { e.fighter.perks.add(&db, &e.def.default_perks, perk, now); }
                     _ => {}
                 }
                 e.fighter.items.push(it);

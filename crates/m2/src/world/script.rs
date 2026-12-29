@@ -771,7 +771,7 @@ impl MissionWorld for Adapter<'_> {
                 for id in self.targets(p, subject) {
                     if let Some(e) = self.w.ents.get_mut(&id) {
                         if add {
-                            e.fighter.perks.add(&db, &perk, now);
+                            e.fighter.perks.add(&db, &e.def.default_perks, &perk, now);
                         } else {
                             e.fighter.perks.list.retain(|a| !a.name.eq_ignore_ascii_case(&perk));
                         }
