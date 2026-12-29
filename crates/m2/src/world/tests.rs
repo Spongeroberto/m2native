@@ -2368,6 +2368,24 @@ fn install_perk_apply_one_shots_tags_and_visor() {
     assert_eq!(w.ents[&hero].visor.unwrap().radius, m2_sim::num::st(r0 as f64 * 2.0));
     w.remove_perk(hero, "state_recon");
     assert_eq!(w.ents[&hero].visor.unwrap().radius, r0);
+    // A poison's life: the change on add, then one tick a period, the last
+    // on the quant its liveTime ends (20 s, 1 s: 1 + 20 changes of -3).
+    let e = w.ents.get_mut(&hero).unwrap();
+    e.fighter.perks.list.clear();
+    e.hp = max;
+    let start = w.now();
+    assert!(w.add_perk(hero, "state_poison", start));
+    while w.ents[&hero].fighter.perks.has("state_poison") {
+        w.quant(TICK_MS);
+        assert!(w.now() <= start + 21_000);
+    }
+    assert_eq!(w.now(), start + 20_000, "gone on the quant its time ends");
+    let mut want = max;
+    for _ in 0..21 {
+        want = m2_sim::num::st(want as f64 - 3.0);
+    }
+    assert_eq!(hp(&w), want);
+    let now = w.now();
     // A one-shot that kills.
     w.ents.get_mut(&hero).unwrap().hp = max.min(200.0);
     assert!(!w.add_perk(hero, "health_m250", now));

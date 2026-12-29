@@ -699,8 +699,8 @@ impl Perks {
     /// period after the start.
     pub fn add(&mut self, db: &PerkDb, base: &[String], name: &str, now: i64) -> bool {
         let Some(p) = db.get(name) else { return false };
-        let until = if p.live_time > 0.0 { now + (p.live_time as f64 * 1000.0) as i64 } else { 0 };
-        let next_tick = now + (p.period.max(0.0) as f64 * 1000.0) as i64;
+        let until = if p.live_time > 0.0 { now + period_ms(p.live_time) } else { 0 };
+        let next_tick = now + period_ms(p.period.max(0.0));
         if let Some(a) = self.list.iter_mut().find(|a| a.name.eq_ignore_ascii_case(name)) {
             a.until = until;
         } else if self.refuses(db, base, p) {
@@ -758,28 +758,24 @@ impl Perks {
         })
     }
 
-    /// One quant: drop expired perks and return the health and mana changes
-    /// of the periodic blocks that came due.
-    pub fn quant(&mut self, db: &PerkDb, now: i64) -> (f32, f32) {
-        self.list.retain(|a| a.until == 0 || now < a.until);
-        let (mut hp, mut mana) = (0.0f32, 0.0f32);
+    /// The perks whose period timer fires at `now`, in list (add) order.
+    /// PerkInstance (ctor 0x48d010) starts a period timer when `period > 0`
+    /// and a `liveTime` timer when `liveTime > 0`, in that order, so on a
+    /// quant where both are due the tick comes first. The timer list
+    /// (0x7214b0) fires a timer once its deadline `<=` now and re-arms it
+    /// at `now + round(period * 1000)` (0x720e60); the period timer calls
+    /// Perks 0x66c060 (PerkInstance 0x48d110 slot 1 → listener slot 1),
+    /// which runs the whole apply 0x48ac10 again [O].
+    pub fn due(&mut self, db: &PerkDb, now: i64) -> Vec<String> {
+        let mut out = Vec::new();
         for a in &mut self.list {
             let Some(p) = db.get(&a.name) else { continue };
-            if p.period <= 0.0 {
-                continue;
-            }
-            while now >= a.next_tick {
-                a.next_tick += (p.period as f64 * 1000.0).max(1.0) as i64;
-                for b in &p.blocks {
-                    match b {
-                        PerkBlock::HealthChange(v) => hp += v,
-                        PerkBlock::ManaChange(v) => mana += v,
-                        _ => {}
-                    }
-                }
+            if p.period > 0.0 && now >= a.next_tick {
+                a.next_tick = now + period_ms(p.period);
+                out.push(a.name.clone());
             }
         }
-        (hp, mana)
+        out
     }
 
     /// The `stun` and `petrify` blocks of the active perks: the modifier
@@ -809,6 +805,12 @@ impl Perks {
         }
         (dps, def, stun)
     }
+}
+
+/// A timer's duration in ms: `round(seconds * 1000)` (0x720e60, x87
+/// rounding to nearest even).
+fn period_ms(seconds: f32) -> i64 {
+    (seconds as f64 * 1000.0).round_ties_even() as i64
 }
 
 /// Seconds of a rest in a building to heal fully: CommodityRest's healing
@@ -920,6 +922,24 @@ mod tests {
         let mut k = Perks::default();
         assert!(k.add(&db, &[], "state_elixir_antipoison", 0));
         assert!(k.add(&db, &[], "state_goblin_poison", 0));
+    }
+
+    /// The period timer (0x48d010, 0x7214b0, 0x720e60): due once its
+    /// deadline is reached, re-armed from the firing time.
+    #[test]
+    fn install_perk_period_timer() {
+        let Some(vfs) = crate::install::vfs() else { return };
+        let db = PerkDb::load(&vfs).unwrap();
+        let mut k = Perks::default();
+        assert!(k.add(&db, &[], "state_poison", 0));
+        assert_eq!((k.list[0].until, k.list[0].next_tick), (20_000, 1_000));
+        assert!(k.due(&db, 950).is_empty());
+        assert_eq!(k.due(&db, 1_000), ["state_poison"]);
+        assert!(k.due(&db, 1_000).is_empty(), "once per deadline");
+        // A late firing re-arms from the firing time, not the deadline.
+        assert_eq!(k.due(&db, 2_030), ["state_poison"]);
+        assert_eq!(k.list[0].next_tick, 3_030);
+        assert!(k.due(&db, 9_000).len() == 1 && k.list[0].next_tick == 10_000, "no catching up");
     }
 
     /// `alignment` "help" is the heal alignment (0x4a6590); the help and

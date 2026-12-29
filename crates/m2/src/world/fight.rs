@@ -1473,7 +1473,6 @@ impl World {
         let db = self.defs.perks.clone();
         let rest = self.defs.rest_healing_time;
         let ids: Vec<Id> = self.ents.iter().filter(|(_, e)| e.alive && e.unit.is_some()).map(|(i, _)| *i).collect();
-        let mut dead = Vec::new();
         // Units a stun or petrify perk ran out on (0x48ade0; the mover
         // blocks are taken back at once).
         let mut expired = Vec::new();
@@ -1481,26 +1480,25 @@ impl World {
         for id in ids {
             let e = self.ents.get_mut(&id).unwrap();
             if !e.fighter.perks.list.is_empty() {
+                // Period ticks first, then the liveTime ends ([`Perks::due`]).
+                let ticks = e.fighter.perks.due(&db, now);
                 let held = e.fighter.perks.locks(&db);
                 let gone = e.fighter.perks.take_expired(now);
-                let (hp, mana) = e.fighter.perks.quant(&db, now);
                 ran_out.extend(gone.into_iter().map(|n| (id, n)));
                 if held != e.fighter.perks.locks(&db) {
                     expired.push(id);
                 }
-                if mana != 0.0 && e.fighter.has_mana {
-                    e.fighter.mana = m2_sim::num::st(e.fighter.mana as f64 + mana as f64).clamp(0.0, e.fighter.max_mana);
+                // A tick runs the apply again (0x66c060 → 0x48ac10): each
+                // perk's health and mana blocks in order, bounded each time.
+                // [I] its other blocks are not run again: only `test_speed`
+                // and `hand_a_p5_d_m1` combine a period with them.
+                for n in &ticks {
+                    self.perk_values(id, n);
                 }
+                let e = self.ents.get_mut(&id).unwrap();
                 e.fighter.refresh_cache(&db);
-                if hp != 0.0 {
-                    let mut h = Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
-                    h.add(hp);
-                    e.hp = h.value;
-                    if e.hp <= 0.0 {
-                        dead.push(id);
-                    }
-                }
             }
+            let e = self.ents.get_mut(&id).unwrap();
             // Mana regeneration (0x569630 notify 9, only in game mode,
             // the_exref+0x504): `delta` seconds of mana a quant while below
             // the maximum [R].
@@ -1519,9 +1517,6 @@ impl World {
         }
         for id in expired {
             self.perk_locks(id, now);
-        }
-        for id in dead {
-            self.kill(id, None);
         }
     }
 }
