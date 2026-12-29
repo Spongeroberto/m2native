@@ -2301,8 +2301,8 @@ impl World {
         let (p, f, moving, radius, offset) = {
             let nav = &self.nav;
             let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
-            let off = self.anim_runs.get(&id).is_some_and(|r| r.fam != r.subset);
-            let (p, f) = u.motion.step(pos, fwd, delta, normal, off, |q| nav.blocked_in(net, q));
+            let can = self.anim_runs.get(&id).map(|r| self.poses.get(&id).is_some_and(|st| pose::can_move(r, st)));
+            let (p, f) = u.motion.step(pos, fwd, delta, normal, can, |q| nav.blocked_in(net, q));
             if u.motion.requested {
                 if let Some(r) = self.anim_runs.get_mut(&id) {
                     r.move_req = true;

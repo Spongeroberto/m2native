@@ -5862,6 +5862,75 @@ fn install_death_animation_is_saved_13() {
     assert_eq!(b.death_poses.get(&id), Some(&before));
 }
 
+/// FootAnimFoot's `can_move` (0x420180 / 0x531020: the FSM's state a move
+/// state, enabled) holds the legs while the FSM's path out of a disabled
+/// family plays [O]. Run fight13-38644 [R, the guard 0x460452b8's 'mv'
+/// rows]: its walk in `move_default`, its subset switched to "fight", a
+/// new walk armed at 108747 ms; `from_default` (108811), `from_fight` and
+/// `pose_to_ag_walk` (108872) play, and its first step is at 108933, the
+/// quant `ag_walk` starts. Replayed with the game's deltas, the FSM's
+/// quant then the mover's, the port steps first there too (the rule it
+/// had, two quants after the request, stepped at 108872).
+#[test]
+fn legs_wait_for_the_move_state_13_fight13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/fight13-38644/m2oracle-38644-loadsteps.jsonl") else { return };
+    use super::nav::Motion;
+    use super::pose::{AnimRun, Moving, PoseState};
+    use m2_sim::loco::{FootMover, V2};
+    let guard = "0x460452b8";
+    let mut mv: std::collections::BTreeMap<u32, serde_json::Value> = Default::default();
+    let mut aq: std::collections::HashMap<u32, serde_json::Value> = Default::default();
+    for l in text.lines() {
+        if !l.contains(guard) || !(l.starts_with("{\"ev\":\"mv\"") || l.starts_with("{\"ev\":\"aq\"")) {
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["t"].as_u64().unwrap() as u32;
+        if v["ev"] == "mv" && v["o"] == guard {
+            mv.insert(t, v);
+        } else if v["ev"] == "aq" && v["e"] == guard {
+            aq.insert(t, v["a"].clone());
+        }
+    }
+    let qs = [108747u32, 108811, 108872, 108933, 108994];
+    let p2 = |v: &serde_json::Value| V2::new(v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32);
+    let game_first = qs.iter().copied().find(|q| p2(&mv[q]["before"]) != p2(&mv[q]["after"]));
+    assert_eq!(game_first, Some(108933));
+    let vfs = Arc::new(vfs);
+    let mut defs = super::defs::Defs::new(&vfs);
+    let def = defs.get(&vfs, "guard_veteran").unwrap();
+    let m = def.pose.clone().unwrap();
+    let g = m.fsm.clone().unwrap();
+    let (fight, default) = (g.subset("fight").unwrap(), g.subset("default").unwrap());
+    let walk = m.walk.unwrap().0;
+    let f0 = aq[&108747][0][2].as_f64().unwrap() as f32;
+    let mut st = PoseState { pose: Some(m.clip(walk, f0)), moving: Some(Moving::Walk { frame: f0 }), ..Default::default() };
+    let mut run = AnimRun { subset: fight, fam: default, attack: true, ..Default::default() };
+    let mut pos = p2(&mv[&108747]["before"]);
+    let mut fwd = V2::new(1.0, 0.0);
+    let nav = Nav::none([0.0, 0.0, 200.0, 200.0]);
+    let mut motion = Motion::new(FootMover::new([3.0, 3.0, 1.5], 300.0, 2.0, true));
+    motion.walk(&nav, pos, fwd, V2::new(pos.x + 5.0, pos.y), -1.0, true, None);
+    let mut first = None;
+    for q in qs {
+        let d = mv[&q]["dt"].as_f64().unwrap() as f32;
+        // The entity quant's AnimationsFSM, then the mover.
+        if !super::pose::transit(&m, &mut st, &mut run, true, d) {
+            super::pose::animate(&m, &mut st, None, None, None, d, &m.family(run.fam));
+        }
+        let can = super::pose::can_move(&run, &st);
+        let was = pos;
+        (pos, fwd) = motion.step(pos, fwd, d, (0.0, 0.0), Some(can), |_| false);
+        run.move_req = motion.requested;
+        if first.is_none() && pos != was {
+            first = Some(q);
+        }
+        assert_eq!(can, q >= 108933, "{q}: {run:?} {:?}", st.moving);
+    }
+    assert_eq!(first, game_first);
+}
+
 
 /// The guard of run fight13-38644 after its behaviour switched its
 /// AnimationsFSM to "fight" at 108626 ms (AttackEntityTask) [R, 'an'/'aq'

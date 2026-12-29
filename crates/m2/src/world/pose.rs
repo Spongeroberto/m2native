@@ -775,6 +775,18 @@ pub fn idle_path(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun) -> bool {
     true
 }
 
+/// FootAnimFoot's `can_move` (+4, set at the end of its quant 0x420540
+/// from 0x420180): the AnimationsFSM's current state carries the `move`
+/// tag and is enabled (0x531020: state +0x3c, its tags, bit +8 & 1) [O].
+/// Only the move states carry it (`move_default`, `move_fight`), so the
+/// legs wait while a path's `{pose}` states play, the family is one its
+/// subset disabled, or the family's walk blend runs; the FSM's quant comes
+/// before the mover's [R fight13-38644: the guard 0x460452b8's walk armed
+/// at 108747 ms first steps at 108933, the quant `ag_walk` starts].
+pub fn can_move(run: &AnimRun, st: &PoseState) -> bool {
+    run.transit.is_none() && run.fam == run.subset && run.blow.is_none() && matches!(st.moving, Some(Moving::Walk { .. }))
+}
+
 /// Before `animate`, the AnimationsFSM's way out of a family its subset
 /// switch disabled [O, scene.dll; R fight13-38644: the guard's walk at
 /// 108811 ms, its subset switched to "fight" at 108626]:
