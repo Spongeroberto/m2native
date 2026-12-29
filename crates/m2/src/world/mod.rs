@@ -2679,8 +2679,15 @@ impl World {
             let Some(m) = self.ents.get(&id).and_then(|e| e.def.pose.clone()) else { continue };
             let was = self.death_poses.get(&id).cloned();
             let st = self.poses.entry(id).or_default();
-            if let Some(next) = pose::animate_death(&m, st, was, delta) {
+            if let Some(next) = pose::animate_death(&m, st, was.clone(), delta) {
+                // `pose_from_death` starts with FINAL_DEATH (notify 0x37):
+                // UnitDeath phase 2.
+                let fin = matches!(next, pose::DeathAnim::From { .. }) && !matches!(was, Some(pose::DeathAnim::From { .. }));
                 self.death_poses.insert(id, next);
+                if fin {
+                    let now = self.now();
+                    self.final_death(id, now);
+                }
             }
         }
     }

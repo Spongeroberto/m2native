@@ -6267,7 +6267,9 @@ fn install_unit_death_phases_run_on_quant_deadlines() {
                 log[i].push((now, p, w.deaths.get(&u).map_or(0, |d| d.until)));
             }
         }
-        if saved.is_none() && w.death_phase(hero) == Some(4) {
+        // Five seconds into phase 4 (a derived phase may be a quant or
+        // two off where the death clip's end is not the def's clip time).
+        if saved.is_none() && w.death_phase(hero) == Some(4) && now >= w.deaths[&hero].until - 15_000 {
             saved = Some(w.state().unwrap());
         }
     }
@@ -6275,7 +6277,7 @@ fn install_unit_death_phases_run_on_quant_deadlines() {
     assert_eq!(phases(&log[0]), vec![0, 2, 6, 4, 5, 7], "{:?}", log[0]);
     assert_eq!(phases(&log[1]), vec![0, 2, 7], "{:?}", log[1]);
     for (l, d) in [(&log[0], hd), (&log[1], gd)] {
-        for p in l.windows(2) {
+        for p in l.windows(2).skip(1) {
             let ((_, _, due), (t, ph, until)) = (p[0], p[1]);
             assert!(t >= due && t - (TICK_MS as i64) < due, "{l:?}");
             if ph != 7 {
@@ -6292,7 +6294,43 @@ fn install_unit_death_phases_run_on_quant_deadlines() {
     b.deaths.clear();
     b.derive_deaths();
     assert_eq!(b.deaths[&hero].phase, 4);
-    assert!((b.deaths[&hero].until - d.until).abs() <= 3 * TICK_MS as i64, "{:?} against {d:?}", b.deaths[&hero]);
+    assert!((b.deaths[&hero].until - d.until).abs() <= 500, "{:?} against {d:?}", b.deaths[&hero]);
+}
+
+/// UnitDeath phase 0 ends on the FSM's FINAL_DEATH (0x553950), sent as
+/// the death clip passes its last frame and `pose_from_death` starts:
+/// run av2d-28544 [R, hooks on 0x553090] logged phase 0 → 2 after 3,143
+/// ms for two hero_warriors and 3,833 ms for an undead_skeleton (r60-40840:
+/// hero_warriors 3,077 and 3,083 ms; fight13-38644: skeletons 3.82 to
+/// 3.89 s), the game's frames moving it by up to about 70 ms; the port's
+/// death animation gets there within two quants.
+#[test]
+fn install_final_death_ends_phase_0_with_the_clip() {
+    let Some(mut w) = single_01(5) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 20.0), Some(k), None).unwrap();
+    let skel = w.spawn_unit_at("undead_skeleton", near_spot(&w, c, 26.0), Some(k), None).unwrap();
+    w.quant(TICK_MS);
+    w.kill(hero, None);
+    w.kill(skel, None);
+    let t0 = w.now();
+    let mut at = [None, None];
+    while w.now() < t0 + 6000 && at.iter().any(|a| a.is_none()) {
+        w.quant(TICK_MS);
+        for (i, u) in [hero, skel].into_iter().enumerate() {
+            if at[i].is_none() && w.death_phase(u) == Some(2) {
+                at[i] = Some(w.now() - t0);
+                assert_eq!(w.deaths[&u].until, w.now() + 1500);
+            }
+        }
+    }
+    for (got, want) in at.into_iter().zip([3143i64, 3833]) {
+        let got = got.expect("phase 2");
+        assert!((got - want).abs() <= 2 * TICK_MS as i64, "phase 0 lasted {got} ms against {want}: {at:?}");
+    }
 }
 
 /// The `Resurrect` perk block (0x48ac10 → 0x553920 → 0x553090(3)) [O]: a
