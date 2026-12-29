@@ -1641,10 +1641,11 @@ fn cast(w: &mut World, id: Id, target: Id, buff: bool, c: &mut bool, walk: &mut 
 }
 
 /// Theft Process (0x5203a0): a victim that is neither a living building
-/// nor a unit fails it; walk to it (MakeOffer 0x520910: the door of a
-/// building, within the rpg row's h2hDa), then steal and finish.
+/// nor a unit, or a dead unit out of UnitDeath phase 4 (0x552c20), fails
+/// it; walk to it (MakeOffer 0x520910: the door of a building, within the
+/// rpg row's h2hDa), then steal and finish.
 fn theft(w: &mut World, id: Id, victim: Id, walk: &mut Option<WalkTask>) -> Status {
-    let ok = w.ents.get(&victim).is_some_and(|v| (v.alive && v.kind == Kind::Building) || v.is_unit());
+    let ok = w.ents.get(&victim).is_some_and(|v| (v.alive && v.kind == Kind::Building) || v.is_unit() && (v.alive || w.death_phase(victim) == Some(4)));
     let Some((at, reach)) = ok.then(|| super::ability::theft_point(w, id, victim)).flatten() else {
         if let Some(mut wk) = walk.take() {
             stop_walk(w, id, &mut wk);

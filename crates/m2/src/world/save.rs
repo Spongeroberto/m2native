@@ -90,7 +90,12 @@ use super::{fight, fog, Ent, Id, World};
 /// random points, the zone timers due, the falls still to rest) and the
 /// dead units' death animations, then the units' AnimationsFSM subsets
 /// ([`super::pose::AnimRun`]), each read as empty when absent.
-pub const STATE_VERSION: u32 = 47;
+/// 48: then the dead units' UnitDeath phases ([`super::death::Death`])
+/// and the perks' tick residue by unit
+/// ([`m2_game::combat::Perks::tick_residue`]); a save below 48 lays each
+/// dead unit's phase timers end to end from its death time and has no
+/// residue.
+pub const STATE_VERSION: u32 = 48;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -349,7 +354,11 @@ impl World {
         // Only the pieces of buildings still there.
         let memo: BTreeMap<Id, super::build::PieceMemo> = self.piece_memo.iter().filter(|(id, _)| self.ents.contains_key(id)).map(|(k, v)| (*k, v.clone())).collect();
         let bytes = postcard::to_extend(&(memo, &self.pieces_sampled, &self.piece_zone_draws, &self.piece_rests, &self.death_poses), bytes).map_err(|e| anyhow!("save state: {e}"))?;
-        postcard::to_extend(&self.anim_runs, bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.anim_runs, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        // STATE_VERSION 48: the dead units' UnitDeath phases, then the
+        // perks' tick residue by unit.
+        let residue: BTreeMap<Id, ([f32; 3], [f32; 3])> = self.ents.values().filter(|e| e.fighter.perks.residue != Default::default()).map(|e| (e.id, e.fighter.perks.residue)).collect();
+        postcard::to_extend(&(&self.deaths, residue), bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -434,7 +443,10 @@ impl World {
         type Pieces = (BTreeMap<Id, super::build::PieceMemo>, std::collections::BTreeSet<String>, Vec<i64>, Vec<(i64, [f32; 3])>, BTreeMap<Id, super::pose::DeathAnim>);
         let (pieces, rest): (Pieces, &[u8]) = if rest.is_empty() { (Default::default(), rest) } else { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state pieces: {e}"))? };
         // The units' AnimationsFSM subsets (after the pieces).
-        let anim_runs: BTreeMap<Id, super::pose::AnimRun> = if rest.is_empty() { Default::default() } else { postcard::from_bytes(rest).map_err(|e| anyhow!("save state anim runs: {e}"))? };
+        let (anim_runs, rest): (BTreeMap<Id, super::pose::AnimRun>, &[u8]) = if rest.is_empty() { (Default::default(), rest) } else { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state anim runs: {e}"))? };
+        // The UnitDeath phases and the perks' tick residue (48).
+        type Deaths = (BTreeMap<Id, super::death::Death>, BTreeMap<Id, ([f32; 3], [f32; 3])>);
+        let deaths: Option<Deaths> = if s.version >= 48 { Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state deaths: {e}"))?) } else { None };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
@@ -556,6 +568,16 @@ impl World {
         self.script.global_unlocked = global_unlocked;
         (self.piece_memo, self.pieces_sampled, self.piece_zone_draws, self.piece_rests, self.death_poses) = pieces;
         self.anim_runs = anim_runs;
+        // A save below 48: the dead units' phases from their death times,
+        // no tick residue [I].
+        let (deaths, residue) = deaths.unwrap_or_default();
+        self.deaths = deaths;
+        for (id, r) in residue {
+            if let Some(e) = self.ents.get_mut(&id) {
+                e.fighter.perks.residue = r;
+            }
+        }
+        self.derive_deaths();
         let c = std::mem::take(&mut self.heroes.c);
         self.heroes = s.heroes;
         self.heroes.c = c;

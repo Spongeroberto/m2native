@@ -1216,6 +1216,7 @@ impl World {
         let Some(p) = db.get(name) else { return };
         let Some(e) = self.ents.get_mut(&id) else { return };
         let mut dies = false;
+        let mut rises = false;
         for b in p.blocks.iter().take(10) {
             match *b {
                 m2_game::combat::PerkBlock::HealthChange(v) if e.alive => {
@@ -1232,11 +1233,15 @@ impl World {
                         e.fighter.mana = m;
                     }
                 }
+                ref b if b.type_name().eq_ignore_ascii_case("Resurrect") => rises = true,
                 _ => {}
             }
         }
         if dies {
             self.kill(id, None);
+        }
+        if rises {
+            self.resurrect_in_place(id);
         }
     }
 
@@ -1489,11 +1494,20 @@ impl World {
                     expired.push(id);
                 }
                 // A tick runs the apply again (0x66c060 → 0x48ac10): each
-                // perk's health and mana blocks in order, bounded each time.
-                // [I] its other blocks are not run again: only `test_speed`
-                // and `hand_a_p5_d_m1` combine a period with them.
+                // perk's health and mana blocks in order, bounded each time,
+                // its skill and resistance into the cache once more and its
+                // speed, roots and visor factors again; the removal takes
+                // each back once, so the ticks' share stays
+                // ([`Perks::tick_residue`]; `test_speed` and
+                // `hand_a_p5_d_m1` are the periodic perks with such
+                // blocks). [I] the stun / petrify / kicked / fearless
+                // counters are not run again (no periodic perk has them).
                 for n in &ticks {
                     self.perk_values(id, n);
+                    self.perk_mover(id, n, true);
+                    if let Some(e) = self.ents.get_mut(&id) {
+                        e.fighter.perks.tick_residue(&db, n);
+                    }
                 }
                 let e = self.ents.get_mut(&id).unwrap();
                 e.fighter.refresh_cache(&db);

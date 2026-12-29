@@ -36,6 +36,7 @@ pub mod navsave;
 pub mod orders;
 pub mod orignodes;
 pub mod creatures;
+pub mod death;
 pub mod pose;
 pub mod origsave;
 pub mod origwrite;
@@ -855,6 +856,8 @@ pub struct World {
     pub piece_rests: Vec<(i64, [f32; 3])>,
     /// The dead units' death animations (saved).
     pub death_poses: BTreeMap<Id, pose::DeathAnim>,
+    /// The dead units' UnitDeath phases (saved; [`death::Death`]).
+    pub deaths: BTreeMap<Id, death::Death>,
     /// The units' AnimationsFSM subsets, once one left its `WorkSubset`
     /// (saved; [`pose::AnimRun`]).
     pub anim_runs: BTreeMap<Id, pose::AnimRun>,
@@ -1575,6 +1578,7 @@ impl World {
             piece_zone_draws: Vec::new(),
             piece_rests: Vec::new(),
             death_poses: BTreeMap::new(),
+            deaths: BTreeMap::new(),
             anim_runs: BTreeMap::new(),
             piece_memo: BTreeMap::new(),
             fades: BTreeMap::new(),
@@ -3064,6 +3068,8 @@ impl World {
             u.anim_ms = 0;
         }
         let building = e.kind == Kind::Building;
+        self.death_start(id, now);
+        let Some(e) = self.ents.get_mut(&id) else { return };
         if building {
             e.ruined = Some(now);
         }
@@ -3097,12 +3103,8 @@ impl World {
     }
 
     fn reap(&mut self, now: i64) {
-        let gone: Vec<Id> = self
-            .ents
-            .iter()
-            .filter(|(_, e)| e.unit.as_ref().and_then(|u| u.died).is_some_and(|t| now - t > e.def.corpse_ms) || e.unit.is_none() && e.ruined.is_some_and(|t| now - t > BUILDING_GONE_MS))
-            .map(|(i, _)| *i)
-            .collect();
+        let mut gone = self.death_quant(now);
+        gone.extend(self.ents.iter().filter(|(_, e)| e.unit.is_none() && e.ruined.is_some_and(|t| now - t > BUILDING_GONE_MS)).map(|(i, _)| *i));
         for id in gone {
             // UnitDeath phase 7: a dead hero goes to its kingdom's list of
             // the dead (the graveyard), other corpses are deleted.

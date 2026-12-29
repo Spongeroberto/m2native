@@ -1319,6 +1319,12 @@ fn install_rogue_steals() {
     assert!(!w.ents[&rat].alive && (w.ents[&rat].gold - 24.0).abs() < 1e-4, "corpse keeps {}", w.ents[&rat].gold);
     assert!((held(&w, rogue) - (g_kill + 96.0)).abs() < 1e-4);
     let kept = w.ents[&rat].gold;
+    // Theft takes a corpse only while its tombstone stands (UnitDeath
+    // phase 4, 0x552c20).
+    assert_eq!(ability::theft_target(&w, rogue), None, "phase 0");
+    while w.death_phase(rat) != Some(4) {
+        w.quant(TICK_MS);
+    }
     assert_eq!(ability::theft_target(&w, rogue), Some(rat));
     let g0 = held(&w, rogue);
     let mut stole = false;
@@ -1660,7 +1666,7 @@ fn install_dead_hero_is_resurrected() {
     let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 12.0), Some(k), Some(guild)).expect("a warrior");
     // UnitDeath's phases with a grave (death clip, putrefaction, grave
     // alive / putrefaction / resurrection): about 30 s.
-    let corpse = w.ents[&hero].def.corpse_ms;
+    let corpse = w.ents[&hero].def.death.total_ms();
     assert!((25_000..35_000).contains(&corpse), "hero corpse {corpse} ms");
     w.kill(hero, None);
     for _ in 0..((corpse + 1000) as u32 / TICK_MS) {
@@ -3221,19 +3227,19 @@ fn install_lair_counts_corpses_until_they_go() {
     quiet(&mut w);
     let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
     let bear = w.spawn_unit_at("beast_bear", near_spot(&w, c, 30.0), Some(foe), None).unwrap();
-    assert_eq!(super::spawn::SpawnAdapter { w: &mut w }.death_state(bear), Some(0));
+    assert_eq!(super::spawn::SpawnAdapter { w: &mut w }.death_state(bear), Some(1), "alive is phase 1");
     w.kill(bear, None);
-    let corpse = w.ents[&bear].def.corpse_ms;
+    let corpse = w.ents[&bear].def.death.total_ms();
     assert!(corpse > 0);
-    assert_eq!(super::spawn::SpawnAdapter { w: &mut w }.death_state(bear), Some(2), "a corpse still counts");
-    let until = w.now() + corpse + 2 * TICK_MS as i64;
+    assert_eq!(super::spawn::SpawnAdapter { w: &mut w }.death_state(bear), Some(0), "a corpse still counts");
+    let until = w.now() + corpse + 8 * TICK_MS as i64;
     let mut seen_gone = false;
     while w.now() < until {
         w.quant(TICK_MS);
         let a = super::spawn::SpawnAdapter { w: &mut w };
         match (a.exists(bear), a.death_state(bear)) {
             (false, _) | (true, Some(7)) => seen_gone = true,
-            (true, s) => assert_eq!(s, Some(2)),
+            (true, s) => assert!(matches!(s, Some(0 | 2 | 4 | 5 | 6)), "{s:?}"),
         }
     }
     assert!(seen_gone, "the corpse goes after {corpse} ms");
@@ -5721,11 +5727,12 @@ fn install_treasury_row_steps_xrnd_std_in_every_mode() {
     let mut v45 = headless.state().expect("save");
     assert_eq!(v45[0] as u32, super::save::STATE_VERSION);
     v45[0] = 45;
-    // Drop the day and the 47 trailers after it (no fights, swings,
-    // freed healths, pieces, deaths or subset switches here: one
-    // empty-collection byte each).
+    // Drop the day and the 47 and 48 trailers after it (no fights,
+    // swings, freed healths, pieces, death animations, subset switches,
+    // UnitDeath phases or tick residue here: one empty-collection byte
+    // each).
     let day = postcard::to_allocvec(&headless.treasury_row_day).unwrap().len();
-    v45.truncate(v45.len() - day - 9);
+    v45.truncate(v45.len() - day - 11);
     assert_eq!(World::restore(vfs, 0.0, &v45).expect("load v45").treasury_row_day, 0);
 }
 
@@ -5744,7 +5751,7 @@ fn install_corpse_stays_match_run_r60() {
     let mut got = vec![];
     for raw in ["hero_warrior", "guard", "peasant_male", "taxer"] {
         let id = w.spawn_unit_at(raw, at, k, None).unwrap();
-        got.push((raw, w.ents[&id].def.corpse_ms));
+        got.push((raw, w.ents[&id].def.death.total_ms()));
     }
     // From death to the first quant past the phase-2 deadline, within a
     // few quants: hero 29.76 s; guard 2.71 s + 1.5 s; peasant 2.92 s +
@@ -6222,4 +6229,133 @@ fn install_hero_actions_match_run_r60() {
     let guild = w.ents.values().find(|e| e.def.name == "guild_warrior").unwrap();
     let on: Vec<&str> = guild.def.actions.iter().enumerate().filter(|(i, _)| guild.fighter.active.get(*i).copied().unwrap_or(true)).map(|(_, a)| a.name.as_str()).collect();
     assert!(on.is_empty(), "{on:?}");
+}
+
+/// UnitDeath's phases (0x553090 / 0x553e90) against r60-40840 [R]: each
+/// phase's deadline is the quant time it started plus its milliseconds
+/// (a hero_warrior: phase 2 at 475,576 with its deadline at 477,076;
+/// phase 6 armed at the first quant past it), so a hero goes 0 → 2 → 6 →
+/// 4 → 5 → 7 (to its kingdom's dead) and a guard 0 → 2 → 7, each change
+/// at the first quant at or past the deadline. A save keeps the phases; a
+/// save below 48 derives them from the death time.
+#[test]
+fn install_unit_death_phases_run_on_quant_deadlines() {
+    let Some(mut w) = single_01(5) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 20.0), Some(k), None).unwrap();
+    let guard = w.spawn_unit_at("guard", near_spot(&w, c, 24.0), Some(k), None).unwrap();
+    assert_eq!(w.death_phase(hero), Some(1));
+    let hd = w.ents[&hero].def.death;
+    let gd = w.ents[&guard].def.death;
+    assert!(hd.grave && hd.phase_ms[2..7] == [1500, 1500, 20_000, 2500, 2500], "{hd:?}");
+    assert!(!gd.grave && gd.phase_ms[2] == 1500, "{gd:?}");
+    w.kill(hero, None);
+    w.kill(guard, None);
+    let t0 = w.now();
+    assert_eq!((w.death_phase(hero), w.death_phase(guard)), (Some(0), Some(0)));
+    let mut log: Vec<Vec<(i64, u8, i64)>> = vec![vec![(t0, 0, w.deaths[&hero].until)], vec![(t0, 0, w.deaths[&guard].until)]];
+    let mut saved = None;
+    while w.now() < t0 + 40_000 {
+        w.quant(TICK_MS);
+        let now = w.now();
+        for (i, u) in [hero, guard].into_iter().enumerate() {
+            let p = w.death_phase(u).unwrap_or(7);
+            if log[i].last().unwrap().1 != p {
+                log[i].push((now, p, w.deaths.get(&u).map_or(0, |d| d.until)));
+            }
+        }
+        if saved.is_none() && w.death_phase(hero) == Some(4) {
+            saved = Some(w.state().unwrap());
+        }
+    }
+    let phases = |l: &Vec<(i64, u8, i64)>| l.iter().map(|r| r.1).collect::<Vec<_>>();
+    assert_eq!(phases(&log[0]), vec![0, 2, 6, 4, 5, 7], "{:?}", log[0]);
+    assert_eq!(phases(&log[1]), vec![0, 2, 7], "{:?}", log[1]);
+    for (l, d) in [(&log[0], hd), (&log[1], gd)] {
+        for p in l.windows(2) {
+            let ((_, _, due), (t, ph, until)) = (p[0], p[1]);
+            assert!(t >= due && t - (TICK_MS as i64) < due, "{l:?}");
+            if ph != 7 {
+                assert_eq!(until, t + d.timer(ph), "{l:?}");
+            }
+        }
+    }
+    assert!(!w.ents.contains_key(&hero) && !w.ents.contains_key(&guard));
+    assert_eq!(w.dead_heroes(k).iter().map(|e| e.id).collect::<Vec<_>>(), vec![hero]);
+    // The save at phase 4 holds it; without the trailer it is derived.
+    let mut b = World::restore(w.vfs.clone(), 0.0, &saved.unwrap()).unwrap();
+    assert_eq!(b.death_phase(hero), Some(4));
+    let d = b.deaths[&hero];
+    b.deaths.clear();
+    b.derive_deaths();
+    assert_eq!(b.deaths[&hero].phase, 4);
+    assert!((b.deaths[&hero].until - d.until).abs() <= 3 * TICK_MS as i64, "{:?} against {d:?}", b.deaths[&hero]);
+}
+
+/// The `Resurrect` perk block (0x48ac10 → 0x553920 → 0x553090(3)) [O]: a
+/// dead hero rises in place while its tombstone stands (phases 4 to 6),
+/// with 80 % of its health (0x554ab0), and is in phase 1 again after
+/// `unit_resurrection`; in phase 0 the block does nothing.
+#[test]
+fn install_resurrect_perk_raises_a_grave() {
+    let Some(mut w) = single_01(6) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 20.0), Some(k), None).unwrap();
+    let max = w.ents[&hero].max_hp;
+    w.kill(hero, None);
+    let now = w.now();
+    assert!(!w.add_perk(hero, "resurrect_if_can", now));
+    assert!(!w.ents[&hero].alive && w.death_phase(hero) == Some(0), "not before the tombstone");
+    while w.death_phase(hero) != Some(4) {
+        w.quant(TICK_MS);
+    }
+    let now = w.now();
+    assert!(!w.add_perk(hero, "resurrect_if_can", now), "a one-shot");
+    let e = &w.ents[&hero];
+    assert!(e.alive && e.unit.as_ref().unwrap().died.is_none());
+    assert_eq!(e.hp, m2_sim::num::st(80.0 * max as f64 * 0.01));
+    assert_eq!(w.deaths[&hero], super::death::Death { phase: 3, until: now + 1500 });
+    while w.now() < now + 1500 + 2 * TICK_MS as i64 {
+        w.quant(TICK_MS);
+    }
+    assert_eq!(w.death_phase(hero), Some(1));
+    assert!(!w.deaths.contains_key(&hero));
+}
+
+/// A periodic perk's ticks run its skill and resistance blocks again
+/// (0x66c060 → 0x48ac10) and its removal takes them back once [O]:
+/// `hand_a_p5_d_m1` (30 s, period 2 s, MeleeSkill +5, MeleeResistance -1)
+/// leaves the 15 ticks' +75 / -15 in the cache, which a save keeps.
+#[test]
+fn install_perk_ticks_leave_their_residue() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 20.0), Some(k), None).unwrap();
+    let cache = |w: &World| w.ents[&hero].fighter.rpg.as_ref().unwrap().cache;
+    let before = cache(&w);
+    let start = w.now();
+    assert!(w.add_perk(hero, "hand_a_p5_d_m1", start));
+    w.quant(TICK_MS);
+    while w.ents[&hero].fighter.perks.has("hand_a_p5_d_m1") {
+        w.quant(TICK_MS);
+    }
+    let (dps, def) = w.ents[&hero].fighter.perks.residue;
+    assert_eq!(dps.iter().sum::<f32>(), 75.0, "{dps:?}");
+    assert_eq!(def.iter().sum::<f32>(), -15.0, "{def:?}");
+    let after = cache(&w);
+    for c in 0..3 {
+        assert_eq!(after.dps[c], m2_sim::num::st(before.dps[c] as f64 + dps[c] as f64));
+        assert_eq!(after.defence[c], m2_sim::num::st(before.defence[c] as f64 + def[c] as f64));
+    }
+    let b = World::restore(w.vfs.clone(), 0.0, &w.state().unwrap()).unwrap();
+    assert_eq!(b.ents[&hero].fighter.perks.residue, (dps, def));
 }

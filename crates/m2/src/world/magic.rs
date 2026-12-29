@@ -256,8 +256,9 @@ impl World {
         }
     }
 
-    /// The target filter 0x481ef0 [O]: the `fliter` classes, alive (dead
-    /// with a corpse for `grave`), not in the caster's fog, not inside a
+    /// The target filter 0x481ef0 [O]: the `fliter` classes, alive (for
+    /// `grave` a dead unit whose UnitDeath names a grave and stands in
+    /// phase 4, 5 or 6, 0x481d60), not in the caster's fog, not inside a
     /// building, then the relation the target kind needs.
     pub fn spell_target_ok(&self, k: usize, s: &Spell, id: Id) -> bool {
         let Some(e) = self.ents.get(&id) else { return false };
@@ -265,7 +266,7 @@ impl World {
             return false;
         }
         if s.target == Target::Grave {
-            if e.alive || e.unit.as_ref().and_then(|u| u.died).is_none() {
+            if e.alive || !e.def.death.grave || !matches!(self.death_phase(id), Some(4..=6)) {
                 return false;
             }
         } else if !e.alive {

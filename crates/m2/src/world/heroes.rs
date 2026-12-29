@@ -1001,7 +1001,7 @@ impl World {
 
     /// Notify 0x4e on a resurrected hero (0x4c0210): back in its party at
     /// its rank, or out of the party when it is gone.
-    fn party_revived(&mut self, hero: Id) {
+    pub(super) fn party_revived(&mut self, hero: Id) {
         let pid = self.ents.get(&hero).and_then(|e| e.unit.as_ref()).and_then(|u| u.behaviour.as_ref()).map_or(-1, |b| b.party_id());
         if pid == -1 {
             return;

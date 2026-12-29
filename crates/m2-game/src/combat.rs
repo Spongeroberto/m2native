@@ -688,6 +688,10 @@ pub struct ActivePerk {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct Perks {
     pub list: Vec<ActivePerk>,
+    /// What the periodic ticks left in the cache: skill and resistance per
+    /// channel ([`Perks::tick_residue`]); saved apart (STATE_VERSION 48).
+    #[serde(skip)]
+    pub residue: ([f32; 3], [f32; 3]),
 }
 
 impl Perks {
@@ -778,6 +782,22 @@ impl Perks {
         out
     }
 
+    /// A period tick of `name` (0x66c060 runs the whole apply 0x48ac10
+    /// again) [O]: its skill and resistance blocks add to the cache once
+    /// more (0x48a440, get + value, set), while the perk's removal takes
+    /// them back once (0x48ade0), so each tick's value stays on the unit
+    /// (`hand_a_p5_d_m1`, 30 s with a 2 s period, leaves MeleeSkill +75 and
+    /// MeleeResistance -15).
+    pub fn tick_residue(&mut self, db: &PerkDb, name: &str) {
+        for b in db.get(name).map(|p| p.blocks.as_slice()).unwrap_or(&[]).iter().take(10) {
+            match b {
+                PerkBlock::Skill(c, v) => self.residue.0[*c as usize] += v,
+                PerkBlock::Resistance(c, v) => self.residue.1[*c as usize] += v,
+                _ => {}
+            }
+        }
+    }
+
     /// The `stun` and `petrify` blocks of the active perks: the modifier
     /// counter (0x48a660, Perks +0x19c) that a perk adds to when it is
     /// applied (0x48ac10) and takes from when it goes (0x48ade0).
@@ -789,10 +809,11 @@ impl Perks {
             .sum()
     }
 
-    /// The cache additions of the active perks: skill (dps) and resistance
-    /// (defence) per channel (cache aggregation 0x647e60 adds them).
+    /// The cache additions of the active perks and the ticks' residue:
+    /// skill (dps) and resistance (defence) per channel (cache aggregation
+    /// 0x647e60 adds them).
     pub fn cache(&self, db: &PerkDb) -> ([f32; 3], [f32; 3], bool) {
-        let (mut dps, mut def, mut stun) = ([0.0f32; 3], [0.0f32; 3], false);
+        let (mut dps, mut def, mut stun) = (self.residue.0, self.residue.1, false);
         for a in &self.list {
             for b in db.get(&a.name).map(|p| p.blocks.as_slice()).unwrap_or(&[]) {
                 match b {
