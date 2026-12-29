@@ -2383,6 +2383,33 @@ mod unit_upgrade_tests {
         assert_eq!(y(&hud), 2085);
     }
 
+    /// The magic panel after research [R run r62-23120, single_01,
+    /// 3840x2160, record_guitree.js "magic-3", before magic_ressurect was
+    /// done]: with magic_heal researched at a guild_cleric, LIST_magic
+    /// holds one row, `spell_icon` `magic_heal` with `spell_cost` `250`,
+    /// and the `spellpanel` backdrop is shown 90 wide (0x5be220 for one
+    /// spell).
+    #[test]
+    fn install_magic_panel_matches_run_62() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        w.invent(k, "magic_heal");
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        hud.fill_magic(&gui, &vfs, &w);
+        assert_eq!(hud.spells, ["magic_heal"]);
+        let list = hud.win.root.find("LIST_magic").unwrap();
+        let item = list.children.iter().find(|c| c.name == "item0").unwrap();
+        assert_eq!(item.find("spell_icon").unwrap().props.str("texture"), "magic_heal");
+        assert_eq!(item.find("spell_cost").unwrap().props.str("caption"), "250");
+        let sp = hud.win.root.find("spellpanel").unwrap();
+        assert!(sp.visible());
+        assert_eq!(sp.props.int("width"), 90);
+    }
+
     #[test]
     fn install_spell_and_tower_actions() {
         let Some(vfs) = m2_game::install::vfs() else { return };
