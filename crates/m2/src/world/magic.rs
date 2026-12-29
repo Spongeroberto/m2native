@@ -419,6 +419,11 @@ impl World {
                 }
             }
         }
+        if s.perk.is_some() {
+            for &t in targets {
+                self.perk_locks(t, now);
+            }
+        }
         for t in dead {
             self.kill(t, None);
         }

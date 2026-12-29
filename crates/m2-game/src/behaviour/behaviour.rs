@@ -646,6 +646,30 @@ impl Behaviour {
         self.is_attack_mode = false;
     }
 
+    /// 0x4b4df0, from the `stun`/`petrify` modifier's first count
+    /// (0x48a660): lock bit 2; a behaviour that held no lock and runs a
+    /// task that may be stopped (task vt+0x30) is disabled (0x4b3620:
+    /// the task stopped, the Mover's vt+100 0x4ebef0 halting its foot
+    /// paths). The `stun` request 0x48a660 would send next is never sent:
+    /// it tests this +0x2c right after it was set.
+    pub fn stun_lock<E: Env>(&mut self, cx: &mut Ctx<E>) {
+        let was = self.lock;
+        self.lock |= 2;
+        if was == 0 && cx.env.current().is_some() && cx.env.can_stop() {
+            self.on_disable(cx);
+        }
+    }
+
+    /// 0x4b4e30, at the modifier counter's return to 0 (0x48ade0): clear
+    /// bit 2, and with no lock left enable (0x4b38b0) whether or not the
+    /// lock disabled it.
+    pub fn stun_unlock<E: Env>(&mut self, cx: &mut Ctx<E>) {
+        self.lock &= !2;
+        if self.lock == 0 {
+            self.enable(cx);
+        }
+    }
+
     /// 0x4b38b0: enable after the lock clears.
     fn enable<E: Env>(&mut self, cx: &mut Ctx<E>) {
         self.disabled = false;
@@ -884,6 +908,39 @@ pub(crate) mod tests {
         b.on_quant(&mut cx);
         assert_eq!(cx.env.rng.counter, 5);
         assert_eq!(b.update_timer, due + 100);
+    }
+
+    /// A stun locks (bit 2) and stops a stoppable task; a second lock adds
+    /// nothing; the unlock enables. With no task the lock alone holds the
+    /// quant.
+    #[test]
+    fn stun_lock_suspends_and_unlock_resumes() {
+        let set = Settings::default();
+        let mut env = Mock::new();
+        env.task = Some(TaskKind::SearchAdventure);
+        let mut b = Behaviour::new(&def(BehaviourClass::Hero));
+        let mut cx = Ctx { now: 0, speed: 1.0, set: &set, motivator: None, modifiers: None, env: &mut env };
+        b.stun_lock(&mut cx);
+        assert_eq!(b.lock, 2);
+        assert!(b.disabled);
+        assert_eq!(cx.env.task, None);
+        b.stun_unlock(&mut cx);
+        assert_eq!(b.lock, 0);
+        assert!(!b.disabled);
+        assert_eq!(env.log.iter().filter(|l| l.starts_with("stop")).count(), 1);
+
+        let mut env = Mock::new();
+        env.task = Some(TaskKind::SearchAdventure);
+        env.can_stop = false;
+        let mut b = Behaviour::new(&def(BehaviourClass::Hero));
+        let mut cx = Ctx { now: 0, speed: 1.0, set: &set, motivator: None, modifiers: None, env: &mut env };
+        b.stun_lock(&mut cx);
+        assert_eq!((b.lock, b.disabled), (2, false));
+        assert_eq!(cx.env.task, Some(TaskKind::SearchAdventure), "a task that may not stop runs on");
+        let c0 = cx.env.rng.counter;
+        b.on_quant(&mut cx);
+        assert_eq!(cx.env.rng.counter, c0, "the locked quant returns before any draw");
+        assert!(!cx.env.log.iter().any(|l| l == "process"));
     }
 
     #[test]

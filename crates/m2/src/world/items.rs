@@ -102,6 +102,7 @@ impl World {
         }
         equip(&mut e.fighter.items, item);
         self.items_changed(id);
+        self.perk_locks(id, now);
     }
 
     /// Remove the first artefact or elixir called `name` (the script's
@@ -119,6 +120,8 @@ impl World {
             e.fighter.perks.list.retain(|a| !a.name.eq_ignore_ascii_case(&perk));
         }
         self.items_changed(id);
+        let now = self.now();
+        self.perk_locks(id, now);
         true
     }
 
@@ -139,6 +142,7 @@ impl World {
         let Item::Elixir { perk, .. } = e.fighter.items.remove(i) else { return false };
         e.fighter.perks.add(&db, &perk, now);
         self.items_changed(id);
+        self.perk_locks(id, now);
         true
     }
 

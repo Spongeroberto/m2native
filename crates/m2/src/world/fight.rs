@@ -1035,6 +1035,9 @@ impl World {
             }
             t.hp <= 0.0
         };
+        if act.effects.iter().any(|e| matches!(e, Effect::AddPerk(_) | Effect::RemovePerk(_))) {
+            self.perk_locks(target, now);
+        }
         let mut summons = 0;
         for e in &act.effects {
             match e {
@@ -1044,6 +1047,7 @@ impl World {
                     if let Some(a) = self.ents.get_mut(&id) {
                         a.fighter.perks.add(&db, p, now);
                     }
+                    self.perk_locks(id, now);
                 }
                 Effect::Taunt if !killed => self.taunt(target, id),
                 // Type 3 (0x4a8e00 -> the steal 0x4d2fd0, `World::steal`).
@@ -1162,6 +1166,43 @@ impl World {
         let db = &self.defs.perks;
         let has = |p: &str| db.get(p).is_some_and(|d| d.blocks.iter().any(|b| matches!(b, m2_game::combat::PerkBlock::Other(o) if o.eq_ignore_ascii_case(block))));
         e.def.default_perks.iter().any(|p| has(p)) || e.fighter.perks.list.iter().any(|a| has(&a.name))
+    }
+
+    /// The `stun`/`petrify` modifiers after a perk came or went (perks
+    /// 0x66dfc0 applies a new perk's blocks, 0x48ac10; its removal takes
+    /// them back, 0x48ade0) [O]: the modifier counter is the number of
+    /// such blocks on the unit's perks ([`Perks::locks`]); its first count
+    /// on a living unit locks the behaviour (0x48a660 → 0x4b4df0), its
+    /// return to 0 unlocks it (0x4b4e30). [I] the counter is read from the
+    /// perk list instead of kept: a perk added to a dead unit counts here.
+    pub(super) fn perk_locks(&mut self, id: Id, now: i64) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let n = e.fighter.perks.locks(&self.defs.perks);
+        let alive = e.alive;
+        let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) else { return };
+        let Some(locked) = u.behaviour.as_ref().map(|b| b.lock & 2 != 0) else { return };
+        if (n > 0 && (locked || !alive)) || (n == 0 && !locked) {
+            return;
+        }
+        let Some(mut b) = u.behaviour.take() else { return };
+        let mut mot = u.motivator.take();
+        let mods = u.modifiers.take();
+        let set = self.behaviour_set;
+        let speed = self.clock.speed_target();
+        {
+            let mut env = super::ai::UnitEnv { w: self, id };
+            let mut cx = m2_game::behaviour::behaviour::Ctx { now, speed, set: &set, motivator: mot.as_mut(), modifiers: mods.as_ref(), env: &mut env };
+            if n > 0 {
+                b.stun_lock(&mut cx);
+            } else {
+                b.stun_unlock(&mut cx);
+            }
+        }
+        if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+            u.behaviour = Some(b);
+            u.motivator = mot;
+            u.modifiers = mods;
+        }
     }
 
     /// Taunt, effect type 4 (0x4a8fe0 -> 0x4d2ab0) [O]: a living target
@@ -1311,10 +1352,16 @@ impl World {
         let rest = self.defs.rest_healing_time;
         let ids: Vec<Id> = self.ents.iter().filter(|(_, e)| e.alive && e.unit.is_some()).map(|(i, _)| *i).collect();
         let mut dead = Vec::new();
+        // Units a stun or petrify perk ran out on (0x48ade0).
+        let mut expired = Vec::new();
         for id in ids {
             let e = self.ents.get_mut(&id).unwrap();
             if !e.fighter.perks.list.is_empty() {
+                let held = e.fighter.perks.locks(&db);
                 let (hp, mana) = e.fighter.perks.quant(&db, now);
+                if held != e.fighter.perks.locks(&db) {
+                    expired.push(id);
+                }
                 if mana != 0.0 && e.fighter.has_mana {
                     e.fighter.mana = m2_sim::num::st(e.fighter.mana as f64 + mana as f64).clamp(0.0, e.fighter.max_mana);
                 }
@@ -1340,6 +1387,9 @@ impl World {
                 h.add(rest_heal(e.max_hp, rest, delta));
                 e.hp = h.value;
             }
+        }
+        for id in expired {
+            self.perk_locks(id, now);
         }
         for id in dead {
             self.kill(id, None);

@@ -2209,6 +2209,67 @@ fn install_knockback_throws_and_lands() {
     }
 }
 
+/// A stun perk (`state_dk_stun`, a `Stun` block, 5 s; 0x48ac10 →
+/// 0x48a660 → 0x4b4df0): the hero's behaviour takes lock bit 2, its task
+/// stops and it stands; when the perk runs out (0x48ade0 → 0x4b4e30) the
+/// lock clears and the behaviour picks a task again.
+#[test]
+fn install_stun_perk_suspends_the_behaviour() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let base = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.is_building()).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, V2::new(base.x, base.y + 30.0), 3.0), Some(k), None).unwrap();
+    let task = |w: &World| w.ents[&hero].unit.as_ref().unwrap().task.as_ref().map(|t| t.kind);
+    let lock = |w: &World| w.ents[&hero].unit.as_ref().unwrap().behaviour.as_ref().map(|b| (b.lock, b.disabled)).unwrap();
+    let mut q = 0;
+    while task(&w).is_none() {
+        w.quant(TICK_MS);
+        q += 1;
+        assert!(q < 400, "the hero takes a task");
+    }
+    assert_eq!(lock(&w), (0, false));
+    let now = w.now();
+    let db = w.defs.perks.clone();
+    assert_eq!(db.get("state_dk_stun").map(|p| p.blocks.contains(&m2_game::combat::PerkBlock::Stun)), Some(true));
+    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, "state_dk_stun", now);
+    w.perk_locks(hero, now);
+    assert_eq!(lock(&w), (2, true), "locked and disabled");
+    assert_eq!(task(&w), None, "the task stopped");
+    let until = now + 5000;
+    while w.now() < until - TICK_MS as i64 {
+        w.quant(TICK_MS);
+        assert_eq!(lock(&w).0, 2);
+        assert_eq!(task(&w), None, "no task while stunned");
+        assert!(w.ents[&hero].unit.as_ref().unwrap().motion.cur.is_none(), "stands while stunned");
+    }
+    let mut q = 0;
+    while lock(&w) != (0, false) {
+        w.quant(TICK_MS);
+        q += 1;
+        assert!(q < 10, "the lock ends with the perk");
+    }
+    assert!(w.ents[&hero].fighter.perks.list.is_empty());
+    let mut q = 0;
+    while task(&w).is_none() {
+        w.quant(TICK_MS);
+        q += 1;
+        assert!(q < 400, "a task again after the stun");
+    }
+    // A second stun perk while the first runs adds nothing; the lock ends with the last.
+    let now = w.now();
+    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, "state_dk_stun", now);
+    w.perk_locks(hero, now);
+    w.ents.get_mut(&hero).unwrap().fighter.perks.add(&db, "state_stun", now + 1);
+    w.perk_locks(hero, now);
+    assert_eq!(w.ents[&hero].fighter.perks.locks(&db), 2);
+    assert_eq!(lock(&w), (2, true));
+    w.ents.get_mut(&hero).unwrap().fighter.perks.list.retain(|a| a.name != "state_stun");
+    w.perk_locks(hero, now);
+    assert_eq!(lock(&w), (2, true), "one stun block left");
+}
+
 /// Building force points (0x52bf90 → 0x5488b0, 0x52c020): two attackers
 /// of one building take different points (the fewest holders first, then
 /// the nearest); a missile at the held point draws nothing from the synced

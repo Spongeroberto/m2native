@@ -526,7 +526,10 @@ pub enum PerkBlock {
     /// Resistance (defence) change per channel.
     Resistance(Channel, f32),
     Speed(f32),
+    /// `stun` modifier (DAT_00a131c0): locks the behaviour (0x48a660).
     Stun,
+    /// `petrify` modifier (DAT_00a131bc): the same lock as `Stun`.
+    Petrify,
     Other(String),
 }
 
@@ -569,6 +572,7 @@ impl PerkDb {
                             "MagicResistance" => PerkBlock::Resistance(Channel::Magic, v),
                             "Speed" => PerkBlock::Speed(v),
                             "Stun" => PerkBlock::Stun,
+                            "Petrify" => PerkBlock::Petrify,
                             t => PerkBlock::Other(t.to_owned()),
                         }
                     })
@@ -639,6 +643,17 @@ impl Perks {
             }
         }
         (hp, mana)
+    }
+
+    /// The `stun` and `petrify` blocks of the active perks: the modifier
+    /// counter (0x48a660, Perks +0x19c) that a perk adds to when it is
+    /// applied (0x48ac10) and takes from when it goes (0x48ade0).
+    pub fn locks(&self, db: &PerkDb) -> usize {
+        self.list
+            .iter()
+            .filter_map(|a| db.get(&a.name))
+            .map(|p| p.blocks.iter().filter(|b| matches!(b, PerkBlock::Stun | PerkBlock::Petrify)).count())
+            .sum()
     }
 
     /// The cache additions of the active perks: skill (dps) and resistance

@@ -777,6 +777,7 @@ impl MissionWorld for Adapter<'_> {
                         }
                         e.fighter.refresh_cache(&db);
                     }
+                    self.w.perk_locks(id, now);
                 }
             }
             // SC_UnitAction (0x6b0830): ActionManager add 0x70d110 / remove
