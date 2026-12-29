@@ -633,11 +633,15 @@ fn a_lockstep_game_over_real_links() {
     }
     assert_eq!(sessions[0].roster().len(), 3, "both players joined the lobby");
     sessions[0].start(99, b"settings".to_vec(), Instant::now());
+    // Every player, not only the host, runs 150 ticks before P2 leaves: the
+    // players get their frames over the links, later than the host (on a slow
+    // runner several ticks later), and the host seals without waiting for them.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while sims[0].ticks < 150 && Instant::now() < deadline {
+    while sims.iter().any(|s| s.ticks < 150) && Instant::now() < deadline {
         step(&mut sessions, &mut eps, &mut sims, &mut sevents, true);
     }
-    assert!(sims[0].ticks >= 150, "host ran {} ticks", sims[0].ticks);
+    let ran: Vec<u32> = sims.iter().map(|s| s.ticks).collect();
+    assert!(ran.iter().all(|t| *t >= 150), "ticks run: {ran:?}");
     // P2 leaves; the others go on without it.
     let mut p2 = sessions.pop().unwrap();
     let mut ep2 = eps.pop().unwrap();
@@ -660,7 +664,8 @@ fn a_lockstep_game_over_real_links() {
     // Every machine went through the same states.
     assert_eq!(sims[0].history[..t as usize], sims[1].history[..t as usize]);
     let n = p2_sim.history.len();
-    assert!(n >= 150 && p2_sim.history[..] == sims[0].history[..n]);
+    assert!(n >= 150, "P2 ran {n} ticks");
+    assert_eq!(p2_sim.history[..], sims[0].history[..n], "P2 went through the same states");
     for e in &sevents {
         assert!(!e.iter().any(|e| matches!(e, SessionEvent::Desync { .. })), "{e:?}");
     }
