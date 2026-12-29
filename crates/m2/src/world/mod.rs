@@ -2545,12 +2545,20 @@ impl World {
     /// Returns the idle state the quant began with.
     pub(crate) fn idle_anims(&mut self, id: Id, delta: f32) -> Option<IdleAnim> {
         let Some(e) = self.ents.get(&id) else { return None };
-        // An idle start takes the subset's family at once [U: the paths'
-        // `from_*` states between families are not played].
+        // The legs' idle request at an idle start takes the subset's
+        // family: through the path's `{pose}` states when the family the
+        // unit is in was disabled (`pose::idle_path`), else at once. A unit
+        // already idling stays in its state, enabled or not: SwitchSubset
+        // changes no state (scene 0x100846e0) and nothing asks again [O].
         let standing = e.unit.as_ref().is_some_and(|u| idle_standing(e, u, u.task.as_ref().is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::RepairBuilding)));
-        if standing {
-            if let Some(r) = self.anim_runs.get_mut(&id).filter(|r| r.fam != r.subset && r.transit.is_none()) {
-                r.fam = r.subset;
+        let idling = e.unit.as_ref().is_some_and(|u| u.idle.is_some());
+        if standing && !idling {
+            let m = e.def.pose.clone();
+            if let (Some(r), Some(m)) = (self.anim_runs.get_mut(&id).filter(|r| r.fam != r.subset && r.transit.is_none()), m) {
+                let st = self.poses.entry(id).or_default();
+                if !pose::idle_path(&m, st, r) {
+                    r.fam = r.subset;
+                }
             }
         }
         let Some(e) = self.ents.get(&id) else { return None };
@@ -2764,6 +2772,31 @@ impl World {
         let attack = e.alive && u.task.as_ref().is_some_and(|t| t.fight.is_some() || t.kind == m2_game::behaviour::ids::TaskKind::AttackEntity);
         let fear = e.alive && u.behaviour.as_ref().is_some_and(|b| b.is_safety_mode);
         let run = self.anim_runs.get(&id).cloned().unwrap_or(pose::AnimRun { subset: ws, fam: ws, ..Default::default() });
+        // An AttackEntityTask stopped and started again in one quant (its
+        // OnFinish 0x50c730 → 0x4b3e30: "default" and the legs' idle
+        // request; its OnStart 0x50c600 → 0x4b3d00: "fight") [O], here the
+        // fight's target changing under the attack state [I]: the unit
+        // leaves its attack state for the fight family's idle blend,
+        // `pose_to_idle_fight`, shown from the next quant [R fight13-38644:
+        // the guard 0x460452b8 at 119744 ms, `pose_to_ag_idle` 0.25 at
+        // 119806 at that quant's time; the guard 0x4dc05c08 at 156305 ms,
+        // `ag_idle` after it, so the path ends in "fight"'s idle state].
+        let target = u.task.as_ref().and_then(|t| t.fight.as_ref()).map(|f| f.target);
+        if attack && run.attack && run.blow.is_some() && e.fighter.in_attack.is_some_and(|t| Some(t) != target) && !u.motion.moving {
+            let m = e.def.pose.clone();
+            let mut r = run.clone();
+            if let Some(m) = m {
+                pose::leave_attack(&m, self.poses.entry(id).or_default(), &mut r);
+            }
+            self.anim_runs.insert(id, r);
+            if let Some(e) = self.ents.get_mut(&id) {
+                e.fighter.in_attack = None;
+                if let Some(u) = e.unit.as_mut() {
+                    u.idle = Some(IdleAnim { pose: Some(0.0), clip: None, frame: 0.0 });
+                }
+            }
+            return;
+        }
         if run.attack == attack && run.fear == fear {
             return;
         }

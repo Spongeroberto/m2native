@@ -5933,6 +5933,43 @@ fn swing_poses_follow_the_game_13_fight13() {
         }
     }
     assert!(frames > 100 && boxes > 20, "{frames} frames, {boxes} boxes");
+    // Its AttackEntityTask stopped and started again at 119744 ms: the
+    // attack state left for the fight family's idle blend, a quant on, then
+    // the turn's walk (RotateTask at 119867) from that blend at 119937.
+    let blow = quants.iter().rev().filter(|&&q| q < 119744).find_map(|&q| aq.get(&(e.to_owned(), q)).and_then(|a| a.iter().find(|r| r.1.starts_with("blow")).cloned())).unwrap();
+    let c = m.clip_index(&blow.1).unwrap();
+    assert!(blow.2 > m.clips[c].last);
+    let mut st = PoseState { pose: Some(m.clip(c, m.clips[c].last)), ..Default::default() };
+    let mut run = AnimRun { subset: fight, fam: fight, attack: true, blow: Some(super::pose::Blow { clip: Some(c as u16), frame: blow.2, rate: 0.0 }), ..Default::default() };
+    super::pose::leave_attack(&m, &mut st, &mut run);
+    let idles = def.idle_sets[fight as usize].clone().unwrap();
+    let mut idle = Some(super::IdleAnim { pose: Some(0.0), clip: None, frame: 0.0 });
+    let mut was;
+    for q in [119806u32, 119867, 119937, 119990] {
+        let d = dt[&q];
+        was = idle.clone();
+        idle = if q < 119937 { idle.map(|i| super::IdleAnim { pose: i.pose.map(|t| m2_sim::num::st(t as f64 + d as f64)), ..i }) } else { None };
+        super::pose::animate(&m, &mut st, idle.as_ref(), was.as_ref(), Some(&idles), d, &m.family(run.fam));
+        let s = started(e, q);
+        match q {
+            119806 => assert!(s[0].0 == "pose_to_ag_idle" && s[0].2 == 0.25 && (s[0].3 - d).abs() < 1e-6 && idle.as_ref().unwrap().pose == Some(d), "{s:?}"),
+            119867 => assert!(s.is_empty()),
+            119937 => {
+                assert!(s[0].0 == "pose_to_ag_walk", "{s:?}");
+                assert_eq!(st.moving, Some(Moving::Blend { t: d, dur: 0.25 }));
+            }
+            _ => {
+                let Some(Moving::Walk { frame }) = st.moving else { panic!("{:?}", st.moving) };
+                assert!(s[0].0 == "ag_walk" && (frame - s[0].3).abs() < 1e-4, "{frame} {s:?}");
+            }
+        }
+        if let Some(gb) = bn.get(&(e.to_owned(), q)) {
+            let p = if an.contains_key(&(e.to_owned(), q)) { st.pre.clone() } else { st.pose.clone() };
+            let b = m.local_box(&p.unwrap());
+            let dmax = (0..6).map(|i| (b[i] - gb[i]).abs()).fold(0.0, f32::max);
+            assert!(dmax < 0.01, "{q}: box off by {dmax}");
+        }
+    }
     // The second guard's attack end.
     let e = "0x4dc05c08";
     let last = quants.iter().rev().filter(|&&q| q < 146089).filter_map(|&q| aq.get(&(e.to_owned(), q)).and_then(|a| a.iter().find(|r| r.1.starts_with("blow")).cloned()).map(|r| (q, r))).take(1).collect::<Vec<_>>();

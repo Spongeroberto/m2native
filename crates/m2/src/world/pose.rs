@@ -130,6 +130,9 @@ pub struct Transit {
     /// states play their full time (no legs asking again), then the
     /// family's idle blend.
     pub idle: bool,
+    /// Asked for in the legs' quant ahead of the animation's: its first
+    /// quant is the next one.
+    pub wait: bool,
 }
 
 /// The attack state's animation (`AnimRun::blow`).
@@ -723,7 +726,34 @@ pub fn attack_end_idle(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, tag
     }
     let cur = st.pose.clone().unwrap_or_else(|| m.bind());
     let dur = m.pose_states.get(pre[0] as usize).copied().flatten().map_or(0.0, |to| m.blend_dur(&cur, to));
-    run.transit = Some(Transit { path: pre, t: 0.0, dur, idle: true });
+    run.transit = Some(Transit { path: pre, t: 0.0, dur, idle: true, wait: false });
+    true
+}
+
+/// The legs' idle request (FootAnimFoot 0x420540: notify 0x36 with the
+/// idle tag → AnimationsFSM 0x5315f0, the legs' search 0x531350 from the
+/// state the unit is in, StartPath and Quant) [O] for a unit whose family
+/// its subset switch disabled: the path's `{pose}` states ahead of the new
+/// family's idle blend play first, each its full time, from the next quant
+/// (`move_fight` to "idle" under "default": `from_fight`, `from_default`,
+/// then `pose_to_idle_default`) [O def FSMs; no recorded case]. `false`
+/// when the path has none (the family's own blend starts).
+pub fn idle_path(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun) -> bool {
+    let Some(g) = m.fsm.as_deref() else { return false };
+    if run.fam == run.subset || run.transit.is_some() {
+        return false;
+    }
+    let path = fam_state(m, g, st, run.fam).and_then(|s| g.legs_search(s, "idle", Some(run.subset))).unwrap_or_default();
+    let pre: Vec<u16> = path[..path.len().saturating_sub(2)].to_vec();
+    if pre.is_empty() {
+        return false;
+    }
+    let from = applied_now(m, st, &m.family(run.fam));
+    st.from = Some(from.clone());
+    st.moving = None;
+    st.idle_next = None;
+    let dur = m.pose_states.get(pre[0] as usize).copied().flatten().map_or(0.0, |to| m.blend_dur(&from, to));
+    run.transit = Some(Transit { path: pre, t: 0.0, dur, idle: true, wait: true });
     true
 }
 
@@ -769,7 +799,11 @@ pub fn transit(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, walking: bo
         // `from_default` play their time and `pose_to_walk` starts at
         // 146333].
         Some(mut tr) => {
-            tr.t = m2_sim::num::st(tr.t as f64 + delta as f64);
+            if tr.wait {
+                tr.wait = false;
+            } else {
+                tr.t = m2_sim::num::st(tr.t as f64 + delta as f64);
+            }
             Some(tr)
         }
         None => None,
@@ -799,7 +833,7 @@ pub fn transit(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, walking: bo
             st.moving = None;
             st.idle_next = None;
             let dur = m.pose_states.get(pre[0] as usize).copied().flatten().map_or(0.0, |to| m.blend_dur(&cur, to));
-            Transit { path: pre, t: delta, dur, idle: false }
+            Transit { path: pre, t: delta, dur, idle: false, wait: false }
         }
     };
     // The states whose time is up end, the next starting at `delta`.
