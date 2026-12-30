@@ -97,7 +97,10 @@ fn in_zone(p: V2, z: super::Zone) -> bool {
 
 /// `eZone::Inside` (scene.dll 0x100dc450) [O]: the entity's circle (its
 /// position and `xEntity::Radius`, `Def::zone_radius`) meets the zone's
-/// area. The Arrival atoms test it (tagged 0x6faea0, named 0x6fab70). The
+/// area: it reads `xEntity::Radius(GetSuitableLinked(e))` and the entity's
+/// +0x54/+0x58 before the 0x100dc5f0 test [O, REA scene.dll]. The Arrival
+/// atoms test it (tagged 0x6faea0, named 0x6fab70; the raw-id ones 0x6fea50,
+/// 0x6fed50, 0x6fee90 and 0x6f8eb0 call it too) [O, REA Majesty2.exe]. The
 /// circle-circle test is taken as an overlap [I: the eCircle2 intersector
 /// behind 0x100dc5f0 is not read; runB2-13-31660's boss_ogre fired
 /// `ogre_is_near` at 25.6 s, 28.7 m from small_village's centre (r 20),
