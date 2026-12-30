@@ -198,6 +198,17 @@ impl Behaviour {
         self.cadence(cx);
     }
 
+    /// Seconds of work an update at `now` does ([`num::work_secs`]), for
+    /// task code that works a little on each update. The last update is one
+    /// delay before the deadline it set, so nothing more is saved. Time the
+    /// behaviour did not run (locked, thrown) is no work: at most one delay
+    /// and the quant that ends it count.
+    pub fn work_secs(&self, now: i64, quant_ms: i64, speed: f32, set: &Settings) -> f32 {
+        let delay = num::update_delay_ms(set.update_period, set.ai_fix1.then_some(speed));
+        let elapsed = now - (self.update_timer - delay);
+        num::work_secs(elapsed.clamp(0, delay + quant_ms.max(0)))
+    }
+
     /// 0x4b68a0: run the update when due (or forced) and a draw passes the
     /// update frequency, then schedule the next one.
     fn cadence<E: Env>(&mut self, cx: &mut Ctx<E>) {
@@ -908,6 +919,90 @@ pub(crate) mod tests {
         b.on_quant(&mut cx);
         assert_eq!(cx.env.rng.counter, 5);
         assert_eq!(b.update_timer, due + 100);
+    }
+
+    /// Runs a unit at work for `secs` game seconds of `frame_ms` frames, the
+    /// game speed being `speed(game ms)`. Returns the work time of its
+    /// updates, the quant delta of each update and the game time run.
+    fn work(secs: u32, frame_ms: f64, speed: impl Fn(u32) -> f32) -> (Vec<f32>, Vec<f32>, f64) {
+        let set = Settings::default();
+        let mut env = Mock::new();
+        env.task = Some(TaskKind::RepairBuilding);
+        let mut b = Behaviour::new(&def(BehaviourClass::Guard));
+        b.current_strategy = Strategy::Everyday;
+        let mut clock = m2_sim::clock::QuantControl::default();
+        let (mut works, mut deltas, mut from) = (Vec::new(), Vec::new(), None);
+        while clock.time_ms < secs * 1000 {
+            clock.speed = speed(clock.time_ms);
+            clock.frame(frame_ms);
+            let now = clock.time_ms as i64;
+            let w = b.work_secs(now, clock.quant_ms as i64, clock.speed, &set);
+            env.log.clear();
+            let mut cx = Ctx { now, speed: clock.speed, set: &set, motivator: None, modifiers: None, env: &mut env };
+            b.on_quant(&mut cx);
+            if env.log.iter().any(|l| l == "process") {
+                // From the first scheduled update on: the forced one of the
+                // first quant has none before it.
+                if now >= 2000 {
+                    works.push(w);
+                    deltas.push(clock.delta);
+                    from.get_or_insert(now);
+                }
+            }
+        }
+        let run = (clock.time_ms as i64 - from.unwrap()) as f64 / 1000.0;
+        (works, deltas, run)
+    }
+
+    fn sum(v: &[f32]) -> f64 {
+        v.iter().map(|&x| x as f64).sum()
+    }
+
+    /// The work done in a game second does not depend on the frame rate or
+    /// the game speed; the exe's (the quant's delta per update) does.
+    #[test]
+    fn work_keeps_its_pace_at_every_frame_rate() {
+        for speed in [0.2, 0.5, 1.0, 2.0, 5.0] {
+            for fps in [15.0, 20.0, 30.0, 60.0, 144.0, 255.0] {
+                let (works, _, run) = work(300, 1000.0 / fps, |_| speed);
+                let pace = sum(&works) / run;
+                assert!((pace - num::WORK_SHARE).abs() < 0.01, "{pace} at {fps} fps, speed {speed}");
+            }
+        }
+        let (_, exe, run) = work(300, 1000.0 / 144.0, |_| 1.0);
+        assert!(sum(&exe) / run < 0.1, "the exe's pace at 144 fps");
+    }
+
+    /// With the lockstep's 50 ms quants an update's work is the quant's
+    /// delta to the bit, as in the exe and its recordings.
+    #[test]
+    fn work_with_50_ms_quants_is_the_quants_delta() {
+        for speed in [1.0, 2.0, 5.0] {
+            let (works, deltas, _) = work(60, 50.0, |_| speed);
+            assert!(works.len() > 100);
+            assert!(works.iter().zip(&deltas).all(|(w, d)| w.to_bits() == d.to_bits()), "speed {speed}");
+        }
+    }
+
+    /// Changing the game speed neither makes nor loses work.
+    #[test]
+    fn work_keeps_its_pace_as_the_speed_changes() {
+        let (works, _, run) = work(300, 1000.0 / 60.0, |t| if t / 1000 % 2 == 0 { 1.0 } else { 5.0 });
+        let pace = sum(&works) / run;
+        assert!((pace - num::WORK_SHARE).abs() < 0.05, "{pace}");
+    }
+
+    /// Time a behaviour did not run (locked, thrown) is not worked off at
+    /// once, and an update forced before its time does only its part.
+    #[test]
+    fn work_counts_only_the_time_since_the_last_update() {
+        let set = Settings::default();
+        let mut b = Behaviour::new(&def(BehaviourClass::Guard));
+        b.update_timer = 1100; // the last update was at 1000
+        assert_eq!(b.work_secs(1040, 16, 1.0, &set), num::work_secs(40));
+        assert_eq!(b.work_secs(1112, 16, 1.0, &set), num::work_secs(112));
+        assert_eq!(b.work_secs(60_000, 16, 1.0, &set), num::work_secs(116));
+        assert_eq!(b.work_secs(900, 16, 1.0, &set), 0.0);
     }
 
     /// A stun locks (bit 2) and stops a stoppable task; a second lock adds

@@ -813,6 +813,10 @@ pub struct World {
     /// The safety field was rebuilt this quant (event 0x6ad096); not saved
     /// (cleared at the start of the next quant's field poll).
     pub safety_updated: bool,
+    /// Seconds of work the behaviour update being run does
+    /// (`Behaviour::work_secs`); set for each unit before its behaviour, not
+    /// saved.
+    pub(crate) work_secs: f32,
     /// The spells (`gamedata/magic/spells.xml`).
     pub spells: Rc<m2_game::magic::SpellDb>,
     /// The inventions DB (`gamedata/inventions/inventions.graphml`).
@@ -1583,6 +1587,7 @@ impl World {
             relation,
             safety,
             safety_updated: false,
+            work_secs: 0.0,
             spells: Rc::new(m2_game::magic::SpellDb::load(&vfs_spells)),
             invention_db: Rc::new(m2_game::buildings::hire::data::load_inventions(&vfs_spells).unwrap_or_default()),
             magic: magic::MagicState::default(),
@@ -2421,6 +2426,7 @@ impl World {
             m.check();
         }
         if let Some(b) = b.as_mut() {
+            self.work_secs = b.work_secs(now, self.clock.quant_ms as i64, speed, &set);
             // What the unit's sensor and the safety field would report.
             let sense = self.sensor_due(id, now);
             // The sensor's enemy list scored by the unit's target manager

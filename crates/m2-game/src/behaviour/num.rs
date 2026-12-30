@@ -52,6 +52,21 @@ pub fn update_delay_ms(period: f32, speed: Option<f32>) -> i64 {
     -(x.trunc() as i64)
 }
 
+/// The part of the time between two behaviour updates that counts as work:
+/// one 50 ms quant of each 0.1 s update period, as the game's recordings
+/// have it (a peasant adds one quant's delta on every second quant).
+pub const WORK_SHARE: f64 = 0.5;
+
+/// Seconds of work one behaviour update does (repairing, fading at a door)
+/// `elapsed_ms` after the last one. A deviation from the exe on purpose: it
+/// takes the current quant's delta (0x51bb70, 0x4c5b50) however many quants
+/// passed since the last update, so work slows as the frame rate rises (3.5
+/// times slower at 60 fps than at 20, 8 times at 144). The result is rounded
+/// as the clock rounds a delta, so with 50 ms quants it is the exe's value.
+pub fn work_secs(elapsed_ms: i64) -> f32 {
+    (elapsed_ms as f64 * WORK_SHARE * 0.001_f32 as f64) as f32
+}
+
 /// Hero ask period in seconds, drawn on every everyday update
 /// (0x4b63fe..0x4b6444): `f32((r24·2^-25 + 1)·period)`, 30..45 s by default (45 itself reachable after the f32 store).
 pub fn ask_period(period: f32, r24: u32) -> f32 {

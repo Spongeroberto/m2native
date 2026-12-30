@@ -910,9 +910,12 @@ fn visit_enter(w: &mut World, id: Id, b: Id, purpose: Purpose, until: &mut i64, 
 /// down to `m2UseBuildingMovement_MinVisibility` (0x4c6a00); when its stay
 /// is over it fades back in (vt+0x10, state 1) and comes out once the
 /// visibility is up to `MaxVisibility` (0x4c6ee0), still inside until then.
-/// Each step moves it by the quant's delta / `m2Unit_DisappearanceTimeInBuilding`
-/// (0.5 s shipped), the delta of the quant, not the time since the last
-/// update. Only movements made with the fade flag (+0xd, ctor 0x4c59e0(1))
+/// In the exe each step moves it by the quant's delta /
+/// `m2Unit_DisappearanceTimeInBuilding` (0.5 s shipped), the delta of the
+/// quant, not the time since the last update [O], so doors slow down as the
+/// frame rate rises; the port takes the update's work time
+/// (`m2_game::behaviour::num::work_secs`), the same with 50 ms quants. Only
+/// movements made with the fade flag (+0xd, ctor 0x4c59e0(1))
 /// fade: all but CollectDutyMovement (0x428660 passes 0) [O].
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub enum Fade {
@@ -927,10 +930,11 @@ const MAX_VISIBILITY: f32 = 1.0;
 
 /// One 0x4c5b50 step of the visibility.
 fn fade_step(w: &World, v: f32, up: bool) -> f32 {
-    // The quant's own delta [R walkpos13b-42268: with 60 ms quants the
-    // castle peasant is in after nine steps, one behaviour update before
-    // ten 50 ms steps would let it].
-    let d = w.clock.delta as f64 / w.task_set.unit_disappearance_time_in_building.max(1e-3) as f64;
+    // The exe takes the quant's own delta [R walkpos13b-42268: with 60 ms
+    // quants the castle peasant is in after nine steps, one behaviour update
+    // before ten 50 ms steps would let it]; the update's work time does not
+    // depend on the frame rate.
+    let d = w.work_secs as f64 / w.task_set.unit_disappearance_time_in_building.max(1e-3) as f64;
     if up {
         if v < MAX_VISIBILITY {
             let n = m2_sim::num::st(d + v as f64);
@@ -1967,9 +1971,11 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 // 600 -> 1339 in about 36 s), so about 22.5 health a second.
                 // O: the task is processed from the behaviour's update, due
                 // every update period (0.1 s, behaviour::settings, cadence 0x4b68a0), i.e. every second
-                // 50 ms quant, so no extra skip here.]
+                // 50 ms quant, so no extra skip here.] The port adds the
+                // update's work time instead of the quant's delta: the same
+                // with 50 ms quants, and at any other frame rate too.
                 let _ = skip;
-                let step = (w.clock.delta * w.task_set.repair_speed) as f32;
+                let step = (w.work_secs * w.task_set.repair_speed) as f32;
                 if let Some(e) = w.ents.get_mut(&b) {
                     e.hp = (e.hp + step).min(e.max_hp);
                 }

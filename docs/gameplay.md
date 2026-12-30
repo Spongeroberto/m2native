@@ -2022,6 +2022,12 @@ MCP address_name ev_aae269cfbdd5f424485e1d952a257c907a8ab5a48bcfcc137f9d6a63f8b8
    `max > value` (RepairBuildingTask 0x51bb70, asm 0x51bdea..0x51bdfb; owned by "tasks").
    At 45/s with n peasants the time is about `(max - start) / (45 n)` seconds, quantised
    per quant (`building::quants_to_complete`). [O]
+   **The port deviates on purpose:** the exe adds the delta of one quant per update, not
+   the time since the last update, so building, repairing and the door fade (0x4c5b50, the
+   same mistake) slow down as the frame rate rises: one peasant adds about 22.5 health a
+   second at 20 fps, 6.4 at 60 and 2.6 at 144, while spawns keep their pace. The port
+   takes half the time since the last update (`behaviour::num::work_secs`): the exe's
+   value with 50 ms quants, so 22.5 a second at every frame rate and game speed.
 4. **Magic construction** (0x549acb..0x549b37): every quant, if +0x4c is clear and the
    owner has the class tag `magic_construction` (0x571fe0), the building adds
    `f32(delta * m2MagicRepair_Speed)` to its own health. This happens whether it is being
