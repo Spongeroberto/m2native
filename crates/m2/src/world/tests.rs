@@ -4139,15 +4139,14 @@ fn install_load_quant_protect_walks_follow_the_game_13k() {
 /// Row 108 [R obs-29344, `tools/oracle/record_land.js`]: single_01's
 /// working map at 10 s, sample by sample, when that recording is on this
 /// machine: every height and type equal (the flattened ground's level from
-/// `build::dummy_z`, Altitude's own order and precision), slope levels on
-/// all but 2 samples.
+/// `build::dummy_z`, Altitude's own order and precision) and every slope
+/// level (BuildNormals' 53-bit dz and normal, `Field::slope_value`).
 #[test]
 fn install_single_01_land_matches_the_game() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
     let Some((heights, types, slopes)) = land_diffs(&w, "D:/m2native/target/oracle-recordings/obs-29344/m2oracle-29344-land-10s-dest.bin") else { return };
-    assert_eq!((heights, types), (0, 0));
-    assert!(slopes <= 2, "{slopes}");
+    assert_eq!((heights, types, slopes), (0, 0, 0));
 }
 
 /// The working map's samples that differ from a `record_land.js` dump
