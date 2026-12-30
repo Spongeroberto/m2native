@@ -303,14 +303,10 @@ impl Adapter<'_> {
         };
         // The raw variant (0x6d90d0 -> 0x6db390) keeps the targets for
         // which eZone::Inside holds [O]; the tag variants (0x6d8a30,
-        // 0x682ff0) never read a zone [O: no eZone call], where the port
-        // still filters by the zone's centre circle [U].
-        if let Some(z) = zone {
-            if ty == "raw" {
-                targets.retain(|t| self.w.ents.get(t).is_some_and(|e| ent_in_zone(e, z)));
-            } else {
-                targets.retain(|t| self.w.ents.get(t).is_some_and(|e| in_zone(e.pos, z)));
-            }
+        // 0x682ff0) never read a zone (no eZones::Find or eZone call) [O],
+        // so a tag attack takes its targets wherever they stand.
+        if let Some(z) = zone.filter(|_| ty == "raw") {
+            targets.retain(|t| self.w.ents.get(t).is_some_and(|e| ent_in_zone(e, z)));
         }
         if targets.is_empty() || attackers.is_empty() {
             return;
@@ -332,7 +328,6 @@ impl Adapter<'_> {
         use super::orders::{give, Order};
         let radius = p.num("protect_radius").unwrap_or(20.0) as f32;
         let ty = p.str("type").unwrap_or_default().to_ascii_lowercase();
-        let zone = self.zone(p, "protected_zone");
         let protected: Vec<Id> = if ty == "raw" {
             let k = p.str("protected_kingdom").and_then(|k| self.kingdom(&k));
             let raws = p.list("protected_raw");
@@ -341,10 +336,9 @@ impl Adapter<'_> {
             self.tagged(&p.str("protected_tag").unwrap_or_default()).into_iter().filter(|t| self.w.ents.get(t).is_some_and(|e| e.alive)).collect()
         };
         // Neither protect atom (tag 0x6bd000, raw 0x6bd520, nor 0x6be600,
-        // 0x6bf7e0, 0x6bfab0, 0x6bff40 below them) calls eZones::Find or
-        // eZone [O]; the port's `protected_zone` filter has no game
-        // counterpart found [U] and is left as it was.
-        let mut protected: Vec<Id> = protected.into_iter().filter(|t| zone.is_none_or(|z| self.w.ents.get(t).is_some_and(|e| in_zone(e.pos, z)))).collect();
+        // 0x6bf7e0, 0x6bfab0, 0x6bff40, 0x4c7f20 below them) calls
+        // eZones::Find or eZone [O]: `protected_zone` is not read.
+        let mut protected = protected;
         if ty != "raw" {
             // The tag variant (0x6be600) [O]: the protected entities of the
             // kingdom, then std::random_shuffle (0x5b6fe0) with the synced
@@ -398,11 +392,17 @@ impl Adapter<'_> {
     fn set_spawn_prog(&mut self, p: &Props, subject: Option<u32>, random: bool) {
         let local = p.str("spawn_prog").unwrap_or_default();
         let global = p.str("global_prog").unwrap_or_default();
+        // The random raw variant (0x6bc350, from 0x6b9490) finds its zone
+        // and walks the scene building list (0xacad98) comparing raws, but
+        // a match only reaches eTagCache::The(): no spawner_extender
+        // (0x6b9a50), no list set (0x6bbc40), no draw [O].
+        if random && p.str("type").is_some_and(|t| t.eq_ignore_ascii_case("raw")) {
+            return;
+        }
         let zone = self.zone(p, "zone");
         let mut ids = self.targets(p, subject);
         // eZone::Inside in 0x6b9aa0, 0x6b9b70, 0x6ba6a0 and the random
-        // 0x6bc040 / 0x6bc0f0 [O] (the random raw 0x6bc350 finds the zone
-        // but sets nothing: U).
+        // 0x6bc040 / 0x6bc0f0 [O].
         if let Some(z) = zone {
             ids.retain(|id| self.w.ents.get(id).is_some_and(|e| ent_in_zone(e, z)));
         }
@@ -1203,7 +1203,8 @@ mod tests {
 
     /// Set spawn prog (0x6b9b70 / 0x6ba6a0, 0x689dd0, 0x68a340): only the
     /// targets inside `Zone`, both lists set (a missing one emptied), old
-    /// executors dropped; the random variant keeps a side with no list.
+    /// executors dropped; the random variant keeps a side with no list
+    /// (by tag, 0x6bc0f0); by raw it sets nothing (0x6bc350).
     #[test]
     fn install_set_spawn_prog_sets_both_lists_in_the_zone() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -1229,6 +1230,12 @@ mod tests {
         assert_eq!(names(&w, lairs[0]), ("wolves".into(), String::new()));
         assert_eq!(names(&w, lairs[1]), ("old_local".into(), "old_global".into()));
         let rnd = m2_game::mission::Props(vec![s("type", "raw"), s("raw", "logovo_wolf"), s("zone", "zb"), s("global_prog", "a b c")]);
+        let draws = w.rng;
+        super::Adapter { w: &mut w }.set_spawn_prog(&rnd, None, true);
+        assert_eq!(names(&w, lairs[1]), ("old_local".into(), "old_global".into()));
+        assert_eq!(w.rng, draws, "the random raw variant draws nothing");
+        w.ents.get_mut(&lairs[1]).unwrap().tags.push("probe_lair".into());
+        let rnd = m2_game::mission::Props(vec![s("type", "tag"), s("tag", "probe_lair"), s("zone", "zb"), s("global_prog", "a b c")]);
         super::Adapter { w: &mut w }.set_spawn_prog(&rnd, None, true);
         let (l, g) = names(&w, lairs[1]);
         assert_eq!(l, "old_local");
@@ -1263,6 +1270,44 @@ mod tests {
         };
         assert_eq!(super::Adapter { w: &mut w }.term(&term("building upgrade"), None), Some(true));
         assert_eq!(super::Adapter { w: &mut w }.term(&term("building exist"), None), Some(false));
+    }
+
+    /// Attack entity by tag (0x6d8a30, 0x682ff0) and both Protect entity
+    /// atoms (0x6bd000, 0x6bd520) read no zone: a target outside
+    /// `attacking_zone` / `protected_zone` is still taken. Attack by raw
+    /// (0x6d90d0 -> 0x6db390) keeps only targets inside its zone.
+    #[test]
+    fn install_attack_by_tag_and_protect_ignore_their_zone() {
+        use crate::world::{ai, orders};
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = crate::world::World::load(std::sync::Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let cpos = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap().pos;
+        let walk = |w: &crate::world::World, p: m2_sim::loco::V2| {
+            (1..40).flat_map(|r| (0..16).map(move |k| (r, k))).map(|(r, k)| {
+                let a = k as f32 * std::f32::consts::TAU / 16.0;
+                m2_sim::loco::V2::new(p.x + a.cos() * r as f32, p.y + a.sin() * r as f32)
+            }).find(|q| w.walkable(*q)).unwrap()
+        };
+        let (pa, pr) = (walk(&w, m2_sim::loco::V2::new(cpos.x + 15.0, cpos.y)), walk(&w, m2_sim::loco::V2::new(cpos.x + 25.0, cpos.y)));
+        let foe = w.kingdoms.find("monsters").or_else(|| (0..8).find(|k| Some(*k) != w.player));
+        let hero = w.spawn_unit_at("hero_warrior", pa, w.player, None).unwrap();
+        let rat = w.spawn_unit_at("beast_rat", pr, foe, None).unwrap();
+        w.ents.get_mut(&hero).unwrap().tags.push("probe_atk".into());
+        w.ents.get_mut(&rat).unwrap().tags.push("probe_tgt".into());
+        w.zones.insert("far_zone".into(), crate::world::Zone { center: m2_sim::loco::V2::new(cpos.x - 150.0, cpos.y), radius: 3.0 });
+        let s = |k: &str, v: &str| (k.to_owned(), Some(m2_sdl::Value::Str(v.to_owned())));
+        let task = |w: &crate::world::World| w.ents[&hero].unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| t.body.clone());
+        let raw = m2_game::mission::Props(vec![s("type", "raw"), s("attacker_tag", "probe_atk"), s("attacking_raw", "beast_rat"), s("attacking_zone", "far_zone")]);
+        super::Adapter { w: &mut w }.attack(&raw);
+        assert!(!matches!(task(&w), Some(ai::Body::Scripted(orders::Run::Attack { .. }))), "by raw the far zone leaves no target");
+        let tag = m2_game::mission::Props(vec![s("type", "tag"), s("attacker_tag", "probe_atk"), s("attacking_tag", "probe_tgt"), s("attacking_zone", "far_zone")]);
+        super::Adapter { w: &mut w }.attack(&tag);
+        assert!(matches!(task(&w), Some(ai::Body::Scripted(orders::Run::Attack { target })) if target == rat), "{:?}", task(&w));
+        for ty in ["tag", "raw"] {
+            let prot = m2_game::mission::Props(vec![s("type", ty), s("protector_tag", "probe_atk"), s("protected_tag", "probe_tgt"), s("protected_raw", "beast_rat"), s("protected_zone", "far_zone")]);
+            super::Adapter { w: &mut w }.protect(&prot);
+            assert!(matches!(task(&w), Some(ai::Body::Scripted(orders::Run::Protect { target, .. })) if target == rat), "{ty}: {:?}", task(&w));
+        }
     }
 
     #[test]
