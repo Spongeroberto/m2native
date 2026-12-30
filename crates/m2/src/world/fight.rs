@@ -531,11 +531,12 @@ impl World {
             if let Some(s) = self.ents.get_mut(&id).and_then(|e| e.fighter.swing.as_mut()) {
                 s.hit_done = true;
             }
-            if self.release(id, sw.target, sw.action, sw.duration) {
-                if let Some(e) = self.ents.get_mut(&id) {
-                    e.fighter.swing = None;
-                }
-            }
+            // A killing blow's clip still plays to its last frame: the
+            // Attacker stays busy (status 4) and its AttackEntityTask
+            // holds until then [R fight13-38644: the hit at 34420 felled
+            // peasant_house1, the blow clip (from 33268) ran on to
+            // `pose_to_idle` at 37159].
+            self.release(id, sw.target, sw.action, sw.duration);
         }
     }
 

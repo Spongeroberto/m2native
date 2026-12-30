@@ -1325,7 +1325,16 @@ fn fight_step(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
     let now = w.now();
     let Some(t) = w.ents.get(&f.target) else { return Status::Done };
     if !attackable(t) {
-        return Status::Done;
+        // AttackEntityTask's Process (0x50c790) ends only on the target
+        // link (+0x1ac) gone or the Attacker's status 0 (0x509c40 +0x1c);
+        // while a swing plays the Attacker is busy (status 4, +0x17d set)
+        // and the task goes on, so a killing blow's clip plays out before
+        // the next target is picked [O; R fight13-38644: the boss ogre's
+        // hit at 34420 felled the first house, its blow clip ran to 37159
+        // (`pose_to_idle`) and the walk to the next house started at
+        // 37291; the port had walked off at the kill].
+        let swinging = w.ents.get(&id).is_some_and(|e| e.fighter.swing.as_ref().is_some_and(|s| s.target == f.target));
+        return if swinging { Status::Working } else { Status::Done };
     }
     elixir_poll(w, id, f);
     // The first Process (the update that made the fight) starts nothing.

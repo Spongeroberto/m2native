@@ -3592,8 +3592,15 @@ fn trigger_trace() {
             w.command(&Command::CloseMessage);
         }
         if let Some(b) = kb.as_mut() {
+            // The bot skips cut-scenes (record_quests.js CLOSE_BOXES); runs
+            // with exec.js `okbox` play them at speed 1 (r63-42780: 62 ms
+            // quants through ogre_is_near's cut-scene), so they are kept
+            // unless `M2_TRIGSKIPCSS=1`.
+            let skip_css = std::env::var_os("M2_TRIGSKIPCSS").is_some();
             for c in b.quant(&mut w) {
-                w.command(&c);
+                if skip_css || c != Command::SkipCinematic {
+                    w.command(&c);
+                }
             }
         }
         if keep && w.now() % 1000 < TICK_MS as i64 {
@@ -5225,15 +5232,20 @@ fn ratking_at(spot: V2) -> Option<(World, Id)> {
 /// that door (104.196 s): out by 105.86 s, not before 105.56 (1.36..1.66 s).
 #[test]
 fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
-    let Some((mut w, king)) = ratking_at(V2::new(106.73, 60.65)) else { return };
-    let doors: Vec<V2> = w.ents.values().filter(|e| e.alive && super::script::has_tag(e, "sewers")).filter_map(|e| e.door).collect();
+    let start = V2::new(106.73, 60.65);
+    let Some((w0, king)) = ratking_at(start) else { return };
+    let doors: Vec<V2> = w0.ents.values().filter(|e| e.alive && super::script::has_tag(e, "sewers")).filter_map(|e| e.door).collect();
     assert_eq!(doors.len(), 4);
     let near = V2::new(116.22, 58.52);
     let at_door = |p: V2, d: V2| (p.x - d.x).abs() < 0.01 && (p.y - d.y).abs() < 0.01;
-    let pocket = |w: &mut World, start: V2| -> (Option<i64>, Option<i64>, i64, V2) {
+    // The out door is a synced draw (0x6c20d0) that may name the lair it
+    // went into (the king then comes back out of that door): the stream
+    // there depends on the first 55 s of fights, so such a draw is retried
+    // on a fresh load with the generator stepped on.
+    let pocket = |w: &mut World, start: V2| -> Option<(Option<i64>, Option<i64>, i64, V2)> {
         let t0 = w.now();
         super::script::pocket(w, &[king], "sewers", "sewers");
-        let (mut moved, mut arrived) = (None, None);
+        let (mut moved, mut arrived, mut went_in) = (None, None, false);
         for _ in 0..(10_000 / TICK_MS) {
             w.quant(TICK_MS);
             let p = w.ents[&king].pos;
@@ -5244,15 +5256,28 @@ fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
             if arrived.is_none() && at_door(p, near) {
                 arrived = Some(dt);
             }
+            went_in |= w.ents[&king].inside.is_some();
+            if went_in && w.ents[&king].inside.is_none() && (p.x - near.x).hypot(p.y - near.y) <= 5.0 {
+                return None;
+            }
             if (p.x - near.x).hypot(p.y - near.y) > 5.0 && (p.x - start.x).hypot(p.y - start.y) > 5.0 {
                 assert!(doors.iter().any(|d| at_door(p, *d)), "out at {p:?}, not a sewers door");
                 assert!(w.ents[&king].inside.is_some(), "put out while still going in");
-                return (moved, arrived, dt, p);
+                return Some((moved, arrived, dt, p));
             }
         }
         panic!("the king never came out");
     };
-    let (moved, arrived, out, at) = pocket(&mut w, V2::new(106.73, 60.65));
+    let mut first = Some(w0);
+    let (mut w, (moved, arrived, out, at)) = (0..10)
+        .find_map(|k| {
+            let mut w = first.take().unwrap_or_else(|| ratking_at(start).unwrap().0);
+            for _ in 0..k {
+                w.rng.unit();
+            }
+            pocket(&mut w, start).map(|r| (w, r))
+        })
+        .expect("no Pocket left for another lair");
     let moved = moved.expect("the walk");
     assert!((500..=1_000).contains(&moved), "walked {moved} ms on");
     let arrived = arrived.expect("the nearest door");
@@ -5798,7 +5823,7 @@ fn fight13_draws_follow_the_game() {
     let mut matched = 0;
     let mut parted = false;
     for &t in &quants[from..] {
-        if t > 34_420 {
+        if t > 37_291 {
             break;
         }
         w.quant(frames[&t]);
@@ -5822,9 +5847,22 @@ fn fight13_draws_follow_the_game() {
             33_143 => assert!(sw.is_some(), "the clip still on at 33143"),
             33_203 => assert_eq!(sw, None, "the clip stopped a quant past its last frame"),
             33_268 => assert!(sw.is_some_and(|s| s.0.is_none() && s.2.is_some_and(|x| (x - 0.065).abs() < 1e-4)), "restarted without a blend: {sw:?}"),
-            // The second hit leaves the house at no health: the swing ends with it.
-            34_420 => assert_eq!(sw, None, "the second hit at 34420"),
+            // The second hit fells the house; its clip plays on to its
+            // last frame (110.49 at 36880, stopped at 36950) and the
+            // AttackEntityTask holds until then; the game's idle request
+            // comes at 37159 and the walk to the next house at 37291.
+            34_420 | 36_880 => assert!(sw.is_some_and(|s| s.1), "{t}: the killing blow's clip still on: {sw:?}"),
+            36_950 => assert_eq!(sw, None, "the clip stopped a quant past its last frame"),
             _ => {}
+        }
+        if t >= 34_420 {
+            let house = w.ents.values().filter(|e| e.def.name == "peasant_house1").min_by(|a, b| super::nav::dist(a.pos, ogre.pos).total_cmp(&super::nav::dist(b.pos, ogre.pos))).unwrap();
+            let task = ogre.unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| (t.kind, t.target));
+            if t < 36_950 {
+                assert!(!house.alive && task == Some((m2_game::behaviour::ids::TaskKind::AttackEntity, Some(house.id))), "{t}: still on the felled house: {task:?} {sw:?}");
+            } else if t == 37_291 {
+                assert!(task.is_some_and(|(k, tg)| k == m2_game::behaviour::ids::TaskKind::AttackEntity && tg != Some(house.id)), "the next house at 37291: {task:?}");
+            }
         }
         if parted {
             continue;
