@@ -4408,10 +4408,11 @@ fn install_first_quant_follows_the_game_13_again() {
     // (3) and its UseBuilding break poll (0x48f6da last).
     assert_eq!(p, g);
     assert_eq!((w.rng.counter as u64 + 2, w.rng.state as u64), (num(&qs[1]["c"]), num(&qs[1]["s"])));
-    // Quants 3 to 10 are the behaviours' cadence and ask draws only. [The
-    // 11th (t 1081) is the peasant's re-path from inside the castle's area
-    // with an escape search; the port's walk does not reach that point.]
-    for k in 2..10 {
+    // Quants 3 to 10 are the behaviours' cadence and ask draws only; the
+    // 11th (t 1081) is the peasant woman's re-path with an escape search
+    // (0x4bae60 / 0x4bae90 twice) and its passage cost (4 draws), then the
+    // cadence again: every recorded quant, to 1508 ms.
+    for k in 2..qs.len() {
         step(&mut w, k);
         assert_eq!((w.rng.counter as u64 + 2, w.rng.state as u64), (num(&qs[k]["c"]), num(&qs[k]["s"])), "quant {k} at {} ms", ts[k]);
     }
