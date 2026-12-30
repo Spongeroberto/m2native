@@ -1027,7 +1027,12 @@ impl Game {
             if !crate::bars::in_view(Self::project(&v, own, w, h), w, h) {
                 continue;
             }
-            let r = e.def.radius.max(0.0);
+            // xEntity::Radius (scene 0x1005df10: the zones extender's
+            // +0xbc x scale, `Def::zone_radius`) for both the anchor and
+            // the building scale (0x5ab3e0, 0x5aac30) [O]; the obstacle
+            // bound the port used made the castle's bar 199 px where run
+            // r62-23120 drew 178 [R].
+            let r = e.def.zone_radius.max(0.0);
             let p = if down == glam::Vec2::ZERO { Vec3::new(e.pos.x, e.pos.y, e.z + r) } else { Vec3::new(e.pos.x + down.x * r, e.pos.y + down.y * r, e.z) };
             let Some((sx, sy)) = Self::project(&v, p, w, h) else { continue };
             let dist = (Vec3::new(e.pos.x, e.pos.y, e.z) - eye).length();

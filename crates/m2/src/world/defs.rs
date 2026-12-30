@@ -873,6 +873,20 @@ impl Defs {
             (!picked.is_empty()).then(|| picked.iter().flat_map(|v| v.corners(&v.rest)).map(|c| (c[0] * c[0] + c[1] * c[1]).sqrt()).fold(0.0f32, f32::max))
         };
         let bound = tier(|a| a.0).or_else(|| tier(|a| a.1)).unwrap_or(0.0);
+        // A `"structure"` def (xEntity::eStructureRoot, entity_structure_root
+        // .cpp) answers UpdateRadius's notify 0x27 itself, which takes the
+        // answer over the volumes (0x10097c30, handled bit 31) [O]: its
+        // notify handler 0x1006d5a0 hands 0x1006ede0 the entity's (x, y)
+        // and keeps the largest horizontal distance of any bone of the
+        // skeleton (recursing from the root bone) [O]; xEntity::Radius
+        // multiplies it by the scale. The castle's attack_p_07, 14.64 out,
+        // gives 8.78: run r62-23120's castle bar width 178 at its eye [R].
+        let structure_root = def.components("structure").any(|s| s.children().any(|c| c.name.eq_ignore_ascii_case("place")));
+        let bound = if structure_root && !bones.is_empty() {
+            bones.values().map(|w| (w.pos[0] * w.pos[0] + w.pos[1] * w.pos[1]).sqrt()).fold(0.0f32, f32::max)
+        } else {
+            bound
+        };
         let zone_radius = if bound > 0.0 { bound } else { 0.5 } * scale;
         let select_area = mdl.as_ref().and_then(|doc| zone_area(doc, "selection_area").or_else(|| zone_area(doc, "build_area"))).map(|a| a.map(|v| v * scale));
         let build_area = mdl.as_ref().and_then(|doc| zone_area(doc, "build_area")).map(|a| a.map(|v| v * scale));

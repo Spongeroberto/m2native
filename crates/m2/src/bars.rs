@@ -213,6 +213,26 @@ pub fn percent(v: f32, max: f32) -> i32 {
 mod tests {
     use super::*;
 
+    /// single_01's castle bar at run r62-23120's eye (19.43, 67.84, 36.47),
+    /// past the far distance: 178 px wide [R], from xEntity::Radius 8.78
+    /// (the structure root's farthest bone, `Def::zone_radius`) where the
+    /// obstacle bound 9.84 gave 199.
+    #[test]
+    fn install_castle_bar_matches_run_62() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = std::sync::Arc::new(vfs);
+        let w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 4).expect("single_01 loads");
+        let castle = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).expect("castle");
+        let r = castle.def.zone_radius;
+        assert!((r - 8.784).abs() < 0.01, "castle radius {r}");
+        let gui = Gui::load(&vfs).unwrap();
+        let bars = Bars::new(&gui, &vfs);
+        let hw = bars.health.as_ref().expect("health bar").props.int("width");
+        let dist = (glam::Vec3::new(castle.pos.x, castle.pos.y, castle.z) - glam::Vec3::new(19.4275, 67.8427, 36.4682)).length();
+        let scale = bars.cvars.scale(Some(r), dist, 0.0, dist * 0.5);
+        assert_eq!((hw as f32 * scale) as i32, 178);
+    }
+
     #[test]
     fn console_script_sets_the_cvars() {
         let mut c = BarCvars::default();
