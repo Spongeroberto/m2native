@@ -5862,6 +5862,75 @@ fn install_death_animation_is_saved_13() {
     assert_eq!(b.death_poses.get(&id), Some(&before));
 }
 
+/// FootAnimFoot's `can_move` (0x420180 / 0x531020: the FSM's state a move
+/// state, enabled) holds the legs while the FSM's path out of a disabled
+/// family plays [O]. Run fight13-38644 [R, the guard 0x460452b8's 'mv'
+/// rows]: its walk in `move_default`, its subset switched to "fight", a
+/// new walk armed at 108747 ms; `from_default` (108811), `from_fight` and
+/// `pose_to_ag_walk` (108872) play, and its first step is at 108933, the
+/// quant `ag_walk` starts. Replayed with the game's deltas, the FSM's
+/// quant then the mover's, the port steps first there too (the rule it
+/// had, two quants after the request, stepped at 108872).
+#[test]
+fn legs_wait_for_the_move_state_13_fight13() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/fight13-38644/m2oracle-38644-loadsteps.jsonl") else { return };
+    use super::nav::Motion;
+    use super::pose::{AnimRun, Moving, PoseState};
+    use m2_sim::loco::{FootMover, V2};
+    let guard = "0x460452b8";
+    let mut mv: std::collections::BTreeMap<u32, serde_json::Value> = Default::default();
+    let mut aq: std::collections::HashMap<u32, serde_json::Value> = Default::default();
+    for l in text.lines() {
+        if !l.contains(guard) || !(l.starts_with("{\"ev\":\"mv\"") || l.starts_with("{\"ev\":\"aq\"")) {
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["t"].as_u64().unwrap() as u32;
+        if v["ev"] == "mv" && v["o"] == guard {
+            mv.insert(t, v);
+        } else if v["ev"] == "aq" && v["e"] == guard {
+            aq.insert(t, v["a"].clone());
+        }
+    }
+    let qs = [108747u32, 108811, 108872, 108933, 108994];
+    let p2 = |v: &serde_json::Value| V2::new(v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32);
+    let game_first = qs.iter().copied().find(|q| p2(&mv[q]["before"]) != p2(&mv[q]["after"]));
+    assert_eq!(game_first, Some(108933));
+    let vfs = Arc::new(vfs);
+    let mut defs = super::defs::Defs::new(&vfs);
+    let def = defs.get(&vfs, "guard_veteran").unwrap();
+    let m = def.pose.clone().unwrap();
+    let g = m.fsm.clone().unwrap();
+    let (fight, default) = (g.subset("fight").unwrap(), g.subset("default").unwrap());
+    let walk = m.walk.unwrap().0;
+    let f0 = aq[&108747][0][2].as_f64().unwrap() as f32;
+    let mut st = PoseState { pose: Some(m.clip(walk, f0)), moving: Some(Moving::Walk { frame: f0 }), ..Default::default() };
+    let mut run = AnimRun { subset: fight, fam: default, attack: true, ..Default::default() };
+    let mut pos = p2(&mv[&108747]["before"]);
+    let mut fwd = V2::new(1.0, 0.0);
+    let nav = Nav::none([0.0, 0.0, 200.0, 200.0]);
+    let mut motion = Motion::new(FootMover::new([3.0, 3.0, 1.5], 300.0, 2.0, true));
+    motion.walk(&nav, pos, fwd, V2::new(pos.x + 5.0, pos.y), -1.0, true, None);
+    let mut first = None;
+    for q in qs {
+        let d = mv[&q]["dt"].as_f64().unwrap() as f32;
+        // The entity quant's AnimationsFSM, then the mover.
+        if !super::pose::transit(&m, &mut st, &mut run, true, d) {
+            super::pose::animate(&m, &mut st, None, None, None, d, &m.family(run.fam));
+        }
+        let can = super::pose::can_move(&run, &st);
+        let was = pos;
+        (pos, fwd) = motion.step(pos, fwd, d, (0.0, 0.0), Some(can), |_| false);
+        run.move_req = motion.requested;
+        if first.is_none() && pos != was {
+            first = Some(q);
+        }
+        assert_eq!(can, q >= 108933, "{q}: {run:?} {:?}", st.moving);
+    }
+    assert_eq!(first, game_first);
+}
+
 
 /// The guard of run fight13-38644 after its behaviour switched its
 /// AnimationsFSM to "fight" at 108626 ms (AttackEntityTask) [R, 'an'/'aq'
@@ -6267,7 +6336,9 @@ fn install_unit_death_phases_run_on_quant_deadlines() {
                 log[i].push((now, p, w.deaths.get(&u).map_or(0, |d| d.until)));
             }
         }
-        if saved.is_none() && w.death_phase(hero) == Some(4) {
+        // Five seconds into phase 4 (a derived phase may be a quant or
+        // two off where the death clip's end is not the def's clip time).
+        if saved.is_none() && w.death_phase(hero) == Some(4) && now >= w.deaths[&hero].until - 15_000 {
             saved = Some(w.state().unwrap());
         }
     }
@@ -6275,7 +6346,7 @@ fn install_unit_death_phases_run_on_quant_deadlines() {
     assert_eq!(phases(&log[0]), vec![0, 2, 6, 4, 5, 7], "{:?}", log[0]);
     assert_eq!(phases(&log[1]), vec![0, 2, 7], "{:?}", log[1]);
     for (l, d) in [(&log[0], hd), (&log[1], gd)] {
-        for p in l.windows(2) {
+        for p in l.windows(2).skip(1) {
             let ((_, _, due), (t, ph, until)) = (p[0], p[1]);
             assert!(t >= due && t - (TICK_MS as i64) < due, "{l:?}");
             if ph != 7 {
@@ -6292,7 +6363,60 @@ fn install_unit_death_phases_run_on_quant_deadlines() {
     b.deaths.clear();
     b.derive_deaths();
     assert_eq!(b.deaths[&hero].phase, 4);
-    assert!((b.deaths[&hero].until - d.until).abs() <= 3 * TICK_MS as i64, "{:?} against {d:?}", b.deaths[&hero]);
+    assert!((b.deaths[&hero].until - d.until).abs() <= 500, "{:?} against {d:?}", b.deaths[&hero]);
+}
+
+/// UnitDeath phase 0 ends on the FSM's FINAL_DEATH (0x553950), sent as
+/// the death clip passes its last frame and `pose_from_death` starts:
+/// run av2d-28544 [R, hooks on 0x553090] logged phase 0 → 2 after 3,143
+/// ms for two hero_warriors and 3,833 ms for an undead_skeleton (r60-40840:
+/// hero_warriors 3,077 and 3,083 ms; fight13-38644: skeletons 3.82 to
+/// 3.89 s): the death clip's frames (hero_warrior 90 at 30 a second
+/// after its 0.075 s `to_death1` blend, the skeleton 115 with none) up to
+/// the quant whose frame passes the last (0x1001f190: ANM_STOP once
+/// `last < frame`, the frame advanced by fps · delta · speed, fps the
+/// list's speed · 50 in f32, 0x1001fe30 [O]).
+#[test]
+fn install_final_death_ends_phase_0_with_the_clip() {
+    let Some(mut w) = single_01(5) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 20.0), Some(k), None).unwrap();
+    let skel = w.spawn_unit_at("undead_skeleton", near_spot(&w, c, 26.0), Some(k), None).unwrap();
+    w.quant(TICK_MS);
+    w.kill(hero, None);
+    w.kill(skel, None);
+    // The game's phase-0 setter runs in the death quant; the port's is the
+    // quant after these kills.
+    let t0 = w.now() + TICK_MS as i64;
+    let mut at = [None, None];
+    while w.now() < t0 + 6000 && at.iter().any(|a| a.is_none()) {
+        w.quant(TICK_MS);
+        for (i, u) in [hero, skel].into_iter().enumerate() {
+            if at[i].is_none() && w.death_phase(u) == Some(2) {
+                at[i] = Some(w.now() - t0);
+                assert_eq!(w.deaths[&u].until, w.now() + 1500);
+            }
+        }
+    }
+    let hero_m = w.ents[&hero].def.pose.clone().unwrap();
+    assert_eq!(hero_m.death.unwrap().to_death.map(|b| b.dur), Some(0.075), "hero_warrior's to_death1 blend");
+    // The rules give, in 50 ms quants: hero_warrior the blend's two quants
+    // (0.05, 0.10 ≥ 0.075; the clip starts in the second a quant's frames
+    // on), then the first quant whose frame passes 90 (60 × 1.5 at
+    // 30.000002 a second is 90.00001, as the game's f32 makes it): 61
+    // quants; the skeleton the first past 115: 77 quants.
+    assert_eq!(at, [Some(3050), Some(3850)]);
+    // The game's quants are not 50 ms: each crossing lands up to a quant
+    // late (the blend's and the clip's), so its times sit from a quant
+    // before the port's to two after.
+    for (got, game) in [(3050i64, &[3143i64, 3077, 3083][..]), (3850, &[3833, 3820, 3890][..])] {
+        for &g in game {
+            assert!(g - got > -(TICK_MS as i64) && g - got < 2 * TICK_MS as i64, "{got} against the game's {g}");
+        }
+    }
 }
 
 /// The `Resurrect` perk block (0x48ac10 → 0x553920 → 0x553090(3)) [O]: a

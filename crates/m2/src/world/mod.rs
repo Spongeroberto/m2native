@@ -2310,8 +2310,8 @@ impl World {
         let (p, f, moving, radius, offset) = {
             let nav = &self.nav;
             let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
-            let off = self.anim_runs.get(&id).is_some_and(|r| r.fam != r.subset);
-            let (p, f) = u.motion.step(pos, fwd, delta, normal, off, |q| nav.blocked_in(net, q));
+            let can = self.anim_runs.get(&id).map(|r| self.poses.get(&id).is_some_and(|st| pose::can_move(r, st)));
+            let (p, f) = u.motion.step(pos, fwd, delta, normal, can, |q| nav.blocked_in(net, q));
             if u.motion.requested {
                 if let Some(r) = self.anim_runs.get_mut(&id) {
                     r.move_req = true;
@@ -2688,8 +2688,15 @@ impl World {
             let Some(m) = self.ents.get(&id).and_then(|e| e.def.pose.clone()) else { continue };
             let was = self.death_poses.get(&id).cloned();
             let st = self.poses.entry(id).or_default();
-            if let Some(next) = pose::animate_death(&m, st, was, delta) {
+            if let Some(next) = pose::animate_death(&m, st, was.clone(), delta) {
+                // `pose_from_death` starts with FINAL_DEATH (notify 0x37):
+                // UnitDeath phase 2.
+                let fin = matches!(next, pose::DeathAnim::From { .. }) && !matches!(was, Some(pose::DeathAnim::From { .. }));
                 self.death_poses.insert(id, next);
+                if fin {
+                    let now = self.now();
+                    self.final_death(id, now);
+                }
             }
         }
     }
