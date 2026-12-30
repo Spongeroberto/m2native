@@ -79,6 +79,11 @@ pub struct Body {
     pub local_torque: bool,
     /// +0x1ac orientation or velocity set from outside: renormalise first.
     pub dirty: bool,
+    /// +0x1b0 touched by a contact since the last step (set by the
+    /// `eContact` constructor 0x10070a80): the next step is
+    /// [`Body::euler`], not [`Body::rk4`].
+    #[serde(default)]
+    pub contact: bool,
     /// +0x1b4 centre of mass in the model frame.
     pub com: [f32; 3],
     /// +0x1c0 time since the last rest check.
@@ -401,6 +406,38 @@ impl Body {
         self.reload_forces();
     }
 
+    /// 0x1007b980 (`eRigidBody` vtable 0x1011e320 slot 0): the
+    /// semi-implicit Euler step `Integrate` takes for a body in contact.
+    /// The accelerations go straight to `acc` / `dang` (unscaled); spin,
+    /// then velocity, then position (from the new velocity) step by `dt`.
+    pub fn euler(&mut self, dt: f32, impulses_done: bool) {
+        if self.dirty {
+            self.settle();
+        }
+        if !impulses_done {
+            self.apply_impulses();
+        }
+        if dt != 0.0 {
+            let (a, t) = self.accel(dt);
+            self.acc = a;
+            self.dang = t;
+            let dtx = f(dt);
+            for i in 0..3 {
+                self.ang[i] = st(f(t[i]) * dtx + f(self.ang[i]));
+            }
+            for i in 0..3 {
+                self.vel[i] = st(f(a[i]) * dtx + f(self.vel[i]));
+            }
+            for i in 0..3 {
+                self.pos[i] = st(f(self.vel[i]) * dtx + f(self.pos[i]));
+            }
+            let w = self.ang;
+            quat_step(&w, &mut self.quat, dt);
+            self.reload_forces();
+        }
+        self.settle();
+    }
+
     /// 0x100733a0: the model's world matrix (rows, then translation).
     /// The position is the body's virtual +0x18, taken as `pos` [I].
     pub fn world(&self) -> [f32; 12] {
@@ -441,7 +478,13 @@ impl Body {
             let k = lim / libm::sqrt(s);
             self.ang = [st(w[0] * k), st(w[1] * k), st(k * w[2])];
         }
-        self.rk4(dt, false);
+        // 0x10073568: a body a contact touched takes the vtable step.
+        if self.contact {
+            self.euler(dt, false);
+        } else {
+            self.rk4(dt, false);
+        }
+        self.contact = false;
         // The sum stays in the register: the test and the subtraction use it.
         let t = f(self.rest_t) + f(dt);
         self.rest_t = st(t);
@@ -545,6 +588,24 @@ mod tests {
         assert!((b.vel[1] as f64 - (2.0 - 9.8 * t)).abs() < 1e-4);
         assert!((b.acc[1] + 9.8).abs() < 1e-4, "{:?}", b.acc);
         assert_eq!(b.quat, [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_touched_body_steps_semi_implicitly_once() {
+        let mut b = cube();
+        b.gravity = [0.0, 0.0, -10.0];
+        b.vel = [0.0, 0.0, 1.0];
+        b.contact = true;
+        b.integrate(0.125);
+        // Velocity first, then position from the new velocity.
+        assert_eq!(b.vel, [0.0, 0.0, -0.25]);
+        assert_eq!(b.pos[2], -0.03125);
+        assert_eq!(b.acc, [0.0, 0.0, -10.0]);
+        assert!(!b.contact);
+        // The flag is spent: the next step is RK4 again (exact here).
+        b.integrate(0.125);
+        assert_eq!(b.vel[2], -1.5);
+        assert_eq!(b.pos[2], -0.03125 + (-0.25 - 0.625) * 0.125);
     }
 
     #[test]

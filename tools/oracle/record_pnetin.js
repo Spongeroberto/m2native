@@ -3,7 +3,7 @@
 // 0x10096db0, EnableObstacles 0x100975c0 (thiscall on the eZones extender,
 // +0x14 the entity, +0xdf the pnet flags: 1 inside, 8 obstacles off, 0x10
 // stationary) and xNetwork::InsertObstacle 0x100fab60 / RemoveObstacle
-// (their calls inside OnPnetInside). Entry/exit hooks only, reads memory
+// (every call). Entry/exit hooks only, reads memory
 // only. Writes <tmp>/m2oracle-<pid>-pnetin.jsonl:
 //   {ev:"spawn"|"pnet"|"enobs", t, z, e, name, b6, df0, df1, on?, n0, n1}
 // n0/n1: obstacle count of the first network seen (vector +0xa8) before
@@ -37,4 +37,16 @@ function hook(va, ev, withArg) {
 hook(0x100981c0, 'spawn', false);
 hook(0x10096db0, 'pnet', false);
 hook(0x100975c0, 'enobs', true);
+// xNetwork::InsertObstacle 0x100fab60 (cdecl: bounding object, entity, id;
+// returns the obstacle index) and RemoveObstacle 0x100f7f80 (cdecl:
+// bounding object, index): {ev:"ins", t, e, name, ret, n0, n1},
+// {ev:"rm", t, idx, n0, n1}.
+Interceptor.attach(s(0x100fab60), {
+  onEnter(a) { const e = a[1]; this.r = { ev: 'ins', t: now(), e: e.toString(), name: e.isNull() ? null : nameOf(e), n0: count() }; },
+  onLeave(r) { this.r.ret = r.toInt32(); this.r.n1 = count(); buf.push(JSON.stringify(this.r)); },
+});
+Interceptor.attach(s(0x100f7f80), {
+  onEnter(a) { this.r = { ev: 'rm', t: now(), idx: a[1].toInt32(), n0: count() }; },
+  onLeave() { this.r.n1 = count(); buf.push(JSON.stringify(this.r)); },
+});
 buf.push(JSON.stringify({ ev: 'start', scene: scn.base.toString() }));

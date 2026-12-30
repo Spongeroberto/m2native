@@ -9,7 +9,8 @@
 //       eRigidBody::Integrate 0x10073430 (thiscall, dt): s = body
 //       +0x20..+0x7c (position, quaternion w x y z, velocity, angular
 //       velocity, +0x60, +0x70) on entry and exit, f = +0x124..+0x13c
-//       (force, torque) and imp = +0x184..+0x19c (impulses) on entry,
+//       (force, torque) and imp = +0x184..+0x19c (impulses), g = +0x08..+0x1c
+//       (gravity, linear and angular damping) on entry,
 //       sl = +0x1c0 sleep timer, st = +0x1f4 stable after
 //   {ev:"sb", t, sim, pts, rng0, rng1}  SimulateBody 0x10075eb0: contact
 //       points of the ground volumes after (vector 0x101b0998, 16 bytes)
@@ -50,7 +51,7 @@ Interceptor.attach(s(0x10073430), {
   onEnter(a) {
     const b = this.context.ecx;
     this.b = b;
-    this.r = { ev: 'int', t: now(), body: b.toString(), dt: a[0].toUInt32(), s0: us(b.add(0x20), 24), f: us(b.add(0x124), 6), imp: us(b.add(0x184), 6), sl0: u(b.add(0x1c0)), fl: [u(b.add(0x1ac)), b.add(0x1b0).readU8()] };
+    this.r = { ev: 'int', t: now(), body: b.toString(), dt: a[0].toUInt32(), s0: us(b.add(0x20), 24), f: us(b.add(0x124), 7), imp: us(b.add(0x184), 7), g: us(b.add(0x8), 6), sl0: u(b.add(0x1c0)), fl: [u(b.add(0x1ac)), b.add(0x1b0).readU8()] };
   },
   onLeave() { const b = this.b; this.r.s1 = us(b.add(0x20), 24); this.r.sl1 = u(b.add(0x1c0)); this.r.st = b.add(0x1f4).readU8(); this.r.rng = rng(); log(this.r); },
 });
