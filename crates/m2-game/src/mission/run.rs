@@ -160,9 +160,16 @@ pub struct Thread {
     wait_day: Option<i64>,
 }
 
-/// Commands run per thread per quant before it is forced to yield (a
-/// `while` without a delay would otherwise never return).
-const STEP_BUDGET: usize = 256;
+/// Commands run per thread per quant before it is forced to yield. The
+/// game has no such limit [O, REA script.dll]: each quant
+/// `xScript::eInstance::Checkup` (0x10017560) runs every thread's stack
+/// (0x10016210) until it is empty or an atom asks to be called again (stack
+/// flag 2: the `wait` of a delay), and a loop pass (`eAtomLoopUnconditional`
+/// Execute 0x10003ea0 hands back its body) never yields, so a `while`
+/// without a delay hangs the game, and a long `entity.for_each` finishes in
+/// one quant. This is only a guard against that hang [I]; every `while` of
+/// the shipped missions (22) has a delay at the top of its body.
+const STEP_BUDGET: usize = 65_536;
 
 pub struct Mission {
     pub script: Arc<MissionScript>,
@@ -533,8 +540,6 @@ impl Mission {
                     let (cond, body) = (cond.clone(), body.clone());
                     if self.eval(w, &cond, t.subject) {
                         t.frames.push(Frame::Block { cmds: body, pc: 0 });
-                        // One pass of a loop per quant at most.
-                        budget = budget.min(body_len_budget(&t.frames));
                     } else {
                         t.frames.pop();
                     }
@@ -767,15 +772,6 @@ impl Mission {
                 }
             },
         }
-    }
-}
-
-/// A while loop's body gets at most one pass per quant: the remaining
-/// budget is cut to the commands of the body just pushed.
-fn body_len_budget(frames: &[Frame]) -> usize {
-    match frames.last() {
-        Some(Frame::Block { cmds, .. }) => cmds.len() + 1,
-        _ => 1,
     }
 }
 

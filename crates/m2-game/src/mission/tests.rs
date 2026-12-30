@@ -299,14 +299,24 @@ fn loops_branches_and_for_each() {
 }
 
 #[test]
-fn a_loop_without_delay_yields_each_quant() {
+fn loops_run_to_their_delay_in_one_quant() {
+    // A loop pass does not yield (0x10016210 runs the stack until a wait):
+    // a delayless loop whose condition turns false on its second pass ends
+    // in the same quant, and one that never ends only stops at the hang
+    // guard.
     let s = script(
-        r##"{"helper/triggers" {"t" {condition} {actions {"while" {condition {"true"}} {"Log" {properties {text x}}}}}}}"##,
+        r##"{"helper/triggers" {"t" {condition} {actions
+            {"while" {condition {"not" {"Flag" {properties {name go}}}}}
+                {"Log" {properties {text x}}} {"if" {condition {"Flag" {properties {name x3}}}} {"Set" {properties {name go}}}}
+                {"Set" {properties {name x3}}}}
+            {"Log" {properties {text after}}}
+            {"while" {condition {"true"}} {"Log" {properties {text y}}}}}}}"##,
     );
     let (mut m, mut w) = (Mission::new(s), Flags::default());
     m.quant(&mut w, 0);
-    m.quant(&mut w, 50);
-    assert_eq!(w.log.len(), 2);
+    assert_eq!(&w.log[..3], ["x", "x", "after"]);
+    let ys = w.log.len() - 3;
+    assert!(ys > 10_000, "the delayless loop ran {ys} passes in the quant");
 }
 
 #[test]
