@@ -132,7 +132,12 @@ impl Adapter<'_> {
     }
 
     /// The entities an action's `type` names: tag, zone, raw (def), script
-    /// (the `entity.for_each` subject).
+    /// (the `entity.for_each` subject). Dead ones too: the atoms' walks
+    /// (GetEntitiesByTag, the unit_observer 0xb41cfc, the building_observer
+    /// 0xacad98) never ask the health extender; of the action atoms only
+    /// Fog of war (0x6910c0, 0x690eb0, 0x6921b0) and Cast spell (0x6de8d0)
+    /// do (the only atom-range callers of IsAlive 0x43b6e0 or the health
+    /// index 0x43a5d0 besides the counters) [O, REA callers].
     fn targets(&self, p: &Props, subject: Option<u32>) -> Vec<Id> {
         let ty = p.str("type").unwrap_or_else(|| "tag".into()).to_ascii_lowercase();
         let kingdom = p.str("kingdom").and_then(|k| self.kingdom(&k));
@@ -153,13 +158,13 @@ impl Adapter<'_> {
                 self.w
                     .ents
                     .values()
-                    .filter(|e| e.alive && ok_k(e) && ent_in_zone(e, z) && (raws.is_empty() || raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))))
+                    .filter(|e| ok_k(e) && ent_in_zone(e, z) && (raws.is_empty() || raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))))
                     .map(|e| e.id)
                     .collect()
             }
             "raw" | "class" | "name" => {
                 let raws: Vec<String> = p.list("raw").into_iter().chain(p.list("entities")).chain(p.list("units")).chain(p.list("unit")).collect();
-                self.w.ents.values().filter(|e| e.alive && ok_k(e) && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))).map(|e| e.id).collect()
+                self.w.ents.values().filter(|e| ok_k(e) && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))).map(|e| e.id).collect()
             }
             _ => match p.str("tag") {
                 Some(t) if !t.is_empty() => self.tagged(&t),
@@ -411,13 +416,11 @@ impl Adapter<'_> {
     fn set_spawn_prog(&mut self, p: &Props, subject: Option<u32>, random: bool) {
         let local = p.str("spawn_prog").unwrap_or_default();
         let global = p.str("global_prog").unwrap_or_default();
-        // The random raw variant (0x6bc350, from 0x6b9490) finds its zone
-        // and walks the scene building list (0xacad98) comparing raws, but
-        // a match only reaches eTagCache::The(): no spawner_extender
-        // (0x6b9a50), no list set (0x6bbc40), no draw [O].
-        if random && p.str("type").is_some_and(|t| t.eq_ignore_ascii_case("raw")) {
-            return;
-        }
+        // The random raw variant (0x6b9490 -> 0x6bc350, any kingdom) walks
+        // the building_observer (0xacad98 +0x38): raw match, then the zone
+        // (null or eZone::Inside), then 0x6bbc40, which adds the
+        // spawner_extender (0x6b9a50) and draws [O, REA assembly: the
+        // decompiler drops the call at 0x6bc603 as unreachable].
         let zone = self.zone(p, "zone");
         let mut ids = self.targets(p, subject);
         // eZone::Inside in 0x6b9aa0, 0x6b9b70, 0x6ba6a0 and the random
@@ -583,7 +586,16 @@ impl MissionWorld for Adapter<'_> {
                 }
                 let k = p.str("kingdom").and_then(|k| self.kingdom(&k));
                 let is = |r: &str| raws.iter().any(|x| x.eq_ignore_ascii_case(r));
-                let n = w.ents.values().filter(|e| e.alive && (k.is_none() || e.kingdom == k) && is(&e.def.name)).count();
+                // The buildings come from the building_observer walk
+                // 0x538110 (called with 1): one under its first
+                // construction (in_build, no upgrade, 0x544400) is left out
+                // [O, REA assembly 0x53825c..0x53828a].
+                let n = w
+                    .ents
+                    .values()
+                    .filter(|e| e.alive && (k.is_none() || e.kingdom == k) && is(&e.def.name))
+                    .filter(|e| e.kind != Kind::Building || counts_as_built(e.in_build, e.upgrade.unwrap_or(0), true))
+                    .count();
                 let queued = w.ents.values().filter(|b| b.alive && (k.is_none() || b.kingdom == k)).flat_map(|b| b.hire.iter()).filter(|o| is(&o.name)).count();
                 (n + queued) as f64 == want
             }
@@ -591,7 +603,7 @@ impl MissionWorld for Adapter<'_> {
             // some matching entity has at least `level` [O].
             "check level" => {
                 let want = p.num("level").unwrap_or(1.0);
-                self.targets(p, _subject).iter().filter_map(|id| w.ents.get(id)).any(|e| e.alive && e.level as f64 >= want)
+                self.targets(p, _subject).iter().filter_map(|id| w.ents.get(id)).any(|e| e.level as f64 >= want)
             }
             // SC_CheckAITaskType{All,Any}Tag (0x6f8a30 / 0x6f8b00, count
             // 0x6f8eb0): the tagged entities (in the zone) running the task;
@@ -650,7 +662,7 @@ impl MissionWorld for Adapter<'_> {
                 self.targets(p, _subject)
                     .iter()
                     .filter_map(|id| w.ents.get(id))
-                    .any(|e| e.alive && e.kind == Kind::Building && e.kingdom == Some(k) && (w.invented_at(e.id, inv) || w.invented_at(e.id, &inv.replace(' ', "_"))))
+                    .any(|e| e.kind == Kind::Building && e.kingdom == Some(k) && (w.invented_at(e.id, inv) || w.invented_at(e.id, &inv.replace(' ', "_"))))
             }
             // SC_PalyerSpellCasted (0x703f00..0x704180): the last spell cast
             // (event 0x6ddd29) is this one; never reset [O].
@@ -757,10 +769,17 @@ impl MissionWorld for Adapter<'_> {
                     self.w.events.push(super::Event::Gold { kingdom: ki, amount: gold });
                 }
             }
+            // SC_ChangeFraction (0x697e20 per entity) [O]: only an entity
+            // with an EntityNationality extender (index 0x40fcf0, whose
+            // getter 0x40fdf0 logs "with out nationality") is set
+            // (0x65c980). The tag, raw and script variants (0x697fa0,
+            // 0x698140, 0x698300) first look New_kingdom up in the
+            // kingdoms list (0x654bb0): a name no kingdom has, or an empty
+            // one, logs "can not find kingdom" and changes nothing.
             "change fraction" => {
                 let Some(k) = p.str("new_kingdom").and_then(|k| self.kingdom(&k)) else { return true };
                 for id in self.targets_zoned(p, subject) {
-                    if let Some(e) = self.w.ents.get_mut(&id) {
+                    if let Some(e) = self.w.ents.get_mut(&id).filter(|e| e.def.nationality) {
                         e.kingdom = Some(k);
                         self.w.events.push(super::Event::KingdomChanged { id, kingdom: k });
                     }
@@ -976,7 +995,8 @@ impl MissionWorld for Adapter<'_> {
             }
             // SC_FogOfWar (zones 0x6915c0, tag 0x6910c0): open the zones (their
             // circle) or each tagged entity's visor disc for the kingdom and
-            // its allies, for good (OpenZone 0x59c920) [O].
+            // its allies, for good (OpenZone 0x59c920); the tag walk skips an
+            // entity whose health extender says dead (0x43b6e0) [O].
             "fog of war" => {
                 let Some(k) = p.str("kingdom").and_then(|k| self.kingdom(&k)) else { return true };
                 let ty = p.str("type").unwrap_or_default().to_ascii_lowercase();
@@ -985,6 +1005,7 @@ impl MissionWorld for Adapter<'_> {
                         .tagged(&p.str("tag").unwrap_or_default())
                         .into_iter()
                         .filter_map(|id| self.w.ents.get(&id))
+                        .filter(|e| e.alive)
                         .filter_map(|e| e.visor.filter(|v| !v.disabled).map(|v| (e.pos, v.radius)))
                         .collect();
                     for (at, r) in discs {
@@ -1007,7 +1028,7 @@ impl MissionWorld for Adapter<'_> {
                 let ty = p.str("type").unwrap_or_default().to_ascii_lowercase();
                 let entity = if ty == "raw" {
                     let raws = p.list("entities");
-                    self.w.ents.values().find(|e| e.alive && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r))).map(|e| e.id)
+                    self.w.ents.values().find(|e| raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r))).map(|e| e.id)
                 } else {
                     self.targets(p, subject).into_iter().next()
                 };
@@ -1228,7 +1249,7 @@ mod tests {
     /// Set spawn prog (0x6b9b70 / 0x6ba6a0, 0x689dd0, 0x68a340): only the
     /// targets inside `Zone`, both lists set (a missing one emptied), old
     /// executors dropped; the random variant keeps a side with no list
-    /// (by tag, 0x6bc0f0); by raw it sets nothing (0x6bc350).
+    /// (by tag 0x6bc0f0, by raw 0x6bc350 -> 0x6bbc40).
     #[test]
     fn install_set_spawn_prog_sets_both_lists_in_the_zone() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -1256,8 +1277,11 @@ mod tests {
         let rnd = m2_game::mission::Props(vec![s("type", "raw"), s("raw", "logovo_wolf"), s("zone", "zb"), s("global_prog", "a b c")]);
         let draws = w.rng;
         super::Adapter { w: &mut w }.set_spawn_prog(&rnd, None, true);
-        assert_eq!(names(&w, lairs[1]), ("old_local".into(), "old_global".into()));
-        assert_eq!(w.rng, draws, "the random raw variant draws nothing");
+        let (l, g) = names(&w, lairs[1]);
+        assert_eq!(l, "old_local");
+        assert!(["a", "b", "c"].contains(&g.as_str()), "{g}");
+        assert_ne!(w.rng, draws, "the random raw variant draws");
+        assert_eq!(names(&w, lairs[0]), ("wolves".into(), String::new()));
         w.ents.get_mut(&lairs[1]).unwrap().tags.push("probe_lair".into());
         let rnd = m2_game::mission::Props(vec![s("type", "tag"), s("tag", "probe_lair"), s("zone", "zb"), s("global_prog", "a b c")]);
         super::Adapter { w: &mut w }.set_spawn_prog(&rnd, None, true);
@@ -1294,6 +1318,30 @@ mod tests {
         };
         assert_eq!(super::Adapter { w: &mut w }.term(&term("building upgrade"), None), Some(true));
         assert_eq!(super::Adapter { w: &mut w }.term(&term("building exist"), None), Some(false));
+    }
+
+    /// The raw counter (0x706bf0 -> 0x538110 with 1) leaves out a building
+    /// under its first construction.
+    #[test]
+    fn install_raw_counter_skips_a_first_construction() {
+        use m2_game::mission::run::MissionWorld;
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = crate::world::World::load(std::sync::Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let cid = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap().id;
+        let s = |k: &str, v: &str| (k.to_owned(), Some(m2_sdl::Value::Str(v.to_owned())));
+        let term = m2_game::mission::Term {
+            name: "counter".into(),
+            props: m2_game::mission::Props(vec![s("type", "raw"), s("raw", "castle"), s("kingdom", "player"), s("count", "1")]),
+            inverse: false,
+            uid: 0,
+        };
+        assert_eq!(super::Adapter { w: &mut w }.term(&term, None), Some(true));
+        let e = w.ents.get_mut(&cid).unwrap();
+        e.in_build = true;
+        e.upgrade = Some(0);
+        assert_eq!(super::Adapter { w: &mut w }.term(&term, None), Some(false));
+        w.ents.get_mut(&cid).unwrap().upgrade = Some(1);
+        assert_eq!(super::Adapter { w: &mut w }.term(&term, None), Some(true));
     }
 
     /// Attack entity by tag (0x6d8a30, 0x682ff0) and both Protect entity
@@ -1427,6 +1475,38 @@ mod tests {
         w.kill(rat, None);
         let t1 = m2_game::mission::Term { props: m2_game::mission::Props(vec![s("tag", "probe_cnt"), s("operation", "=="), s("value", "1")]), ..t };
         assert_eq!(super::Adapter { w: &mut w }.term(&t1, None), Some(true));
+    }
+
+    #[test]
+    fn install_change_fraction_needs_a_nationality_and_takes_the_dead() {
+        use m2_game::mission::run::MissionWorld;
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = crate::world::World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        // EntityNationality: units and buildings have it, a banner not.
+        assert!(w.defs.get(&vfs, "beast_rat").unwrap().nationality);
+        assert!(w.defs.get(&vfs, "castle").unwrap().nationality);
+        assert!(!w.defs.get(&vfs, "banner01").unwrap().nationality);
+        let k = w.player.unwrap();
+        let cpos = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap().pos;
+        let p = (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
+            let a = a as f32 * std::f32::consts::TAU / 16.0;
+            m2_sim::loco::V2::new(cpos.x + 20.0 + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+        }).find(|q| w.walkable(*q)).unwrap();
+        let foe = w.kingdoms.find("monsters").or_else(|| (0..8).find(|x| Some(*x) != w.player)).unwrap();
+        let rat = w.spawn_unit_at("beast_rat", p, Some(foe), None).unwrap();
+        w.kill(rat, None);
+        let s = |k: &str, v: &str| (k.to_owned(), Some(m2_sdl::Value::Str(v.to_owned())));
+        let act = |props| m2_game::mission::Action { name: "change fraction".into(), props: m2_game::mission::Props(props), args: Vec::new() };
+        // The raw walk takes the corpse too.
+        assert!(super::Adapter { w: &mut w }.action(&act(vec![s("type", "raw"), s("entities", "beast_rat"), s("new_kingdom", "player")]), None));
+        assert_eq!(w.ents[&rat].kingdom, Some(k));
+        // A name no kingdom has, an empty one or none changes nothing.
+        for mut props in [vec![s("new_kingdom", "nobody")], vec![s("new_kingdom", "")], vec![]] {
+            props.extend([s("type", "raw"), s("entities", "beast_rat")]);
+            assert!(super::Adapter { w: &mut w }.action(&act(props), None));
+            assert_eq!(w.ents[&rat].kingdom, Some(k));
+        }
     }
 
     #[test]

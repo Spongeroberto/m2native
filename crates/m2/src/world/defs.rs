@@ -220,6 +220,9 @@ pub struct DefData {
     /// visible/contact abilities and the pose at the first call are not
     /// modelled]. `eZone::Inside` (0x100dc450) tests this circle.
     pub zone_radius: f32,
+    /// The def has an `EntityNationality` extender (the kingdom; Change
+    /// fraction 0x697e20 sets only entities with one, index 0x40fcf0) [O].
+    pub nationality: bool,
     /// `{xform scale S}` of the def (1 without one). The entity's world
     /// matrix carries it (eEntity::LoadIt, scene.dll 0x10002730, entity+0x60),
     /// so `obstacles` and `door` above are already multiplied by it.
@@ -1040,6 +1043,7 @@ impl Defs {
             missile_points,
             chest_point,
             zone_radius,
+            nationality: def.component("EntityNationality").is_some(),
             radius,
             scale,
             fog: m2_render::fog::FogDef::load(vfs, Some(&path)),

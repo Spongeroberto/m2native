@@ -734,8 +734,8 @@ impl World {
     /// 0x41c110.
     pub(super) fn randomize_zones(&mut self) {
         let Some(pk) = self.player else { return };
-        // 0x63ea50: the first castle of the kingdom in the EntityNationality
-        // registry (static info 0xacad98, list +0x38..+0x3c, in the order
+        // 0x63ea50: the first castle of the kingdom in the building_observer
+        // (static info 0xacad98, list +0x38..+0x3c, in the order
         // entities registered) [O], which is load order [R obs-40308]:
         // `load_order`, then any spawned since by id [I].
         let is_castle = |e: &&super::Ent| e.alive && e.kingdom == Some(pk) && e.has_class("castle");

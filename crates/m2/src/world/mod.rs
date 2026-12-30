@@ -754,7 +754,8 @@ pub struct World {
     /// randomizer never moves (0x41b6d0's list at manager +0x44).
     pub rnd_prohibited: Vec<String>,
     /// The map's kept entities in the order they loaded (the order they
-    /// joined the EntityNationality registry 0xacad98) [R obs-40308]. Not
+    /// joined the building_observer 0xacad98, which the building extender
+    /// joins as it is placed, 0x41b1c0 -> 0x547850) [R obs-40308]. Not
     /// saved: only the level start's randomizer reads it.
     pub load_order: Vec<Id>,
     /// `prohibited_buildings_zones` polygons (world space).
