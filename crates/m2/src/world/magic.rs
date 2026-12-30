@@ -194,10 +194,39 @@ impl World {
         s.invention.as_ref().is_none_or(|i| self.invented(k, i)) && s.building_count.as_ref().is_none_or(|(b, n)| self.owned(k, b).filter(|e| !e.in_build).count() as i32 >= *n)
     }
 
-    /// The spells of the magic panel: known ones with an invention (the
-    /// regalia and the scenario spells come from elsewhere [I]).
+    /// The spells of the magic panel: the kingdom's SpellBook in its order
+    /// (0x5bf3c0 passes kingdom +0x20 to the fill 0x5beeb0), rows for the
+    /// spells with an `icon` that are not `special` (those go to 0x5bdd10)
+    /// [O]; still known as [`World::spell_known`] has it [I].
     pub fn spell_list(&self, k: usize) -> Vec<&Spell> {
-        self.spells.spells.iter().filter(|s| s.invention.is_some() && self.spell_known(k, s)).collect()
+        self.spell_book(k).iter().filter_map(|n| self.spells.get(n)).filter(|s| !s.icon.is_empty() && !s.special && self.spell_known(k, s)).collect()
+    }
+
+    /// Event 0x6ad10c (a building of `k` gone: death notify 0xc, 0x542db0)
+    /// -> 0x654d10 -> 0x4dd5f0 [O, REA kai-decomp / rest-b]: each spell of
+    /// the researched part of the book stays when the table has no such
+    /// spell or it has no invention, or when 0x4dcdc0 finds a building
+    /// keeping it: the invention's DB record (0x4793c0 over
+    /// inventions.graphml) names the building (+0x20), and 0x4dcc10 wants a
+    /// building of that raw, not removed (+0xb4 bit 8) and without the
+    /// Building's +0x4c (set by the death notify), whose laboratory has it
+    /// invented (IsInvented 0x644570). An invention the DB lacks drops the
+    /// spell. No kingdom test: any kingdom's building keeps it. A
+    /// cleric's magic_ressurect (DB building guild_priest) goes at the
+    /// first building loss [R run r62-23120].
+    pub fn prune_spell_book(&mut self, k: usize) {
+        let Some(book) = self.spell_books.get(&k) else { return };
+        let keep: Vec<String> = book
+            .iter()
+            .filter(|n| {
+                let Some(inv) = self.spells.get(n).and_then(|s| s.invention.clone()) else { return true };
+                let Some(i) = self.invention_db.find(&inv) else { return false };
+                let raw = &self.invention_db.items[i].building;
+                self.ents.values().any(|b| b.alive && b.kind == super::Kind::Building && b.def.name.eq_ignore_ascii_case(raw) && self.invented_at(b.id, &inv))
+            })
+            .cloned()
+            .collect();
+        self.spell_books.insert(k, keep);
     }
 
     /// The kingdom's SpellBook (kingdom +0x20, StackArray<tag,50>) that the
@@ -228,9 +257,9 @@ impl World {
                 v.push(r.clone());
             }
         }
-        for s in self.spells.spells.iter().filter(|s| s.invention.as_ref().is_some_and(|i| self.invented(k, i))) {
-            if !v.iter().any(|x| x.eq_ignore_ascii_case(&s.name)) {
-                v.push(s.name.clone());
+        for s in self.spell_books.get(&k).into_iter().flatten() {
+            if !v.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+                v.push(s.clone());
             }
         }
         v
@@ -337,7 +366,7 @@ impl World {
         if k >= self.kingdoms.list.len() {
             return Err(CastError::NoSpell);
         }
-        if !self.spell_known(k, &s) {
+        if !self.spell_known(k, &s) || s.invention.is_some() && !self.spell_book(k).iter().any(|n| n.eq_ignore_ascii_case(name)) {
             return Err(CastError::NotKnown);
         }
         let now_s = self.now_s();

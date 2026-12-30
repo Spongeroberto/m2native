@@ -5727,12 +5727,12 @@ fn install_treasury_row_steps_xrnd_std_in_every_mode() {
     let mut v45 = headless.state().expect("save");
     assert_eq!(v45[0] as u32, super::save::STATE_VERSION);
     v45[0] = 45;
-    // Drop the day and the 47 and 48 trailers after it (no fights,
+    // Drop the day and the 47, 48 and 49 trailers after it (no fights,
     // swings, freed healths, pieces, death animations, subset switches,
-    // UnitDeath phases or tick residue here: one empty-collection byte
+    // UnitDeath phases, tick residue or spell books here: one empty-collection byte
     // each).
     let day = postcard::to_allocvec(&headless.treasury_row_day).unwrap().len();
-    v45.truncate(v45.len() - day - 11);
+    v45.truncate(v45.len() - day - 12);
     assert_eq!(World::restore(vfs, 0.0, &v45).expect("load v45").treasury_row_day, 0);
 }
 
@@ -6599,3 +6599,30 @@ fn install_perk_ticks_leave_their_residue() {
     assert_eq!(b.ents[&hero].fighter.perks.residue, (dps, def));
 }
 
+/// The SpellBook [O 0x4dd4a0 / 0x4dd5f0, R run r62-23120]: a cleric's
+/// research adds magic_heal and then magic_ressurect, in that order; the
+/// loss of another building drops magic_ressurect (its DB building is
+/// guild_priest) and keeps magic_heal (guild_cleric, invented there); a
+/// save keeps the book.
+#[test]
+fn install_spell_book_drops_spells_no_building_keeps() {
+    let Some(mut w) = single_01(5) else { return };
+    let k = w.player.unwrap();
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let cleric = w.spawn_building_at("guild_cleric", V2::new(c.x + 30.0, c.y), V2::new(1.0, 0.0), Some(k)).unwrap();
+    let mage = w.spawn_building_at("guild_mage", V2::new(c.x - 30.0, c.y), V2::new(1.0, 0.0), Some(k)).unwrap();
+    w.invent_at(cleric, "magic_heal");
+    w.invent_at(cleric, "magic_ressurect");
+    let names = |w: &World| w.spell_list(k).iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&w), ["magic_heal", "magic_ressurect"]);
+    let bytes = w.state().unwrap();
+    let mut r = single_01(5).unwrap();
+    r.apply_state(&bytes).unwrap();
+    assert_eq!(r.spell_books, w.spell_books);
+    w.kill(mage, None);
+    assert_eq!(names(&w), ["magic_heal"]);
+    assert_eq!(w.cast(k, "magic_ressurect", c, None), Err(super::magic::CastError::NotKnown));
+    // The cleric's own loss drops magic_heal too.
+    w.kill(cleric, None);
+    assert!(names(&w).is_empty());
+}

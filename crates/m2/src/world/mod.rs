@@ -790,6 +790,13 @@ pub struct World {
     /// invention counts only for the building that researched it
     /// (IsInvented 0x644570 -> 0x641f70 on that lab) [O].
     pub lab_inventions: BTreeMap<Id, Vec<String>>,
+    /// The researched part of each kingdom's SpellBook (kingdom +0x20) in
+    /// the order the spells came in: the research event (0x6ad168 ->
+    /// 0x654d10 -> 0x4dd4a0) adds every table spell of the invention, a
+    /// building's removal (0x6ad10c -> 0x4dd5f0) drops the ones no
+    /// building of the invention's own DB building keeps
+    /// ([`World::prune_spell_book`]). Saved from STATE_VERSION 49.
+    pub spell_books: BTreeMap<usize, Vec<String>>,
     /// Global hero allure factors (`/set/ai_hero_allure_factors.set`).
     pub hero_factors: m2_game::targets::allure::HeroAllureFactors,
     /// Global monster allure factors (`/set/ai_hero_monster_allure_factors.set`).
@@ -1560,6 +1567,7 @@ impl World {
             flags: Vec::new(),
             inventions: BTreeMap::new(),
             lab_inventions: BTreeMap::new(),
+            spell_books: BTreeMap::new(),
             hero_factors,
             monster_factors,
             target_set,
@@ -3070,6 +3078,45 @@ impl World {
         }
     }
 
+    /// `xEntity::Delete(e, 0)` (scene.dll 0x1005d260) [O]: the entity is
+    /// marked deleting (+0xb4 bit 15), event 0x32e7 and notify 0xc go out,
+    /// and it leaves the scene; no health change, so no death task, corpse,
+    /// ruin, death prize or kill (the script atoms Delete entity 0x6d66c0 /
+    /// 0x6d64a0 call it) [O]. What the port's notify-0xc listeners do: the
+    /// party slot, loot or casting registration and guild list (as a death,
+    /// `heroes_death`), the flags' hero lists, the building it is in; a
+    /// building's obstacles leave the path network, its occupants come out
+    /// and its owner's SpellBook is pruned (0x542db0, notify 0xc) [I: the
+    /// order of these listeners is not read].
+    pub fn delete_entity(&mut self, id: Id) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let building = e.kind == Kind::Building;
+        let kingdom = e.kingdom;
+        if e.alive {
+            self.heroes_death(id);
+        }
+        ai::leave(self, id);
+        quest::remove_hero(self, id);
+        if building {
+            let obs = self.ents.get_mut(&id).map(|e| std::mem::take(&mut e.obstacles)).unwrap_or_default();
+            self.nav.remove(&obs);
+            let inside: Vec<Id> = self.ents.values().filter(|u| u.inside == Some(id)).map(|u| u.id).collect();
+            for u in inside {
+                ai::leave(self, u);
+            }
+        }
+        self.ents.remove(&id);
+        self.fades.remove(&id);
+        self.poses.remove(&id);
+        self.death_poses.remove(&id);
+        if building {
+            if let Some(k) = kingdom {
+                self.prune_spell_book(k);
+            }
+        }
+        self.events.push(Event::Died(id));
+    }
+
     /// Kill an entity (health reached 0).
     pub fn kill(&mut self, id: Id, killer: Option<Id>) {
         let now = self.now();
@@ -3107,6 +3154,14 @@ impl World {
         let obs = std::mem::take(&mut e.obstacles);
         self.events.push(Event::Died(id));
         self.events.push(Event::Killed { victim: id, killer });
+        // Building death notify 0xc (0x542db0) sets the Building's +0x4c
+        // and raises 0x6ad10c: the owner's SpellBook is pruned (0x654d10
+        // -> 0x4dd5f0) [O].
+        if building {
+            if let Some(k) = self.ents.get(&id).and_then(|e| e.kingdom) {
+                self.prune_spell_book(k);
+            }
+        }
         // Prize 0x43a220 (after the inventory drop): an attack flag with
         // entries pays instead (0x5984e0, `flag_target_died`), else the
         // death prize below.

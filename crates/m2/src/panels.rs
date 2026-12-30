@@ -379,7 +379,10 @@ impl Panels {
         // (0x8a1c8c), a failed one none (an empty string, 0x751e50), the
         // castle under attack `#PalaceSiege_Adviser_ask` [R run 35128], a
         // lord `#LordCame_Adviser_ask`, a hero's death `#Death_iorSound_ask`,
-        // the treasury its drawn line. Research and gold are left out [I].
+        // the treasury its drawn line, a finished research
+        // `#ResearchComp_Adviser_ask` [R run r62-23120: magic_heal,
+        // magic_ressurect, sell_artefact_of_regeneration], a destroyed
+        // building none [R r62]. Gold is left out [I].
         let advisor = match ev {
             Event::Built(id) => w.ents.get(id).map(|x| match x.upgrade {
                 Some(u) if u > 0 && x.has_class("castle") => "#UpPalace_Adviser_ask",
@@ -390,6 +393,7 @@ impl Panels {
             Event::Quest { state: Some(true), .. } => Some("#QuestComp_Adviser_text1"),
             Event::Hit { .. } => Some("#PalaceSiege_Adviser_ask"),
             Event::LordCame(_) => Some("#LordCame_Adviser_ask"),
+            Event::Invented { .. } => Some("#ResearchComp_Adviser_ask"),
             Event::TreasuryLow { advisor, .. } => Some(*advisor),
             // A hero's death row [R run 35128 and r60-40840].
             Event::Died(id) if w.ents.get(id).is_some_and(|x| x.kind == Kind::Unit) => Some("#Death_iorSound_ask"),
@@ -1368,6 +1372,15 @@ mod tests {
         let var = |r: &ListItem, k: &str| r.vars.iter().find(|v| v.0 == k).map(|v| v.1.clone());
         assert_eq!(var(&m[0], "obj_icon"), Some(Value::Str(menu_icon(&menus, "market", &inv))));
         assert_eq!(var(&m[0], "obj_text"), Some(Value::Str(String::new())));
+        // [R run r62-23120, record_guitree.js "card-market4"]: a market
+        // that researched sell_artefact_of_regeneration shows one goods row
+        // `IMG_SELL_ARTEFACT_OF_REGENERATION` on its Goods page.
+        let market2 = w.spawn_building_at("market", m2_sim::loco::V2::new(at.x - 20.0, at.y + 10.0), m2_sim::loco::V2::new(0.0, 1.0), Some(k)).unwrap();
+        w.invent_at(market2, "sell_artefact_of_regeneration");
+        p.menus = std::sync::Arc::new(menus);
+        p.card = Some((market2, Tab::Merchandise));
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        assert_eq!(rows(&win, "merchandise_LIST"), [("IMG_SELL_ARTEFACT_OF_REGENERATION".to_owned(), String::new())]);
     }
 
     #[test]
@@ -1556,6 +1569,18 @@ mod tests {
         assert_eq!((row.image.as_deref(), row.target), (Some("IMG_SELL_SWORDS_1"), Some(smithy)));
         p.log_event(&gui, &w, &Event::Invented { name: "magic_call_to_arms".into(), building: guild });
         assert_eq!(p.log.last().unwrap().image.as_deref(), Some("IMG_ORDER_CALL_TO_ARMS"));
+        // [R run r62-23120, record_bldrows.js on 0x5ccca0]: the cleric's
+        // heal and resurrection and the market's artefact, each with
+        // `#ResearchComp_Adviser_ask`; magic_ressurect has no menu entry,
+        // so `IMG_<invention>` as written.
+        let cleric = w.spawn_building_at("guild_cleric", m2_sim::loco::V2::new(at.x + 20.0, at.y + 20.0), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        let market = w.spawn_building_at("market", m2_sim::loco::V2::new(at.x - 20.0, at.y + 20.0), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        for (b, inv, img) in [(cleric, "magic_heal", "IMG_MAGIC_HOLY_HEAL"), (cleric, "magic_ressurect", "IMG_magic_ressurect"), (market, "sell_artefact_of_regeneration", "IMG_SELL_ARTEFACT_OF_REGENERATION")] {
+            p.log_event(&gui, &w, &Event::Invented { name: inv.into(), building: b });
+            let row = p.log.last().unwrap();
+            assert_eq!((row.text.as_str(), row.image.as_deref()), (format!("{}<block>{}</block>", gui.loc.resolve("#ui_Log_research"), entity_name(&gui, inv)).as_str(), Some(img)));
+            assert_eq!(p.voices.last().map(String::as_str), Some("#ResearchComp_Adviser_ask"));
+        }
         // The smithy's build and upgrade rows show the building's image,
         // IMG_smithy, with it in focus [R run r15-42292, record_guitree.js
         // on EVENT_LOG_LIST item0 `event_image`].
