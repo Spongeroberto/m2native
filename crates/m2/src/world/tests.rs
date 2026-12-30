@@ -4195,6 +4195,163 @@ fn install_house_put_down_in_play_flattens_as_the_game_13() {
     assert_eq!(land_diffs(&w, &format!("{REC}60s-dest.bin")), Some((0, 0, 0)));
 }
 
+/// The av2f map-13 recording (`record_terrain13.js`, `record_flatten.js`,
+/// `record_finder.js`, `record_loadsteps.js`, `record_land.js`): its
+/// directory under oracle-recordings, its pid, and the seed of its load
+/// (the first 'b quant' line's synced state taken back by its counter).
+fn av2f() -> Option<(std::path::PathBuf, String, u32)> {
+    let root = std::path::Path::new("D:/m2native/target/oracle-recordings");
+    let dir = std::fs::read_dir(root).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("av2f-")))?;
+    let pid = dir.file_name()?.to_str()?.trim_start_matches("av2f-").to_string();
+    let lines = av2f_lines(&dir, &pid, "loadsteps")?;
+    let num = |v: &serde_json::Value| v.as_str().map_or_else(|| v.as_u64().unwrap(), |s| s.parse().unwrap());
+    let b = lines.iter().find(|v| v["ev"] == "b" && v["at"] == "quant")?;
+    let (c, mut s) = (num(&b["c"]) as u32, num(&b["s"]) as u32);
+    // The inverse of the LCG's multiplier (mod 2^32).
+    let a: u32 = 0x7FF8_A3ED;
+    let mut inv: u32 = a;
+    for _ in 0..5 {
+        inv = inv.wrapping_mul(2u32.wrapping_sub(a.wrapping_mul(inv)));
+    }
+    for _ in 0..c {
+        s = s.wrapping_sub(0x2AA0_1D31).wrapping_mul(inv);
+    }
+    Some((dir, pid, s))
+}
+
+fn av2f_lines(dir: &std::path::Path, pid: &str, kind: &str) -> Option<Vec<serde_json::Value>> {
+    let text = std::fs::read_to_string(dir.join(format!("m2oracle-{pid}-{kind}.jsonl"))).ok()?;
+    Some(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+}
+
+/// A network's terrain regions (owned obstacles, flag 8) as (index, bbox bits).
+fn owned_regions(net: &m2_sim::pnet::Network) -> Vec<(usize, [u32; 4])> {
+    net.obstacles.iter().enumerate().filter(|(_, o)| o.flags & 8 != 0 && !o.verts.is_empty()).map(|(i, o)| (i, o.bbox.map(f32::to_bits))).collect()
+}
+
+/// Row 109, a landscape change in play against the game [R av2f,
+/// `record_terrain13.js`]: the city's first house put down at the game's
+/// spot (its flatten from 0x546e00), then each network's landscape queue
+/// (0x100fa1c0: the box, the owned regions before, the removals 0x100f7c80
+/// and the inserts 0x100f96f0) against the port's `Terrain::relandscape`
+/// on the main network and its shadows: regions before, after, free list.
+#[test]
+fn install_house_relandscape_matches_the_game_av2f() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Some((dir, pid, seed)) = av2f() else { return };
+    let (Some(flat), Some(ter)) = (av2f_lines(&dir, &pid, "flatten"), av2f_lines(&dir, &pid, "terrain13")) else { return };
+    let bits = |v: &serde_json::Value| -> Vec<u32> { v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect() };
+    let fl = |v: &serde_json::Value| -> Vec<f32> { v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect() };
+    // The city's first building put down (0x546e00 -> 0x54e8b0) and its box.
+    let k = flat.iter().position(|v| v["ev"] == "flatten" && v["ret"] == "0x5470d9").expect("no city flatten");
+    let house = &flat[k];
+    let (name, pos, m) = (house["name"].as_str().unwrap().to_string(), fl(&house["pos"]), fl(&house["m"]));
+    let gbox: Vec<u32> = flat[k..].iter().find(|v| v["ev"] == "update").map(|v| fl(&v["box"]).iter().map(|f| f.to_bits()).collect()).unwrap();
+    // The game's first queue runs after the city's spawn, one per network.
+    let tc = ter.iter().find(|v| v["ev"] == "city" && v["skip"] == 0).expect("no city spawn")["t"].as_i64().unwrap();
+    let mut runs: Vec<(Vec<(usize, [u32; 4])>, Vec<(usize, [u32; 4])>, Vec<u32>)> = Vec::new();
+    let mut i = ter.iter().position(|v| v["ev"] == "tq" && v["t"].as_i64().unwrap() >= tc).expect("no queue after the spawn");
+    while i < ter.len() && ter[i]["ev"] == "tq" {
+        let q = &ter[i];
+        let boxes: Vec<Vec<u32>> = q["boxes"].as_array().unwrap().iter().map(bits).collect();
+        assert_eq!(boxes, vec![gbox.clone()], "the queued box is the flatten's");
+        let reg = |o: &serde_json::Value| (o[0].as_u64().unwrap() as usize, <[u32; 4]>::try_from(bits(&o[2])).unwrap());
+        let before: Vec<(usize, [u32; 4])> = q["obs"].as_array().unwrap().iter().map(reg).collect();
+        let mut after = before.clone();
+        i += 1;
+        while i < ter.len() && ter[i]["ev"] != "tdone" {
+            let e = &ter[i];
+            if e["ev"] == "trm" {
+                let x = e["index"].as_u64().unwrap() as usize;
+                after.retain(|r| r.0 != x);
+            } else if e["ev"] == "tins" && e["index"].as_i64().unwrap() >= 0 {
+                after.push((e["index"].as_u64().unwrap() as usize, <[u32; 4]>::try_from(bits(&e["bbox"])).unwrap()));
+            }
+            i += 1;
+        }
+        after.sort();
+        let free = bits(&ter[i]["free"]);
+        runs.push((before, after, free));
+        i += 1;
+        // The next network's queue follows only if it is the same change.
+        while i < ter.len() && ter[i]["ev"] != "tq" && ter[i]["ev"] != "city" {
+            i += 1;
+        }
+        if i >= ter.len() || ter[i]["ev"] != "tq" || ter[i]["boxes"].as_array().unwrap().iter().map(bits).collect::<Vec<_>>() != vec![gbox.clone()] {
+            break;
+        }
+    }
+    let vfs = Arc::new(vfs);
+    let d13 = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, d13).unwrap();
+    let mut w = World::load(vfs, d13, water, seed).unwrap();
+    w.quant(TICK_MS);
+    let nets = |w: &World| -> Vec<m2_sim::pnet::Network> {
+        let mut v = vec![w.nav.net.clone().unwrap()];
+        v.extend(w.nav.shadow.iter().map(|s| s.net.clone()));
+        v
+    };
+    let pick = |w: &World| -> Vec<Option<usize>> { nets(w).iter().map(|n| runs.iter().position(|r| r.0 == owned_regions(n))).collect() };
+    let which = pick(&w);
+    eprintln!("networks {} game queues {} port net -> game queue {which:?}", nets(&w).len(), runs.len());
+    assert!(which.iter().all(Option::is_some), "the regions before differ");
+    let kgd = w.player;
+    w.spawn_building_at(&name, m2_sim::loco::V2::new(pos[0], pos[1]), m2_sim::loco::V2::new(m[0], m[1]), kgd).unwrap();
+    for (n, g) in nets(&w).iter().zip(&which) {
+        let r = &runs[g.unwrap()];
+        let mut port = owned_regions(n);
+        port.sort();
+        let lost: Vec<_> = r.1.iter().filter(|x| !port.contains(x)).collect();
+        let extra: Vec<_> = port.iter().filter(|x| !r.1.contains(x)).collect();
+        eprintln!("queue {}: game {} port {} missing {lost:?} extra {extra:?}", g.unwrap(), r.1.len(), port.len());
+        assert_eq!((port.clone(), n.obstacle_free.clone()), (r.1.clone(), r.2.clone()));
+    }
+}
+
+/// Row 105/119, the city's place tests on map 13 [R av2f,
+/// `record_finder.js`]: the request that delivered the city's first house
+/// (its delivery at the flatten's spot), each of its recorded place tests
+/// answered by the port's world (`SpawnAdapter::probe_fits` and
+/// `probe_allowed` for that building at the request's turn) against the
+/// game's 0x5420a0 answer. The port's world is the load's, so buildings
+/// put down before the request are missing [I].
+#[test]
+fn install_city_place_tests_match_the_game_av2f() {
+    use m2_game::buildings::spawn::PlaceWorld;
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Some((dir, pid, seed)) = av2f() else { return };
+    let (Some(flat), Some(fin)) = (av2f_lines(&dir, &pid, "flatten"), av2f_lines(&dir, &pid, "finder")) else { return };
+    let fl = |v: &serde_json::Value| -> Vec<f32> { v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect() };
+    let fb = |v: &serde_json::Value| -> Vec<f32> { v.as_array().unwrap().iter().map(|x| f32::from_bits(x.as_u64().unwrap() as u32)).collect() };
+    let house = flat.iter().find(|v| v["ev"] == "flatten" && v["ret"] == "0x5470d9").expect("no city flatten");
+    let (name, pos) = (house["name"].as_str().unwrap().to_string(), fl(&house["pos"]));
+    let del = fin.iter().find(|v| v["ev"] == "deliver" && { let p = fb(&v["pos"]); (p[0] - pos[0]).abs() < 0.01 && (p[1] - pos[1]).abs() < 0.01 }).expect("no delivery at the house");
+    let req = del["req"].clone();
+    let rq = fin.iter().find(|v| v["ev"] == "req" && v["req"] == req).expect("no request");
+    let turn = m2_game::buildings::spawn::finder::fixed_turn_angle(f32::from_bits(rq["turn"].as_u64().unwrap() as u32));
+    let fits: Vec<&serde_json::Value> = fin.iter().filter(|v| v["ev"] == "fits" && v["req"] == req).collect();
+    let vfs = Arc::new(vfs);
+    let d13 = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, d13).unwrap();
+    let mut w = World::load(vfs, d13, water, seed).unwrap();
+    w.quant(TICK_MS);
+    let kgd = super::spawn::kid(w.player);
+    let mut a = super::spawn::SpawnAdapter { w: &mut w };
+    let probe = a.probe_create(&name).unwrap();
+    let mut differ = Vec::new();
+    for f in &fits {
+        let p = fb(&f["pos"]);
+        let z = a.land_altitude([p[0], p[1]]);
+        let port = a.probe_fits(probe, [p[0], p[1], z], kgd) && a.probe_allowed(&name, [p[0], p[1], z], turn, kgd);
+        let game = f["fit"].as_u64().map_or_else(|| f["fit"].as_bool().unwrap(), |x| x != 0);
+        if port != game {
+            differ.push((p[0], p[1], game, port));
+        }
+    }
+    eprintln!("{name} at {pos:?}: {} place tests, {} differ: {:?}", fits.len(), differ.len(), &differ[..differ.len().min(20)]);
+    assert!(differ.is_empty());
+}
+
 /// A building put down during play has its model's obb2 zone areas in the
 /// scene storage from the start of its construction, through its matrix
 /// (`World::placed_obb_areas`), and loses them when it is gone [O].
