@@ -1796,6 +1796,7 @@ name = "m2-sim"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "libm",
  "serde",
  "serde_json",
 ]
