@@ -4234,7 +4234,8 @@ fn owned_regions(net: &m2_sim::pnet::Network) -> Vec<(usize, [u32; 4])> {
 /// spot (its flatten from 0x546e00), then each network's landscape queue
 /// (0x100fa1c0: the box, the owned regions before, the removals 0x100f7c80
 /// and the inserts 0x100f96f0) against the port's `Terrain::relandscape`
-/// on the main network and its shadows: regions before, after, free list.
+/// on the main network and its shadows: regions before, after, and what
+/// the change added to the free list.
 #[test]
 fn install_house_relandscape_matches_the_game_av2f() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -4245,7 +4246,10 @@ fn install_house_relandscape_matches_the_game_av2f() {
     // The city's first building put down (0x546e00 -> 0x54e8b0) and its box.
     let k = flat.iter().position(|v| v["ev"] == "flatten" && v["ret"] == "0x5470d9").expect("no city flatten");
     let house = &flat[k];
-    let (name, pos, m) = (house["name"].as_str().unwrap().to_string(), fl(&house["pos"]), fl(&house["m"]));
+    // The flatten's owner is the "m2dummy" the spawn makes; the building
+    // is the city's peasant_house1 (its flattening there gives the game's
+    // 60 s map, asserted below).
+    let (name, pos, m) = ("peasant_house1".to_string(), fl(&house["pos"]), fl(&house["m"]));
     let gbox: Vec<u32> = flat[k..].iter().find(|v| v["ev"] == "update").map(|v| fl(&v["box"]).iter().map(|f| f.to_bits()).collect()).unwrap();
     // The game's first queue runs after the city's spawn, one per network.
     let tc = ter.iter().find(|v| v["ev"] == "city" && v["skip"] == 0).expect("no city spawn")["t"].as_i64().unwrap();
@@ -4270,7 +4274,10 @@ fn install_house_relandscape_matches_the_game_av2f() {
             i += 1;
         }
         after.sort();
-        let free = bits(&ter[i]["free"]);
+        // What the queue added to the free list (the list itself also
+        // holds earlier removals of other obstacles).
+        let f0 = bits(&q["free"]);
+        let free: Vec<u32> = bits(&ter[i]["free"]).into_iter().skip(f0.len()).collect();
         runs.push((before, after, free));
         i += 1;
         // The next network's queue follows only if it is the same change.
@@ -4294,17 +4301,23 @@ fn install_house_relandscape_matches_the_game_av2f() {
     let pick = |w: &World| -> Vec<Option<usize>> { nets(w).iter().map(|n| runs.iter().position(|r| r.0 == owned_regions(n))).collect() };
     let which = pick(&w);
     eprintln!("networks {} game queues {} port net -> game queue {which:?}", nets(&w).len(), runs.len());
-    assert!(which.iter().all(Option::is_some), "the regions before differ");
+    // Only the networks queried after the change ran their queue; each of
+    // those the game ran has a port network with the same regions before.
+    assert!((0..runs.len()).all(|r| which.contains(&Some(r))), "the regions before differ");
+    let free0: Vec<usize> = nets(&w).iter().map(|n| n.obstacle_free.len()).collect();
     let kgd = w.player;
     w.spawn_building_at(&name, m2_sim::loco::V2::new(pos[0], pos[1]), m2_sim::loco::V2::new(m[0], m[1]), kgd).unwrap();
-    for (n, g) in nets(&w).iter().zip(&which) {
-        let r = &runs[g.unwrap()];
+    let land = dir.join(format!("m2oracle-{pid}-land-60s-dest.bin"));
+    assert_eq!(land_diffs(&w, land.to_str().unwrap()), Some((0, 0, 0)));
+    for ((n, g), f0) in nets(&w).iter().zip(&which).zip(free0) {
+        let Some(g) = g else { continue };
+        let r = &runs[*g];
         let mut port = owned_regions(n);
         port.sort();
         let lost: Vec<_> = r.1.iter().filter(|x| !port.contains(x)).collect();
         let extra: Vec<_> = port.iter().filter(|x| !r.1.contains(x)).collect();
-        eprintln!("queue {}: game {} port {} missing {lost:?} extra {extra:?}", g.unwrap(), r.1.len(), port.len());
-        assert_eq!((port.clone(), n.obstacle_free.clone()), (r.1.clone(), r.2.clone()));
+        eprintln!("queue {g}: game {} port {} missing {lost:?} extra {extra:?}", r.1.len(), port.len());
+        assert_eq!((port.clone(), n.obstacle_free[f0..].to_vec()), (r.1.clone(), r.2.clone()));
     }
 }
 
@@ -4324,7 +4337,7 @@ fn install_city_place_tests_match_the_game_av2f() {
     let fl = |v: &serde_json::Value| -> Vec<f32> { v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect() };
     let fb = |v: &serde_json::Value| -> Vec<f32> { v.as_array().unwrap().iter().map(|x| f32::from_bits(x.as_u64().unwrap() as u32)).collect() };
     let house = flat.iter().find(|v| v["ev"] == "flatten" && v["ret"] == "0x5470d9").expect("no city flatten");
-    let (name, pos) = (house["name"].as_str().unwrap().to_string(), fl(&house["pos"]));
+    let (name, pos) = ("peasant_house1".to_string(), fl(&house["pos"]));
     let del = fin.iter().find(|v| v["ev"] == "deliver" && { let p = fb(&v["pos"]); (p[0] - pos[0]).abs() < 0.01 && (p[1] - pos[1]).abs() < 0.01 }).expect("no delivery at the house");
     let req = del["req"].clone();
     let rq = fin.iter().find(|v| v["ev"] == "req" && v["req"] == req).expect("no request");
@@ -6867,3 +6880,4 @@ fn install_spell_book_drops_spells_no_building_keeps() {
     w.kill(cleric, None);
     assert!(names(&w).is_empty());
 }
+
