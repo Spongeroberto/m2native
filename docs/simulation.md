@@ -647,6 +647,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
 - **Slope level** (`BuildNormals` 0x100b41f0):
   - Least-squares plane over 9 samples at ±3 cells (Cramer; fails if `|det| < 1e-5`).
   - `level = clamp(trunc(acos(nz) * 10.1859), 0, 15)`, i.e. 5.625° per level.
+  - Precision (FPU at 53 bits): each sample's dz = f32((0.01f·h − 0.01f·h₀) · (1/cell)), the products and difference kept in the register; the normal's `b² + a² + 1`, its square root, `nz = 1/root` and the acos stay in the register, and only `acos · 10.1859` is stored as f32 before the truncation [O, REA assembly 0x100b4476..0x100b453d]. Rounding those to f32 put 2 single_01 samples a level high [R obs-29344].
 - No navigation data ships; the network is built at load from the heightmap and obstacle zones.
 
 ### 3.3 Obstacles [O]
