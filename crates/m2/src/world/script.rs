@@ -132,7 +132,10 @@ impl Adapter<'_> {
     }
 
     /// The entities an action's `type` names: tag, zone, raw (def), script
-    /// (the `entity.for_each` subject). Dead ones too: the atoms' walks
+    /// (the `entity.for_each` subject). A raw name matches the def exactly:
+    /// every raw filter of the atoms compares xRaw::eId (RawId ==, e.g.
+    /// 0x699770, 0x6d4be0, 0x6d73a0, 0x6db390, 0x6bd520, 0x6eea00), none
+    /// reads EntityClasses, though the `_class` atoms are named so [O]. Dead ones too: the atoms' walks
     /// (GetEntitiesByTag, the unit_observer 0xb41cfc, the building_observer
     /// 0xacad98) never ask the health extender; of the action atoms only
     /// Fog of war (0x6910c0, 0x690eb0, 0x6921b0) and Cast spell (0x6de8d0)
@@ -158,13 +161,13 @@ impl Adapter<'_> {
                 self.w
                     .ents
                     .values()
-                    .filter(|e| ok_k(e) && ent_in_zone(e, z) && (raws.is_empty() || raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))))
+                    .filter(|e| ok_k(e) && ent_in_zone(e, z) && (raws.is_empty() || raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r))))
                     .map(|e| e.id)
                     .collect()
             }
             "raw" | "class" | "name" => {
                 let raws: Vec<String> = p.list("raw").into_iter().chain(p.list("entities")).chain(p.list("units")).chain(p.list("unit")).collect();
-                self.w.ents.values().filter(|e| ok_k(e) && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))).map(|e| e.id).collect()
+                self.w.ents.values().filter(|e| ok_k(e) && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r))).map(|e| e.id).collect()
             }
             _ => match p.str("tag") {
                 Some(t) if !t.is_empty() => self.tagged(&t),
@@ -298,7 +301,7 @@ impl Adapter<'_> {
         self.w
             .ents
             .values()
-            .filter(|e| e.alive && has_tag(e, &tag) && (raws.is_empty() || raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))))
+            .filter(|e| e.alive && has_tag(e, &tag) && (raws.is_empty() || raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r))))
             .map(|e| e.id)
             .collect()
     }
@@ -321,7 +324,7 @@ impl Adapter<'_> {
         let mut targets: Vec<Id> = if ty == "raw" {
             let k = p.str("attacking_kingdom").and_then(|k| self.kingdom(&k));
             let raws = p.list("attacking_raw");
-            self.w.ents.values().filter(|e| ai::attackable(e) && (k.is_none() || e.kingdom == k) && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))).map(|e| e.id).collect()
+            self.w.ents.values().filter(|e| ai::attackable(e) && (k.is_none() || e.kingdom == k) && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r))).map(|e| e.id).collect()
         } else {
             self.tagged_raw(p, "attacking_tag", "attacking_raw").into_iter().filter(|t| self.w.ents.get(t).is_some_and(ai::attackable)).collect()
         };
@@ -355,7 +358,7 @@ impl Adapter<'_> {
         let protected: Vec<Id> = if ty == "raw" {
             let k = p.str("protected_kingdom").and_then(|k| self.kingdom(&k));
             let raws = p.list("protected_raw");
-            self.w.ents.values().filter(|e| e.alive && (k.is_none() || e.kingdom == k) && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))).map(|e| e.id).collect()
+            self.w.ents.values().filter(|e| e.alive && (k.is_none() || e.kingdom == k) && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r))).map(|e| e.id).collect()
         } else {
             self.tagged(&p.str("protected_tag").unwrap_or_default()).into_iter().filter(|t| self.w.ents.get(t).is_some_and(|e| e.alive)).collect()
         };
@@ -523,7 +526,7 @@ impl MissionWorld for Adapter<'_> {
                     .ents
                     .values()
                     .filter(|e| e.kind == Kind::Building && e.alive && e.kingdom.is_some() && (kingdom.is_none() || e.kingdom == kingdom))
-                    .filter(|e| b.is_empty() || e.def.name.eq_ignore_ascii_case(&b) || e.has_class(&b))
+                    .filter(|e| b.is_empty() || e.def.name.eq_ignore_ascii_case(&b))
                     // Building exist (0x6eea00) intersects the zone's area
                     // with the building's position (Vec2) [O]; Building
                     // upgrade (sc_building_upgrade_tag 0x6ed7d0 -> 0x6ec790,
@@ -1329,6 +1332,28 @@ mod tests {
         };
         assert_eq!(super::Adapter { w: &mut w }.term(&term("building upgrade"), None), Some(true));
         assert_eq!(super::Adapter { w: &mut w }.term(&term("building exist"), None), Some(false));
+    }
+
+    /// A raw name matches the def only, not a def with that class:
+    /// hero_mage_caravan has the class `caravan`, but `raw caravan` takes
+    /// only the caravan (RawId ==, 0x6d73a0 / 0x699770).
+    #[test]
+    fn install_raw_names_match_the_def_not_its_class() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = crate::world::World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        assert!(w.defs.get(&vfs, "hero_mage_caravan").unwrap().has_class("caravan"));
+        let cpos = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap().pos;
+        let free: Vec<m2_sim::loco::V2> = (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
+            let a = a as f32 * std::f32::consts::TAU / 16.0;
+            m2_sim::loco::V2::new(cpos.x + 20.0 + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+        }).filter(|q| w.walkable(*q)).take(2).collect();
+        let caravan = w.spawn_unit_at("caravan", free[0], w.player, None).unwrap();
+        let mage = w.spawn_unit_at("hero_mage_caravan", free[1], w.player, None).unwrap();
+        let s = |k: &str, v: &str| (k.to_owned(), Some(m2_sdl::Value::Str(v.to_owned())));
+        let props = m2_game::mission::Props(vec![s("type", "raw"), s("entities", "caravan")]);
+        let got = super::Adapter { w: &mut w }.targets(&props, None);
+        assert!(got.contains(&caravan) && !got.contains(&mage), "{got:?}");
     }
 
     /// The raw counter (0x706bf0 -> 0x538110 with 1) leaves out a building
