@@ -939,6 +939,20 @@ function special(cmd) {
     }
     return 'bldhp: ' + r.join(', ');
   }
+  // `herogold NAME AMOUNT [I]`: GiveMoney (0x718280, thiscall on the Unit
+  // extender, f32 amount on the stack) as the randomizable chest pays a
+  // hero (0x414dc0: "... get N gold from randomizible chest"); the Unit
+  // extender is 0x429480(entity) ("Cannot find 'Unit' extender") [O, REA
+  // decompile-all]. Prints the unit's money before and after through its
+  // personal card (+0x44) when it has one [I: the card's money read].
+  if ((m = /^herogold\s+(\S+)\s+([\d.]+)(?:\s+(\d+))?$/.exec(cmd))) {
+    const e = living(m[1])[parseInt(m[3] || '0', 10)]; if (!e) return 'herogold: no ' + m[1];
+    const unit = new NativeFunction(ptr(0x429480), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(e);
+    if (unit.isNull()) return 'herogold: no Unit extender';
+    const cards = [unit.add(0x44).readPointer(), unit.add(0x48).readPointer()].map((c) => c.toString());
+    new NativeFunction(ptr(0x718280), 'uint32', ['pointer', 'float'], 'thiscall', { exceptions: 'propagate' })(unit, parseFloat(m[2]));
+    return 'herogold ' + nameOf(e) + ' +' + m[2] + ' cards ' + cards.join(',');
+  }
   if ((m = /^exp\s+(\S+)\s+([\d.]+)$/.exec(cmd))) {
     const r = [];
     for (const e of living(m[1])) { const l = ext(e, LEVEL); if (l.isNull()) continue; addExp(l, parseFloat(m[2])); r.push(nameOf(e) + ' lvl ' + l.add(0x1c).readS32()); }

@@ -6933,3 +6933,101 @@ fn install_spell_book_drops_spells_no_building_keeps() {
     assert!(names(&w).is_empty());
 }
 
+
+/// single_01's `visit_mage` (launched and won by a player unit in
+/// `near_mage`, -85.19 145.19 r 30): its reaction spawns a hero_mage
+/// tagged super_mage at `mage_spawn` for the player, gives the tagged
+/// mage_guild to the player (`Change fraction`, 0x697fa0 over
+/// GetEntitiesByTag), raises the mage by 10000 experience and, after two
+/// delays and a camera, opens the fog around the tagged `Ogre_cave`
+/// entities that have a visor (`Fog of war` tag form) [O]. The port's
+/// order and quants, for the planned run (spawnat hero_warrior there).
+#[test]
+fn install_single_01_visit_mage_reaction() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+    for _ in 0..(5_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    let k = w.player.unwrap();
+    let guild = w.ents.values().find(|e| super::script::has_tag(e, "mage_guild")).map(|e| e.id).expect("the mage guild");
+    assert_ne!(w.ents[&guild].kingdom, Some(k), "not the player's before");
+    let caves: Vec<(V2, f32)> = w.ents.values().filter(|e| e.alive && super::script::has_tag(e, "ogre_cave")).filter_map(|e| e.visor.filter(|v| !v.disabled).map(|v| (e.pos, v.radius))).collect();
+    assert!(!caves.is_empty(), "tagged caves with a visor");
+    let fogged = |w: &World, p: V2| w.fog.as_ref().is_none_or(|f| f.fogged(k, p.x, p.y));
+    assert!(caves.iter().all(|(p, _)| fogged(&w, *p)), "the caves are under the fog before");
+    let t0 = w.now();
+    w.spawn_unit_at("hero_warrior", V2::new(-85.19, 145.19), Some(k), None).unwrap();
+    let (mut won, mut mage, mut fog) = (None, None, None);
+    for _ in 0..(30_000 / TICK_MS) {
+        // The run's exec.js `okbox` closes the message box.
+        w.command(&Command::CloseMessage);
+        w.quant(TICK_MS);
+        let t = w.now() - t0;
+        if won.is_none() && w.mission.quest_state("visit_mage") == Some(m2_game::mission::QuestState::Victory) {
+            won = Some(t);
+        }
+        if mage.is_none() {
+            if let Some(e) = w.ents.values().find(|e| e.alive && super::script::has_tag(e, "super_mage")) {
+                mage = Some((t, e.id, e.pos));
+            }
+        }
+        if fog.is_none() && caves.iter().all(|(p, _)| !fogged(&w, *p)) {
+            fog = Some(t);
+        }
+    }
+    let won = won.expect("visit_mage won");
+    let (spawned, mage, at) = mage.expect("the super mage");
+    assert_eq!(spawned, won, "spawned by the victory reaction");
+    let m = &w.ents[&mage];
+    assert_eq!((m.def.name.as_str(), m.kingdom), ("hero_mage", Some(k)));
+    assert!((at.x + 93.82).hypot(at.y - 134.48) < 3.5, "at mage_spawn: {at:?}");
+    assert_eq!(w.ents[&guild].kingdom, Some(k), "the guild is the player's");
+    let fog = fog.unwrap_or_else(|| panic!("the caves opened: {:?} cinematic {:?}", caves.iter().map(|(p, r)| (p, r, fogged(&w, *p))).collect::<Vec<_>>(), w.script.cinematic.is_some()));
+    // Two `delay 2` and the camera trajectory between them.
+    assert!(fog >= won + 4_000, "the fog opens after the delays: won {won}, fog {fog}");
+    eprintln!("visit_mage won {won} ms after the spawn, caves opened at {fog}");
+}
+
+/// single_03's autofog circles c1..c4 (-85.24 103.22 r 12.01, -77.64
+/// 86.98 r 17.58, -62.65 92.00 r 18.42, -48.37 97.67 r 15.13) touch in a
+/// chain: a player unit in c1 opens all four in one tick (AutofogZones
+/// 0x533730, one closed zone a call round robin; 0x534560 the touching
+/// set) [O]. The port's quant count to the tick that finds it, for the
+/// planned run (spawnat hero_warrior at c1's centre).
+#[test]
+fn install_single_03_autofog_opens_the_touching_chain() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/single_missions/single_03", 0.0, 1).unwrap();
+    for _ in 0..(5_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    let chain = ["c1", "c2", "c3", "c4"];
+    let zones = w.script.autofog.clone();
+    let zone = |n: &str| zones.iter().find(|(z, _)| z == n).map(|(_, z)| *z);
+    let z1 = zone("c1").expect("autofog c1");
+    assert!((z1.center.x + 85.24).abs() < 0.01 && (z1.center.y - 103.22).abs() < 0.01 && (z1.radius - 12.01).abs() < 0.01);
+    assert!(chain.iter().all(|c| w.script.autofog_closed.iter().any(|x| x == c)), "the chain is closed: {:?}", w.script.autofog_closed);
+    let closed = w.script.autofog_closed.len();
+    let k = w.player.unwrap();
+    let t0 = w.now();
+    w.spawn_unit_at("hero_warrior", z1.center, Some(k), None).unwrap();
+    let mut opened = None;
+    for q in 1..=(closed + 2) {
+        w.quant(TICK_MS);
+        let left: Vec<&str> = chain.iter().copied().filter(|c| w.script.autofog_closed.iter().any(|x| x == c)).collect();
+        if left.len() < chain.len() {
+            assert!(left.is_empty(), "the whole chain in one tick, left {left:?}");
+            opened = Some((q, w.now() - t0));
+            break;
+        }
+    }
+    let (q, t) = opened.expect("the chain opened");
+    assert!(q <= closed + 1, "within one round of the {closed} closed zones: {q}");
+    let f = w.fog.as_ref().unwrap();
+    for c in chain {
+        let z = zone(c).unwrap();
+        assert!(!f.fogged(k, z.center.x, z.center.y), "{c} explored");
+    }
+    eprintln!("autofog chain opened {t} ms ({q} quants) after the spawn, {closed} closed zones before");
+}
