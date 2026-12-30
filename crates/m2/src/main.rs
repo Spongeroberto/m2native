@@ -1119,6 +1119,21 @@ fn display_gamma(s: &options::Settings) -> m2_render::gamma::Gamma {
     m2_render::gamma::Gamma::new(s.float("video/gamma", 1.0), 1.0, 1.0)
 }
 
+/// The whole milliseconds since `frame_at`, at most a second, moving it on by
+/// them. The rest of a millisecond counts for the next frame. A deviation
+/// from the exe on purpose: it drops the rest (0x403660), so its time runs
+/// slower the higher the frame rate, and the menu movie stood still where
+/// frames took less than a millisecond.
+fn frame_ms(frame_at: &mut std::time::Instant, now: std::time::Instant) -> u32 {
+    let ms = now.duration_since(*frame_at).as_millis();
+    if ms > 1000 {
+        *frame_at = now;
+        return 1000;
+    }
+    *frame_at += std::time::Duration::from_millis(ms as u64);
+    ms as u32
+}
+
 /// Present mode for `video/screen/vertical_sync`. The options window only
 /// lets the box be changed in full screen (exe 0x60f3c0 enables
 /// `ToggleVsinc_CHECKBOX` when `ToggleWindowed_CHECKBOX` is off); a window
@@ -2049,9 +2064,12 @@ impl App {
                 self.frame_at = std::time::Instant::now();
             }
         }
-        let now = std::time::Instant::now();
-        let ms = now.duration_since(self.frame_at).as_millis().min(1000) as u32;
-        self.frame_at = now;
+        // A frame lasts at least a millisecond, the clocks' unit: without
+        // vertical sync a menu can draw faster than that.
+        if let Some(rest) = std::time::Duration::from_millis(1).checked_sub(self.frame_at.elapsed()) {
+            std::thread::sleep(rest);
+        }
+        let ms = frame_ms(&mut self.frame_at, std::time::Instant::now());
         // Interface show/hide fades run on the shown frames' time (shots
         // never advance it, so their fades complete at once).
         self.gui.advance(ms);
@@ -2565,5 +2583,30 @@ mod aa_tests {
         assert_eq!(m2_render::gpu::supported_samples(3, &[4]), 1);
         assert_eq!(m2_render::gpu::supported_samples(16, &[2, 4, 8, 16]), 16);
         assert_eq!(super::antialiasing_samples(""), 1);
+    }
+}
+
+#[cfg(test)]
+mod frame_time_tests {
+    use std::time::{Duration, Instant};
+
+    /// Frames add up to the time that passed at any frame rate; a long stall
+    /// counts as one second.
+    #[test]
+    fn frame_times_add_up() {
+        for us in [300u64, 700, 1500, 6944, 16_667, 50_000] {
+            let start = Instant::now();
+            let (mut at, mut now, mut sum) = (start, start, 0u64);
+            while now - start < Duration::from_secs(5) {
+                now += Duration::from_micros(us);
+                sum += super::frame_ms(&mut at, now) as u64;
+            }
+            assert_eq!(sum as u128, (now - start).as_millis(), "{us} us frames");
+        }
+        let start = Instant::now();
+        let mut at = start;
+        let late = start + Duration::from_secs(9);
+        assert_eq!(super::frame_ms(&mut at, late), 1000);
+        assert_eq!(super::frame_ms(&mut at, late), 0);
     }
 }
