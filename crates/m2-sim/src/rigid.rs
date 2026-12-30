@@ -7,8 +7,10 @@
 //! so register values are f64 here and every `fstp dword` is a round to f32
 //! (`st`). The additions keep the listing's order, which is not always the
 //! decompiler's: three-term sums are written as the listing adds them.
-//! `fsin`/`fcos`/`f2xm1`/`acos` are taken from Rust's f64 functions [I]:
-//! within an f64 ulp of the x87, which rarely changes an f32 result.
+//! `fsin`/`fcos`/`f2xm1`/`acos` come from the pure-Rust `libm` crate, never
+//! std (whose platform libm differs between systems and would break
+//! lockstep) [I]: within an f64 ulp of the x87, which rarely changes an f32
+//! result. `sqrt` is IEEE correctly rounded everywhere.
 //!
 //! Not here yet: contacts (`SimulateBody` 0x10075eb0's ground points, the
 //! contact list and its solver 0x10078fd0), which reach the body only through
@@ -108,7 +110,7 @@ pub fn quat_normalize(q: &mut [f32; 4]) {
         return;
     }
     let s = ((f(q[2]) * f(q[2]) + f(q[3]) * f(q[3])) + f(q[1]) * f(q[1])) + f(q[0]) * f(q[0]);
-    let inv = 1.0 / s.sqrt();
+    let inv = 1.0 / libm::sqrt(s);
     for c in q.iter_mut() {
         *c = st(f(*c) * inv);
     }
@@ -134,8 +136,8 @@ pub fn quat_step(w: &[f32; 3], q: &mut [f32; 4], dt: f32) {
         return;
     }
     let a = f(dt) * len * 0.5;
-    let k = a.sin() / len;
-    let d = [st(a.cos()), st(f(w[0]) * k), st(k * f(w[1])), st(k * f(w[2]))];
+    let k = libm::sin(a) / len;
+    let d = [st(libm::cos(a)), st(f(w[0]) * k), st(k * f(w[1])), st(k * f(w[2]))];
     *q = quat_mul(&d, q);
 }
 
@@ -215,8 +217,8 @@ impl Body {
         let dtx = f(dt);
         let damp = |tau: f32| {
             let x = (-1.0 / f(tau)) * dtx * std::f64::consts::LOG2_E;
-            let n = x.round_ties_even();
-            let e = (x - n).exp2() * n.exp2();
+            let n = libm::rint(x);
+            let e = libm::exp2(x - n) * libm::exp2(n);
             (1.0 - e) * (-1.0 / dtx)
         };
         if 0.0 < self.ang_damp {
@@ -391,7 +393,7 @@ impl Body {
         let v = self.vel.map(f);
         let s = (v[0] * v[0] + v[2] * v[2]) + v[1] * v[1];
         if 62500.0 < s {
-            let k = 250.0 / s.sqrt();
+            let k = 250.0 / libm::sqrt(s);
             self.vel = [st(v[0] * k), st(v[1] * k), st(k * v[2])];
         }
         self.dirty = true;
@@ -399,7 +401,7 @@ impl Body {
         let lim = (0.25 / f(dt)) * f(6.2831855f32);
         let s = (w[0] * w[0] + w[2] * w[2]) + w[1] * w[1];
         if lim * lim < s {
-            let k = lim / s.sqrt();
+            let k = lim / libm::sqrt(s);
             self.ang = [st(w[0] * k), st(w[1] * k), st(k * w[2])];
         }
         self.rk4(dt, false);
@@ -421,7 +423,7 @@ impl Body {
         let angle = |k: usize| {
             let dot = st((f(o[k + 1]) * f(m[k + 1]) + f(o[k + 2]) * f(m[k + 2])) + f(o[k]) * f(m[k]));
             let c = if dot < -1.0 { -1.0 } else if 1.0 < dot { 1.0 } else { dot };
-            f(c).acos()
+            libm::acos(f(c))
         };
         let a0 = st(angle(0) * f(self.rest_w[0]));
         let a1 = st(angle(3) * f(self.rest_w[1]));
@@ -585,5 +587,39 @@ mod tests {
         b.rk4(0.0, true);
         b.reload_forces();
         assert!((b.force[1] - 1.0).abs() < 1e-6 && b.force[0].abs() < 1e-6, "{:?}", b.force);
+    }
+
+    /// Bit patterns from the libm-based functions, the same on every system
+    /// (std's sin/cos/exp/acos are the platform's and may differ).
+    fn fixed_bits() -> Vec<u32> {
+        let mut q = [1.0f32, 0.0, 0.0, 0.0];
+        quat_step(&[0.3, -1.7, 2.9], &mut q, 0.05);
+        quat_step(&[0.3, -1.7, 2.9], &mut q, 0.05);
+        let mut b = cube();
+        b.lin_damp = 0.7;
+        b.ang_damp = 0.9;
+        b.gravity = [0.0, -9.8, 0.0];
+        b.vel = [1.25, 3.5, -0.75];
+        b.ang = [0.4, 1.1, -2.3];
+        for _ in 0..25 {
+            b.integrate(0.05);
+        }
+        let mut v: Vec<u32> = q.iter().map(|x| x.to_bits()).collect();
+        v.extend(b.pos.iter().chain(&b.quat).chain(&b.vel).chain(&b.ang).chain(&b.rest_m).map(|x| x.to_bits()));
+        v.push(b.stable as u32);
+        v
+    }
+
+    #[test]
+    fn fixed_bit_patterns() {
+        let got = fixed_bits();
+        let want: &[u32] = &[
+            0x3f7c5d25, 0x3c749868, 0xbdad4149, 0x3e13c6bf, 0x3f3ead5a, 0xc019b78c, 0xbee4d006,
+            0x3f2266ef, 0x3e42bf5b, 0x3e4dda4b, 0xbf38c705, 0x3e646b76, 0xc0a05bfa, 0xbe090d49,
+            0x3d5f0d50, 0x3dd2005b, 0xbf2a5288, 0xbdbad13d, 0xbf5832d4, 0xbf07169d, 0x3f7eeda6,
+            0xbda4c93d, 0xbd31a3b5, 0xbbbf1f95, 0xbf07891c, 0x3f592c25, 0x3f3bb8a0, 0xc009e3c6,
+            0xbee143f3, 0x00000000,
+        ];
+        assert_eq!(got, want, "{:#x?}", got);
     }
 }
