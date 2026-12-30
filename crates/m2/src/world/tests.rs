@@ -5902,6 +5902,58 @@ fn install_death_starts_at_the_victims_fsm_quant() {
     }
 }
 
+/// The corpse's box [R fight13-38644, undead_skeleton 0x4dc04048]: after
+/// `pose_from_death` the box is the death clip's last frame (122213 ms),
+/// and the tombstone's grave volume (UnitDeath phase 6, 0x553730 →
+/// 0x552d10) raises its top to (0.5 + 0.4) x 1.4 at 123871. In play the
+/// corpse's zone timer keeps remaking its box, which stays in the storage.
+#[test]
+fn install_corpse_box_takes_the_grave_volume_fight13() {
+    let game_pose = [-1.677f32, -0.383, -0.5, 0.664, 1.614, 0.813];
+    let game_grave = [-1.677f32, -0.383, -0.5, 0.664, 1.614, 1.26];
+    let Some(mut w) = single_01(5) else { return };
+    let vfs = w.vfs.clone();
+    let m = w.defs.get(&vfs, "undead_skeleton").unwrap().pose.clone().unwrap();
+    let ci = m.clip_index("death").unwrap();
+    let last = m.clip(ci, m.clips[ci].last);
+    let near = |b: [f32; 6], g: [f32; 6]| (0..6).all(|k| (b[k] - g[k]).abs() < 0.01);
+    assert!(near(m.local_box(&last), game_pose), "{:?}", m.local_box(&last));
+    assert!(near(m.local_box_with(&last, true), game_grave), "{:?}", m.local_box_with(&last, true));
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let foe = enemy_kingdom(&w, k);
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let (hp, sp) = (near_spot(&w, c, 20.0), near_spot(&w, c, 22.0));
+    let _hero = w.spawn_unit_at("hero_warrior", hp, Some(k), None).unwrap();
+    let skel = w.spawn_unit_at("undead_skeleton", sp, Some(foe), None).unwrap();
+    w.ents.get_mut(&skel).unwrap().hp = 1.0;
+    for _ in 0..(30_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if !w.ents[&skel].alive {
+            break;
+        }
+    }
+    assert!(!w.ents[&skel].alive, "the skeleton dies");
+    let mut boxes = std::collections::BTreeSet::new();
+    let (mut pose_box, mut grave_box) = (None, None);
+    for _ in 0..(20_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        let Some(ph) = w.death_phase(skel) else { break };
+        let Some(b) = w.poses.get(&skel).and_then(|p| p.local) else { continue };
+        boxes.insert(b.map(|x| (x * 1000.0) as i32));
+        if ph == 2 {
+            pose_box = Some(b);
+        }
+        if ph == 6 || ph == 4 {
+            grave_box = Some(b);
+        }
+    }
+    assert!(boxes.len() > 5, "the dying skeleton's box follows its pose: {}", boxes.len());
+    assert!(pose_box.is_some_and(|b| near(b, game_pose)), "{pose_box:?}");
+    assert!(grave_box.is_some_and(|b| near(b, game_grave)), "{grave_box:?}");
+}
+
 /// The panic path's legs [R av2e-30656, hero_warrior 0x395e85d8]: its
 /// walk in `move_default` ends at 128660 ms as its subset switches to
 /// "panic"; the new walk arms at 128725 (0x4203d0 asks then and at 128788),

@@ -382,9 +382,38 @@ impl PoseModel {
     /// The model-space box (min x, y, z, max x, y, z) of the posed volumes'
     /// boundary points, the def scale applied (ConstructBoundary).
     pub fn local_box(&self, p: &Pose) -> [f32; 6] {
+        self.local_box_with(p, false)
+    }
+
+    /// `local_box`, with the grave's volume when `grave`: the tombstone's
+    /// spawn (UnitDeath 0x553730 → 0x552d10 with CL 1) adds the entity a
+    /// box volume of size (0.8, 0.3, 0.8) at (0, 0, 0.5) on its root bone
+    /// (`VolumeAdd`; eBox ctor with 0x3f4ccccd / 0x3e99999a; the local
+    /// position +0x74..+0x7c) [O]. The root bone is the entity's matrix
+    /// with the model's scale, so in the entity's frame the volume is only
+    /// scaled; the box's half extents are half its size [R fight13-38644:
+    /// the skeleton 0x4dc04048's rebuild at 123871 ms lists the volume on
+    /// its root bone (rows x1.4) and its box's top rises from 0.813 to
+    /// 1.26 = (0.5 + 0.4) x 1.4]. `ConstructBoundary` (scene 0x100978f0)
+    /// takes every volume (GetBoundaryPoints 0x10091ce0 with VA_NONE), so
+    /// the selection bits 0x552d10 sets do not matter here [O].
+    pub fn local_box_with(&self, p: &Pose, grave: bool) -> [f32; 6] {
         let world = self.world(p);
         let k = Matrix34 { rows: [[self.scale, 0.0, 0.0], [0.0, self.scale, 0.0], [0.0, 0.0, self.scale]], pos: [0.0; 3] };
         let mut b = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
+        if grave {
+            let local = Matrix34 { rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], pos: [0.0, 0.0, 0.5] };
+            let frame = local.then(&k);
+            let h = GRAVE_SIZE.map(|s| s * 0.5);
+            for i in 0..8 {
+                let q = [if i & 1 == 0 { -h[0] } else { h[0] }, if i & 2 == 0 { -h[1] } else { h[1] }, if i & 4 == 0 { -h[2] } else { h[2] }];
+                let w = frame.transform(q);
+                for j in 0..3 {
+                    b[j] = b[j].min(w[j]);
+                    b[j + 3] = b[j + 3].max(w[j]);
+                }
+            }
+        }
         for (bone, local, pts) in &self.volumes {
             let bw = bone.and_then(|i| world.get(i).copied()).unwrap_or(Matrix34::IDENTITY);
             let frame = local.then(&bw).then(&k);
@@ -399,6 +428,9 @@ impl PoseModel {
         b
     }
 }
+
+/// The grave volume's box size (0x552d10's eBox).
+pub const GRAVE_SIZE: [f32; 3] = [0.8, 0.3, 0.8];
 
 /// Blend two poses (0x1001bd30).
 pub fn blend(a: &Pose, b: &Pose, w: f32) -> Pose {
