@@ -235,9 +235,17 @@ impl Mission {
         }
     }
 
-    /// One game quant at game time `now` (ms): checks triggers and quests when
-    /// their 0.25 s period is due, then runs the threads.
+    /// One game quant at game time `now` (ms): runs the threads, then checks
+    /// triggers and quests when their 0.25 s period is due. The game runs
+    /// the trigger system's and Game::QuestThreads' eInstance::Checkup before
+    /// eTriggers::Quant and the quest poll 0x6675b0 in every quant, and a
+    /// trigger turning on steps its new thread at once inside eTrigger::On
+    /// (as `start` does) [R run r67-33128, 14_ratking: 2,996 quants].
     pub fn quant(&mut self, w: &mut dyn MissionWorld, now: i64) {
+        if self.ended.is_some() {
+            return;
+        }
+        self.run_threads(w, now);
         if self.ended.is_some() {
             return;
         }
@@ -246,7 +254,6 @@ impl Mission {
             self.poll_triggers(w, now);
             self.poll_quests(w, now);
         }
-        self.run_threads(w, now);
     }
 
     fn poll_triggers(&mut self, w: &mut dyn MissionWorld, now: i64) {

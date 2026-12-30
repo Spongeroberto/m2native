@@ -516,7 +516,9 @@ fn thread_paths_inside_if_and_while() {
     assert_eq!(m2.thread_paths().last().unwrap().1, Some(vec![2, 0]));
     w2.set.clear();
     run(&mut m2, &mut w2, 1_000, 1_500);
-    assert!(w2.log.ends_with(&["d".to_string(), "e".to_string()]), "{:?}", w2.log);
+    // The resumed thread runs before the trigger poll starts "t" again
+    // (threads before triggers, as the game's quant).
+    assert!(w2.log.starts_with(&["d".to_string(), "e".to_string()]), "{:?}", w2.log);
 }
 
 /// A thread inside an `entity.for_each` body reports its path and its
@@ -565,4 +567,26 @@ fn random_term_draws_zero_to_max_with_value_on_the_left() {
     w.draws = vec![2, 5, 1, 3];
     m.quant(&mut w, 0);
     assert_eq!(w.log, ["a", "b", "c"]);
+}
+
+/// Threads run before the trigger poll in a quant, and a trigger that turns
+/// on steps its actions at once [R run r67-33128: the trigger system's and
+/// QuestThreads' Checkup come before eTriggers::Quant, and the thread runner
+/// runs inside eTrigger::On]: a flag set when a delay ends is seen by the
+/// poll of that same quant.
+#[test]
+fn threads_run_before_the_trigger_poll() {
+    let src = r##"{"helper/triggers"
+        {"start" {condition {"Mission start"}} {actions {"delay" 1} {"Set" {properties {name go}}}}}
+        {"later" {condition {"Flag" {properties {name go}}}} {actions {"Log" {properties {text on}}} {"delay" 1} {"Log" {properties {text after}}}}}
+    }"##;
+    let (mut m, mut w) = (Mission::new(script(src)), Flags::default());
+    run(&mut m, &mut w, 0, 950);
+    assert!(w.log.is_empty());
+    // At 1000 ms the delay ends and sets `go` before the poll, which then
+    // turns `later` on and logs at once.
+    m.quant(&mut w, 1000);
+    assert_eq!(w.log, ["on"]);
+    run(&mut m, &mut w, 1050, 2000);
+    assert_eq!(w.log, ["on", "after"]);
 }
