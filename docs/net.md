@@ -305,6 +305,13 @@ on a std transcendental call in those folders, and
 `crates/m2-game/tests/det_hash.rs` hashes the exact results of the recorded
 curves, path networks and queries and of the trigonometric helpers on each
 system, and a last job (`det-hash`) checks the three hashes are equal.
+The world itself (the `m2` binary's `World`) needs the install's data, which
+CI has not got: `install_det_hash_world_run` (crates/m2/src/kingdom_bot.rs)
+loads single_01, lets the Kingdom Bot play 600 quants (30 game seconds), and
+hashes the saved state plus the world's state hash. It checks two runs in one
+process agree, prints `det-hash-world <hex>` (and writes it to
+`M2_DET_HASH_WORLD_OUT` when set), and returns at once without an install.
+Compare that line by hand between machines with the game installed.
 
 ## Playing from the game
 
