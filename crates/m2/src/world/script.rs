@@ -139,13 +139,21 @@ impl Adapter<'_> {
         let ok_k = |e: &super::Ent| kingdom.is_none() || e.kingdom == kingdom;
         match ty.as_str() {
             "script" => subject.into_iter().collect(),
+            // The `_zone` atoms test eZone::Inside, the entity's circle
+            // (`ent_in_zone`) [O, REA Majesty2.exe: health_lock_zone
+            // 0x6ca1a0 -> 0x6c69c0, experience_zone 0x6d5a70 -> .. 0x6d4be0,
+            // unit_action_zone 0x6b2b20 -> 0x6b0280 -> 0x6b1c20,
+            // unit_perk_zone 0x6a6bc0 -> 0x6a3eb0 -> 0x6a5840,
+            // unit_artefact_zone 0x6aece0 -> 0x6ac250 -> 0x6adaf0,
+            // pocket_zone 0x6c4320 -> .. 0x6c1a20, go_safety_building_zone
+            // 0x6d29a0 -> .. 0x6d1a50; the other zone actions taken alike: I].
             "zone" | "zones" => {
                 let Some(z) = self.zone(p, "zone") else { return Vec::new() };
                 let raws: Vec<String> = p.list("units").into_iter().chain(p.list("unit")).collect();
                 self.w
                     .ents
                     .values()
-                    .filter(|e| e.alive && ok_k(e) && in_zone(e.pos, z) && (raws.is_empty() || raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))))
+                    .filter(|e| e.alive && ok_k(e) && ent_in_zone(e, z) && (raws.is_empty() || raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r) || e.has_class(r))))
                     .map(|e| e.id)
                     .collect()
             }
@@ -293,8 +301,16 @@ impl Adapter<'_> {
         } else {
             self.tagged_raw(p, "attacking_tag", "attacking_raw").into_iter().filter(|t| self.w.ents.get(t).is_some_and(ai::attackable)).collect()
         };
+        // The raw variant (0x6d90d0 -> 0x6db390) keeps the targets for
+        // which eZone::Inside holds [O]; the tag variants (0x6d8a30,
+        // 0x682ff0) never read a zone [O: no eZone call], where the port
+        // still filters by the zone's centre circle [U].
         if let Some(z) = zone {
-            targets.retain(|t| self.w.ents.get(t).is_some_and(|e| in_zone(e.pos, z)));
+            if ty == "raw" {
+                targets.retain(|t| self.w.ents.get(t).is_some_and(|e| ent_in_zone(e, z)));
+            } else {
+                targets.retain(|t| self.w.ents.get(t).is_some_and(|e| in_zone(e.pos, z)));
+            }
         }
         if targets.is_empty() || attackers.is_empty() {
             return;
@@ -324,6 +340,10 @@ impl Adapter<'_> {
         } else {
             self.tagged(&p.str("protected_tag").unwrap_or_default()).into_iter().filter(|t| self.w.ents.get(t).is_some_and(|e| e.alive)).collect()
         };
+        // Neither protect atom (tag 0x6bd000, raw 0x6bd520, nor 0x6be600,
+        // 0x6bf7e0, 0x6bfab0, 0x6bff40 below them) calls eZones::Find or
+        // eZone [O]; the port's `protected_zone` filter has no game
+        // counterpart found [U] and is left as it was.
         let mut protected: Vec<Id> = protected.into_iter().filter(|t| zone.is_none_or(|z| self.w.ents.get(t).is_some_and(|e| in_zone(e.pos, z)))).collect();
         if ty != "raw" {
             // The tag variant (0x6be600) [O]: the protected entities of the
@@ -380,8 +400,11 @@ impl Adapter<'_> {
         let global = p.str("global_prog").unwrap_or_default();
         let zone = self.zone(p, "zone");
         let mut ids = self.targets(p, subject);
+        // eZone::Inside in 0x6b9aa0, 0x6b9b70, 0x6ba6a0 and the random
+        // 0x6bc040 / 0x6bc0f0 [O] (the random raw 0x6bc350 finds the zone
+        // but sets nothing: U).
         if let Some(z) = zone {
-            ids.retain(|id| self.w.ents.get(id).is_some_and(|e| in_zone(e.pos, z)));
+            ids.retain(|id| self.w.ents.get(id).is_some_and(|e| ent_in_zone(e, z)));
         }
         for id in ids {
             let mut pick = |s: &str| -> Option<String> {
@@ -479,7 +502,11 @@ impl MissionWorld for Adapter<'_> {
                     .values()
                     .filter(|e| e.kind == Kind::Building && e.alive && e.kingdom.is_some() && (kingdom.is_none() || e.kingdom == kingdom))
                     .filter(|e| b.is_empty() || e.def.name.eq_ignore_ascii_case(&b) || e.has_class(&b))
-                    .filter(|e| zone.is_none_or(|z| in_zone(e.pos, z)))
+                    // Building exist (0x6eea00) intersects the zone's area
+                    // with the building's position (Vec2) [O]; Building
+                    // upgrade (sc_building_upgrade_tag 0x6ed7d0 -> 0x6ec790,
+                    // _class 0x6edb90 -> 0x6ecca0) tests eZone::Inside [O].
+                    .filter(|e| zone.is_none_or(|z| if t.name == "building upgrade" { ent_in_zone(e, z) } else { in_zone(e.pos, z) }))
                     .filter(|e| counts_as_built(e.in_build, e.upgrade.unwrap_or(0), completely))
                     .filter(|e| level.is_none_or(|l| e.upgrade.unwrap_or(0) as f64 + 1.0 >= l))
                     .count();
@@ -551,7 +578,8 @@ impl MissionWorld for Adapter<'_> {
                 let tag = p.str("tag").unwrap_or_default();
                 let zone = self.zone(p, "zone");
                 let task = p.str("task").unwrap_or_default().to_ascii_lowercase();
-                let list: Vec<&super::Ent> = w.ents.values().filter(|e| has_tag(e, &tag) && zone.is_none_or(|z| in_zone(e.pos, z))).collect();
+                // 0x6f8eb0 tests eZone::Inside [O].
+                let list: Vec<&super::Ent> = w.ents.values().filter(|e| has_tag(e, &tag) && zone.is_none_or(|z| ent_in_zone(e, z))).collect();
                 let pass = list.iter().filter(|e| ai_task_is(e, &task)).count();
                 let all = p.str("type").is_some_and(|s| s.to_ascii_lowercase().starts_with("all"));
                 !list.is_empty() && if all { pass == list.len() } else { pass > 0 }
@@ -571,7 +599,12 @@ impl MissionWorld for Adapter<'_> {
                 w.flags.iter().filter(|f| f.kingdom == k && flag_kind_is(f.kind, &kind) && f.reward as f64 >= cost).any(|f| {
                     let t = f.target.and_then(|t| w.ents.get(&t));
                     match ty.as_str() {
-                        "zone" => zone.is_some_and(|z| in_zone(f.pos, z)),
+                        // sc_flag_exist_zone (0x702b20 -> 0x700140 ->
+                        // 0x700f50) asks eZone::Inside of each entity of
+                        // three scene lists, then the prize functor 0x700a50
+                        // [O]: the flag's target's circle; a flag without a
+                        // target by its position [I].
+                        "zone" => zone.is_some_and(|z| t.map_or(in_zone(f.pos, z), |t| ent_in_zone(t, z))),
                         // The raw walk 0x700060 -> 0x700ad0 visits every entity whose
                         // raw matches, all of them when no raw is given (the eId is
                         // then invalid and the test skipped), and the functor
@@ -1200,6 +1233,36 @@ mod tests {
         let (l, g) = names(&w, lairs[1]);
         assert_eq!(l, "old_local");
         assert!(["a", "b", "c"].contains(&g.as_str()), "{g}");
+    }
+
+    /// The zone tests that go through eZone::Inside take the entity's
+    /// circle (`ent_in_zone`, xEntity::Radius), the others its position:
+    /// single_01's castle (radius 8.78, its farthest bone) against a 3 m
+    /// zone 11 m off its centre. A `type zone` target and Building upgrade
+    /// (0x6ec790 / 0x6ecca0) find it; Building exist (0x6eea00, a Vec2
+    /// test) does not.
+    #[test]
+    fn install_zone_terms_take_the_entity_circle_where_the_game_does() {
+        use m2_game::mission::run::MissionWorld;
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = crate::world::World::load(std::sync::Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let castle = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap();
+        let (cid, cpos, r) = (castle.id, castle.pos, castle.def.zone_radius);
+        assert!((r - 8.784).abs() < 0.01, "{r}");
+        let z = crate::world::Zone { center: m2_sim::loco::V2::new(cpos.x + 11.0, cpos.y), radius: 3.0 };
+        assert!(!super::in_zone(cpos, z) && super::ent_in_zone(&w.ents[&cid], z));
+        w.zones.insert("probe_zone".into(), z);
+        let s = |k: &str, v: &str| (k.to_owned(), Some(m2_sdl::Value::Str(v.to_owned())));
+        let targets = m2_game::mission::Props(vec![s("type", "zone"), s("zone", "probe_zone"), s("units", "castle")]);
+        assert_eq!(super::Adapter { w: &mut w }.targets(&targets, None), vec![cid]);
+        let term = |name: &str| m2_game::mission::Term {
+            name: name.into(),
+            props: m2_game::mission::Props(vec![s("kingdom", "player"), s("building", "castle"), s("zone", "probe_zone")]),
+            inverse: false,
+            uid: 0,
+        };
+        assert_eq!(super::Adapter { w: &mut w }.term(&term("building upgrade"), None), Some(true));
+        assert_eq!(super::Adapter { w: &mut w }.term(&term("building exist"), None), Some(false));
     }
 
     #[test]
