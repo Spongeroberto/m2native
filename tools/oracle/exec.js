@@ -943,8 +943,12 @@ function special(cmd) {
   // extender, f32 amount on the stack) as the randomizable chest pays a
   // hero (0x414dc0: "... get N gold from randomizible chest"); the Unit
   // extender is 0x429480(entity) ("Cannot find 'Unit' extender") [O, REA
-  // decompile-all]. Prints the unit's money before and after through its
-  // personal card (+0x44) when it has one [I: the card's money read].
+  // decompile-all]. Conventions from REA `instructions` [O]: 0x429480 reads
+  // its one argument at [ESP+0x5c] after 0x58 bytes of pushes and locals,
+  // returns the extender in EAX and ends in a plain RET (cdecl); 0x718280
+  // takes `this` from ECX (MOV EBP, ECX) and both its returns are RET 0x4
+  // (thiscall, the f32 amount on the stack). Prints the two card pointers
+  // (+0x44, +0x48) it pays into.
   if ((m = /^herogold\s+(\S+)\s+([\d.]+)(?:\s+(\d+))?$/.exec(cmd))) {
     const e = living(m[1])[parseInt(m[3] || '0', 10)]; if (!e) return 'herogold: no ' + m[1];
     const unit = new NativeFunction(ptr(0x429480), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(e);
