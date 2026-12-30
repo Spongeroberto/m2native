@@ -1088,11 +1088,11 @@ impl Motion {
                 m.armed = true;
                 m.status |= bits::MOVING;
                 // With the FSM run the request goes out in the arming quant,
-                // as a walk's does: the game's FSM takes a request in the
-                // quant it is made (0x5315f0: search, StartPath and Quant at
-                // once), the port's in its next quant [O; R fight13-38644:
-                // the boss ogre arms at 29092 ms, `pose_to_walk` shows at
-                // 29157, `walk` and the first turn at 29218].
+                // as a walk's does, and the FSM's next quant takes it [R
+                // fight13-38644: the boss ogre arms at 29092 ms,
+                // `pose_to_walk` shows at 29157, `walk` and the first turn
+                // at 29218; av2e-30656: 0x4203d0 asks in a walk's arming
+                // quant, 128725 ms, the hero's `from_default` at 128788].
                 if fsm && legs_idle {
                     self.idle = -1.0;
                     self.requested = true;
@@ -1127,11 +1127,11 @@ impl Motion {
         // (notify 0x36) this quant, and `can_move` is back the quant after
         // next.
         if legs_idle {
-            // With the FSM run, `can_move` itself holds the legs. (A walk
-            // asks in its arming quant, the game's in the next: the port's
-            // FSM takes the request a quant later than the game's, so the
-            // two meet [R fight13-38644: the guard's `from_default` at
-            // 108811 ms].)
+            // With the FSM run, `can_move` itself holds the legs; the
+            // request (0x4203d0, here in the arming quant as the game's) is
+            // taken by the FSM's next quant [R av2e-30656: the panicking
+            // hero asks at 128725 and 128788 ms, `from_default` 128788,
+            // `coward_walk`, `can_move` and the first step 128851].
             m.wait = if fsm { 0 } else { 1 };
             self.idle = -1.0;
             self.requested = true;
