@@ -168,6 +168,25 @@ impl Adapter<'_> {
         }
     }
 
+    /// `targets` for the atoms whose tag and raw (class) variants also
+    /// take an optional `Zone`: an entity counts when the zone is not found
+    /// or eZone::Inside holds (`ent_in_zone`) [O, REA Majesty2.exe: Delete
+    /// entity tag 0x6d7710 -> 0x6d61e0 -> 0x6d66c0, class 0x6d81a0 -> ..
+    /// 0x6d70a0; Waypoint tag 0x69d890 -> 0x69c0e0 -> 0x69c810 (and the
+    /// order's collector 0x4c81c0); Change fraction 0x697e20; Update
+    /// behaviour 0x6a1920 / 0x6a1a00; Update spawner 0x69e5b0 / 0x69e810].
+    /// The script variants read no zone (Delete entity script 0x6d64a0).
+    fn targets_zoned(&self, p: &Props, subject: Option<u32>) -> Vec<Id> {
+        let mut v = self.targets(p, subject);
+        let ty = p.str("type").unwrap_or_else(|| "tag".into()).to_ascii_lowercase();
+        if !matches!(ty.as_str(), "script" | "zone" | "zones") {
+            if let Some(z) = self.zone(p, "zone") {
+                v.retain(|id| self.w.ents.get(id).is_some_and(|e| ent_in_zone(e, z)));
+            }
+        }
+        v
+    }
+
     fn spawn(&mut self, p: &Props) -> bool {
         let ty = p.str("spawn type").unwrap_or_default().to_ascii_lowercase();
         let zone = match ty.as_str() {
@@ -517,9 +536,12 @@ impl MissionWorld for Adapter<'_> {
                     compare(&op, n as f64, want)
                 }
             }
+            // st_tags_count (0x6b3880 -> 0x6b35d0) [O]: the tagged entities
+            // that are not units (0x572040), or units whose health extender
+            // is alive (+0x18), compared by 0x687660; a ruin still counts.
             "tags count" => {
                 let tag = p.str("tag").unwrap_or_default();
-                let n = w.ents.values().filter(|e| e.alive && has_tag(e, &tag)).count();
+                let n = w.ents.values().filter(|e| has_tag(e, &tag) && (!e.is_unit() || e.alive)).count();
                 compare(&op, n as f64, p.num("value").unwrap_or(0.0))
             }
             "check health" => {
@@ -708,7 +730,7 @@ impl MissionWorld for Adapter<'_> {
             "set rnd spawn prog" => self.set_spawn_prog(p, subject, true),
             "update spawner" => {
                 let on = !p.str("state").is_some_and(|s| s.eq_ignore_ascii_case("off"));
-                for id in self.targets(p, subject) {
+                for id in self.targets_zoned(p, subject) {
                     if let Some(e) = self.w.ents.get_mut(&id) {
                         e.spawner_on = on;
                     }
@@ -737,16 +759,18 @@ impl MissionWorld for Adapter<'_> {
             }
             "change fraction" => {
                 let Some(k) = p.str("new_kingdom").and_then(|k| self.kingdom(&k)) else { return true };
-                for id in self.targets(p, subject) {
+                for id in self.targets_zoned(p, subject) {
                     if let Some(e) = self.w.ents.get_mut(&id) {
                         e.kingdom = Some(k);
                         self.w.events.push(super::Event::KingdomChanged { id, kingdom: k });
                     }
                 }
             }
+            // SC_DeleteEntity (tag 0x6d7710 -> 0x6d66c0, script 0x6d64a0):
+            // xEntity::Delete, not a death [O].
             "delete entity" => {
-                for id in self.targets(p, subject) {
-                    self.w.kill(id, None);
+                for id in self.targets_zoned(p, subject) {
+                    self.w.delete_entity(id);
                 }
             }
             "diplomacy" => {
@@ -761,7 +785,7 @@ impl MissionWorld for Adapter<'_> {
             "waypoint" => {
                 let Some(path) = p.str("path") else { return true };
                 let mode = super::orders::waypoint_mode(&p.str("mode").unwrap_or_default());
-                for id in self.targets(p, subject) {
+                for id in self.targets_zoned(p, subject) {
                     super::orders::give(self.w, id, super::orders::Order::Waypoint { path: path.clone(), mode });
                 }
             }
@@ -770,7 +794,7 @@ impl MissionWorld for Adapter<'_> {
             // eAtom_sc_everyday_behaviour_* (0x6a1670 / 0x6a1920 / 0x6a1a00):
             // SetStrategy(1), back to the unit's own life [O].
             "update behaviour" => {
-                for id in self.targets(p, subject) {
+                for id in self.targets_zoned(p, subject) {
                     self.w.script.orders.remove(&id);
                     set_everyday(self.w, id);
                 }
@@ -947,7 +971,7 @@ impl MissionWorld for Adapter<'_> {
             // entity.delete: xEntity::Delete of the script entity [O].
             "entity.delete" => {
                 for id in subject.into_iter().chain(self.targets(p, None).into_iter().filter(|_| p.str("type").is_some())) {
-                    self.w.kill(id, None);
+                    self.w.delete_entity(id);
                 }
             }
             // SC_FogOfWar (zones 0x6915c0, tag 0x6910c0): open the zones (their
@@ -1308,6 +1332,101 @@ mod tests {
             super::Adapter { w: &mut w }.protect(&prot);
             assert!(matches!(task(&w), Some(ai::Body::Scripted(orders::Run::Protect { target, .. })) if target == rat), "{ty}: {:?}", task(&w));
         }
+    }
+
+    #[test]
+    fn install_delete_entity_removes_without_a_death() {
+        use m2_game::mission::run::MissionWorld;
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = crate::world::World::load(std::sync::Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let k = w.player.unwrap();
+        let cpos = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap().pos;
+        let p = (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
+            let a = a as f32 * std::f32::consts::TAU / 16.0;
+            m2_sim::loco::V2::new(cpos.x + 15.0 + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+        }).find(|q| w.walkable(*q)).unwrap();
+        let foe = w.kingdoms.find("monsters").or_else(|| (0..8).find(|x| Some(*x) != w.player));
+        let hero = w.spawn_unit_at("hero_warrior", p, Some(k), None).unwrap();
+        let rat = w.spawn_unit_at("beast_rat", p, foe, None).unwrap();
+        w.ents.get_mut(&rat).unwrap().gold = 100.0;
+        w.ents.get_mut(&rat).unwrap().tags.push("probe_del".into());
+        let held = |w: &crate::world::World| w.ents[&hero].gold + w.ents[&hero].tax_gold;
+        let before = held(&w);
+        w.events.clear();
+        let s = |k: &str, v: &str| (k.to_owned(), Some(m2_sdl::Value::Str(v.to_owned())));
+        let act = m2_game::mission::Action { name: "delete entity".into(), props: m2_game::mission::Props(vec![s("type", "tag"), s("tag", "probe_del")]), args: Vec::new() };
+        assert!(super::Adapter { w: &mut w }.action(&act, None));
+        // Gone at once: no corpse, no death prize for the hero beside it,
+        // no kill.
+        assert!(!w.ents.contains_key(&rat));
+        assert_eq!(held(&w), before);
+        assert!(!w.events.iter().any(|e| matches!(e, crate::world::Event::Killed { .. })));
+        // A script-deleted hero does not go to the graveyard either.
+        let act = m2_game::mission::Action { name: "delete entity".into(), props: m2_game::mission::Props(vec![s("type", "script")]), args: Vec::new() };
+        assert!(super::Adapter { w: &mut w }.action(&act, Some(hero)));
+        assert!(!w.ents.contains_key(&hero));
+        w.quant(crate::world::TICK_MS);
+        assert!(!w.ents.contains_key(&hero));
+    }
+
+    #[test]
+    fn install_tag_actions_keep_only_the_zone_when_one_is_named() {
+        use m2_game::mission::run::MissionWorld;
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = crate::world::World::load(std::sync::Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let k = w.player.unwrap();
+        let cpos = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap().pos;
+        let walk = |w: &crate::world::World, x: f32| {
+            (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
+                let a = a as f32 * std::f32::consts::TAU / 16.0;
+                m2_sim::loco::V2::new(cpos.x + x + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+            }).find(|q| w.walkable(*q)).unwrap()
+        };
+        let foe = w.kingdoms.find("monsters").or_else(|| (0..8).find(|x| Some(*x) != w.player)).unwrap();
+        let (pin, pout) = (walk(&w, 20.0), walk(&w, -40.0));
+        let near = w.spawn_unit_at("beast_rat", pin, Some(foe), None).unwrap();
+        let far = w.spawn_unit_at("beast_rat", pout, Some(foe), None).unwrap();
+        for id in [near, far] {
+            w.ents.get_mut(&id).unwrap().tags.push("probe_rats".into());
+        }
+        w.zones.insert("probe_zone".into(), crate::world::Zone { center: pin, radius: 4.0 });
+        let s = |k: &str, v: &str| (k.to_owned(), Some(m2_sdl::Value::Str(v.to_owned())));
+        let act = |name: &str, props: Vec<(String, Option<m2_sdl::Value>)>| m2_game::mission::Action { name: name.into(), props: m2_game::mission::Props(props), args: Vec::new() };
+        let a = act("change fraction", vec![s("type", "tag"), s("tag", "probe_rats"), s("new_kingdom", "player"), s("zone", "probe_zone")]);
+        assert!(super::Adapter { w: &mut w }.action(&a, None));
+        assert_eq!(w.ents[&near].kingdom, Some(k));
+        assert_eq!(w.ents[&far].kingdom, Some(foe));
+        let a = act("delete entity", vec![s("type", "tag"), s("tag", "probe_rats"), s("zone", "probe_zone")]);
+        assert!(super::Adapter { w: &mut w }.action(&a, None));
+        assert!(!w.ents.contains_key(&near) && w.ents.contains_key(&far));
+        // A zone the map lacks filters nothing (eZones::Find null).
+        let a = act("delete entity", vec![s("type", "tag"), s("tag", "probe_rats"), s("zone", "no_such_zone")]);
+        assert!(super::Adapter { w: &mut w }.action(&a, None));
+        assert!(!w.ents.contains_key(&far));
+    }
+
+    #[test]
+    fn install_tags_count_keeps_a_ruin_and_drops_a_dead_unit() {
+        use m2_game::mission::run::MissionWorld;
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = crate::world::World::load(std::sync::Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let castle = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap().id;
+        let cpos = w.ents[&castle].pos;
+        let p = (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
+            let a = a as f32 * std::f32::consts::TAU / 16.0;
+            m2_sim::loco::V2::new(cpos.x + 20.0 + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+        }).find(|q| w.walkable(*q)).unwrap();
+        let rat = w.spawn_unit_at("beast_rat", p, w.player, None).unwrap();
+        for id in [castle, rat] {
+            w.ents.get_mut(&id).unwrap().tags.push("probe_cnt".into());
+        }
+        let s = |k: &str, v: &str| (k.to_owned(), Some(m2_sdl::Value::Str(v.to_owned())));
+        let t = m2_game::mission::Term { name: "tags count".into(), props: m2_game::mission::Props(vec![s("tag", "probe_cnt"), s("operation", "=="), s("value", "2")]), inverse: false, uid: 0 };
+        assert_eq!(super::Adapter { w: &mut w }.term(&t, None), Some(true));
+        w.kill(castle, None);
+        w.kill(rat, None);
+        let t1 = m2_game::mission::Term { props: m2_game::mission::Props(vec![s("tag", "probe_cnt"), s("operation", "=="), s("value", "1")]), ..t };
+        assert_eq!(super::Adapter { w: &mut w }.term(&t1, None), Some(true));
     }
 
     #[test]

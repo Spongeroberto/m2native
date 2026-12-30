@@ -3051,6 +3051,45 @@ impl World {
         }
     }
 
+    /// `xEntity::Delete(e, 0)` (scene.dll 0x1005d260) [O]: the entity is
+    /// marked deleting (+0xb4 bit 15), event 0x32e7 and notify 0xc go out,
+    /// and it leaves the scene; no health change, so no death task, corpse,
+    /// ruin, death prize or kill (the script atoms Delete entity 0x6d66c0 /
+    /// 0x6d64a0 call it) [O]. What the port's notify-0xc listeners do: the
+    /// party slot, loot or casting registration and guild list (as a death,
+    /// `heroes_death`), the flags' hero lists, the building it is in; a
+    /// building's obstacles leave the path network, its occupants come out
+    /// and its owner's SpellBook is pruned (0x542db0, notify 0xc) [I: the
+    /// order of these listeners is not read].
+    pub fn delete_entity(&mut self, id: Id) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let building = e.kind == Kind::Building;
+        let kingdom = e.kingdom;
+        if e.alive {
+            self.heroes_death(id);
+        }
+        ai::leave(self, id);
+        quest::remove_hero(self, id);
+        if building {
+            let obs = self.ents.get_mut(&id).map(|e| std::mem::take(&mut e.obstacles)).unwrap_or_default();
+            self.nav.remove(&obs);
+            let inside: Vec<Id> = self.ents.values().filter(|u| u.inside == Some(id)).map(|u| u.id).collect();
+            for u in inside {
+                ai::leave(self, u);
+            }
+        }
+        self.ents.remove(&id);
+        self.fades.remove(&id);
+        self.poses.remove(&id);
+        self.death_poses.remove(&id);
+        if building {
+            if let Some(k) = kingdom {
+                self.prune_spell_book(k);
+            }
+        }
+        self.events.push(Event::Died(id));
+    }
+
     /// Kill an entity (health reached 0).
     pub fn kill(&mut self, id: Id, killer: Option<Id>) {
         let now = self.now();
