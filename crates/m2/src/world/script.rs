@@ -568,8 +568,8 @@ impl MissionWorld for Adapter<'_> {
                 let k = p.str("kingdom").and_then(|k| self.kingdom(&k)).or(w.script_player());
                 compare(&op, w.treasury(k) as f64, p.num("value").unwrap_or(0.0))
             }
-            // raw_counter (0x7071f0 / 0x706bf0): the kingdom's living
-            // entities of the defs plus those ordered at its guilds equal
+            // raw_counter (0x7071f0 / 0x706bf0): the kingdom's built
+            // buildings and its units (corpses too) of the defs equal
             // `count`; tags_counter (0x7064c0, 0x705e00): the entities with
             // the tag (units only while alive) equal `count` [O].
             "counter" => {
@@ -586,18 +586,29 @@ impl MissionWorld for Adapter<'_> {
                 }
                 let k = p.str("kingdom").and_then(|k| self.kingdom(&k));
                 let is = |r: &str| raws.iter().any(|x| x.eq_ignore_ascii_case(r));
-                // The buildings come from the building_observer walk
-                // 0x538110 (called with 1): one under its first
-                // construction (in_build, no upgrade, 0x544400) is left out
-                // [O, REA assembly 0x53825c..0x53828a].
+                // Buildings: the building_observer walk 0x538110 (called
+                // with 1) takes those with a building extender, which a
+                // ruin no longer has (0x544c30 deletes it), and leaves out
+                // one under its first construction (in_build, no upgrade,
+                // 0x544400) [O, REA assembly 0x53825c..0x53828a]. Units:
+                // the kingdom's unit_observer list (0x711330 -> 0x711b70,
+                // raw match, no health test), which UnitDeath leaves only
+                // at phase 7, when the corpse goes (0x553090 sends
+                // 0x6ad12d; handler 0x711500), so a corpse still counts.
+                // Orders queued at a guild are TradeOrders, not entities
+                // (the hero is made at progress 1, 0x5862a0), and do not
+                // count [O].
                 let n = w
                     .ents
                     .values()
-                    .filter(|e| e.alive && (k.is_none() || e.kingdom == k) && is(&e.def.name))
-                    .filter(|e| e.kind != Kind::Building || counts_as_built(e.in_build, e.upgrade.unwrap_or(0), true))
+                    .filter(|e| (k.is_none() || e.kingdom == k) && is(&e.def.name))
+                    .filter(|e| match e.kind {
+                        Kind::Building => e.alive && counts_as_built(e.in_build, e.upgrade.unwrap_or(0), true),
+                        _ if e.is_unit() => w.death_phase(e.id) != Some(7),
+                        _ => false,
+                    })
                     .count();
-                let queued = w.ents.values().filter(|b| b.alive && (k.is_none() || b.kingdom == k)).flat_map(|b| b.hire.iter()).filter(|o| is(&o.name)).count();
-                (n + queued) as f64 == want
+                n as f64 == want
             }
             // SC_CheckUnitLevel (tag 0x6f5e10, name 0x6f5fd0, raw 0x6f6070):
             // some matching entity has at least `level` [O].
@@ -1323,7 +1334,7 @@ mod tests {
     /// The raw counter (0x706bf0 -> 0x538110 with 1) leaves out a building
     /// under its first construction.
     #[test]
-    fn install_raw_counter_skips_a_first_construction() {
+    fn install_raw_counter_takes_built_buildings_and_corpses() {
         use m2_game::mission::run::MissionWorld;
         let Some(vfs) = m2_game::install::vfs() else { return };
         let mut w = crate::world::World::load(std::sync::Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
@@ -1342,6 +1353,25 @@ mod tests {
         assert_eq!(super::Adapter { w: &mut w }.term(&term, None), Some(false));
         w.ents.get_mut(&cid).unwrap().upgrade = Some(1);
         assert_eq!(super::Adapter { w: &mut w }.term(&term, None), Some(true));
+        // A unit counts until its corpse goes (UnitDeath phase 7); a hire
+        // queued at a guild is not an entity and does not count.
+        let cpos = w.ents[&cid].pos;
+        let p = (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
+            let a = a as f32 * std::f32::consts::TAU / 16.0;
+            m2_sim::loco::V2::new(cpos.x + 20.0 + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+        }).find(|q| w.walkable(*q)).unwrap();
+        let rat = w.spawn_unit_at("beast_rat", p, w.player, None).unwrap();
+        let rats = |n: &str| m2_game::mission::Term {
+            name: "counter".into(),
+            props: m2_game::mission::Props(vec![s("type", "raw"), s("raw", "beast_rat"), s("kingdom", "player"), s("count", n)]),
+            inverse: false,
+            uid: 0,
+        };
+        assert_eq!(super::Adapter { w: &mut w }.term(&rats("1"), None), Some(true));
+        w.kill(rat, None);
+        assert_eq!(super::Adapter { w: &mut w }.term(&rats("1"), None), Some(true));
+        w.deaths.get_mut(&rat).unwrap().phase = 7;
+        assert_eq!(super::Adapter { w: &mut w }.term(&rats("0"), None), Some(true));
     }
 
     /// Attack entity by tag (0x6d8a30, 0x682ff0) and both Protect entity
