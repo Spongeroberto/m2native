@@ -119,6 +119,7 @@ impl World {
                 // (0x552d10): its bone version is not the volume's yet, so
                 // the next zone timer remakes the box [O; R fight13-38644].
                 6 => {
+                    self.graves.insert(id);
                     if let Some(st) = self.poses.get_mut(&id) {
                         st.dirty = true;
                     }

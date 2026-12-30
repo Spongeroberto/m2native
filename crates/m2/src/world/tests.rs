@@ -6619,6 +6619,38 @@ fn install_resurrect_perk_raises_a_grave() {
     assert!(!w.deaths.contains_key(&hero));
 }
 
+/// A unit raised from its grave keeps the grave's volume: taking the
+/// tombstone away (0x552ef0 → 0x552d10 with CL 0) leaves it on the entity
+/// [O], and a save keeps the set (50).
+#[test]
+fn install_raised_unit_keeps_the_grave_volume() {
+    let Some(mut w) = single_01(6) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 20.0), Some(k), None).unwrap();
+    w.quant(TICK_MS);
+    w.kill(hero, None);
+    assert!(!w.graves.contains(&hero));
+    while w.death_phase(hero) != Some(4) {
+        w.quant(TICK_MS);
+    }
+    assert!(w.graves.contains(&hero), "the tombstone's spawn adds the volume");
+    let now = w.now();
+    w.add_perk(hero, "resurrect_if_can", now);
+    while w.death_phase(hero) != Some(1) {
+        w.quant(TICK_MS);
+    }
+    for _ in 0..10 {
+        w.quant(TICK_MS);
+    }
+    assert!(w.ents[&hero].alive && w.graves.contains(&hero), "a raised unit keeps it");
+    let bytes = w.state().unwrap();
+    let w2 = World::restore(w.vfs.clone(), 0.0, &bytes).expect("load");
+    assert_eq!(w2.graves, w.graves);
+}
+
 /// A periodic perk's ticks run its skill and resistance blocks again
 /// (0x66c060 → 0x48ac10) and its removal takes them back once [O]:
 /// `hand_a_p5_d_m1` (30 s, period 2 s, MeleeSkill +5, MeleeResistance -1)

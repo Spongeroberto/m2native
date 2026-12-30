@@ -865,6 +865,10 @@ pub struct World {
     pub death_poses: BTreeMap<Id, pose::DeathAnim>,
     /// The dead units' UnitDeath phases (saved; [`death::Death`]).
     pub deaths: BTreeMap<Id, death::Death>,
+    /// The units that carry the grave's volume (added at the tombstone's
+    /// spawn and never taken off, `World::grave_volume`; saved from
+    /// STATE_VERSION 50).
+    pub graves: std::collections::BTreeSet<Id>,
     /// The units whose AnimationsFSM has quanted in this quant (not saved:
     /// empty between quants).
     pub(crate) fsm_quanted: std::collections::BTreeSet<Id>,
@@ -1595,6 +1599,7 @@ impl World {
             deaths: BTreeMap::new(),
             fsm_quanted: Default::default(),
             late_deaths: Default::default(),
+            graves: Default::default(),
             anim_runs: BTreeMap::new(),
             piece_memo: BTreeMap::new(),
             fades: BTreeMap::new(),
@@ -2699,16 +2704,14 @@ impl World {
         st.dirty = false;
     }
 
-    /// The corpse carries the grave's volume from the tombstone's spawn
-    /// (0x552d10 from 0x553730, UnitDeath phase 6) on: phases 6, 4, 5 and
-    /// 3 (a resurrection, only from those). Taking the tombstone away
-    /// (0x552ef0, 0x552d10 with CL 0) only changes the volume's selection
-    /// bits and keeps it [O, Majesty2.exe assembly 0x552efa `XOR CL,CL`].
-    /// [U] A unit raised from its grave keeps the volume in its box until
-    /// it goes; the port drops it with the UnitDeath entry (keeping it
-    /// needs a saved flag).
+    /// The unit carries the grave's volume from the tombstone's spawn
+    /// (0x552d10 from 0x553730, UnitDeath phase 6) to its end: taking the
+    /// tombstone away (0x552ef0, 0x552d10 with CL 0) only changes the
+    /// volume's selection bits and keeps it [O, Majesty2.exe assembly
+    /// 0x552efa `XOR CL,CL`], so a unit raised from its grave keeps it in
+    /// its box.
     fn grave_volume(&self, id: Id) -> bool {
-        self.deaths.get(&id).is_some_and(|d| matches!(d.phase, 3..=6))
+        self.graves.contains(&id)
     }
 
     /// The dead units' death animations ([`pose::animate_death`]), in id
@@ -3138,6 +3141,7 @@ impl World {
         self.fades.remove(&id);
         self.poses.remove(&id);
         self.death_poses.remove(&id);
+        self.graves.remove(&id);
         if building {
             if let Some(k) = kingdom {
                 self.prune_spell_book(k);
@@ -3231,6 +3235,7 @@ impl World {
         // animation blends from them and its zones extender boxes them.
         let (ents, deaths) = (&self.ents, &self.deaths);
         self.poses.retain(|id, _| ents.get(id).is_some_and(|e| e.alive || deaths.contains_key(id)));
+        self.graves.retain(|id| ents.contains_key(id));
     }
 
     /// Hash of everything the tick owns, for the lockstep desync check.

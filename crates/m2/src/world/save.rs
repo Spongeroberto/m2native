@@ -95,7 +95,10 @@ use super::{fight, fog, Ent, Id, World};
 /// ([`m2_game::combat::Perks::tick_residue`]); a save below 48 lays each
 /// dead unit's phase timers end to end from its death time and has no
 /// residue.
-pub const STATE_VERSION: u32 = 49;
+/// 49: then the researched part of the SpellBooks.
+/// 50: then the units that carry the grave's volume (`World::graves`); a
+/// save below 50 gives it to the dead units in phases 3 to 6.
+pub const STATE_VERSION: u32 = 50;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -360,7 +363,9 @@ impl World {
         let residue: BTreeMap<Id, ([f32; 3], [f32; 3])> = self.ents.values().filter(|e| e.fighter.perks.residue != Default::default()).map(|e| (e.id, e.fighter.perks.residue)).collect();
         let bytes = postcard::to_extend(&(&self.deaths, residue), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         // STATE_VERSION 49: the researched part of the SpellBooks.
-        postcard::to_extend(&self.spell_books, bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.spell_books, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        // STATE_VERSION 50: the units that carry the grave's volume.
+        postcard::to_extend(&self.graves, bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -455,7 +460,14 @@ impl World {
             (None, rest)
         };
         // The researched SpellBooks (49).
-        let spell_books: Option<BTreeMap<usize, Vec<String>>> = if s.version >= 49 { Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state spell books: {e}"))?) } else { None };
+        let (spell_books, rest): (Option<BTreeMap<usize, Vec<String>>>, &[u8]) = if s.version >= 49 {
+            let (b, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state spell books: {e}"))?;
+            (Some(b), rest)
+        } else {
+            (None, rest)
+        };
+        // The units that carry the grave's volume (50).
+        let graves: Option<std::collections::BTreeSet<Id>> = if s.version >= 50 { Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state graves: {e}"))?) } else { None };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
@@ -593,6 +605,8 @@ impl World {
             }
         }
         self.derive_deaths();
+        // A save below 50: the dead units past the tombstone's spawn.
+        self.graves = graves.unwrap_or_else(|| self.deaths.iter().filter(|(_, d)| matches!(d.phase, 3..=6)).map(|(i, _)| *i).collect());
         let c = std::mem::take(&mut self.heroes.c);
         self.heroes = s.heroes;
         self.heroes.c = c;
