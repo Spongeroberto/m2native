@@ -1394,8 +1394,12 @@ mod tests {
     /// The planned run's hero card (single_01's super_mage, given gold to
     /// buy at a market with "mana potion" and sell_artefact_of_regeneration
     /// done): a mana potion in PANEL_bottles' `bottles_LIST` and the
-    /// artefact in PANEL_backpack's `backpack_LIST`, the port's rows to
-    /// compare [I until the run].
+    /// artefact in PANEL_backpack's `backpack_LIST`, the port's rows.
+    /// [R run r68a-44432] (record_guitree.js, card open on page 3): the
+    /// super_mage, who bought five mana potions, showed one `bottles_LIST`
+    /// row `img_sell_potion_mana` with the count `5`, the port's form; the
+    /// backpack row stays [I]: the artefacts went to a hunter and another
+    /// mage, whose cards the run did not open.
     #[test]
     fn install_hero_card_mana_bottle_and_artefact_rows() {
         use m2_game::items::{BottleKind, Item};
@@ -1408,7 +1412,9 @@ mod tests {
         let at = w.ents[&w.player_castle().unwrap()].pos;
         let hero = w.spawn_unit_at("hero_mage", at, Some(k), None).unwrap();
         let b = w.defs.bottles.list.iter().find(|b| b.kind == BottleKind::ManaPotion).unwrap().clone();
-        w.give_item(hero, Item::Bottle { kind: b.kind, name: b.name.clone(), effect: b.effect, cost: b.cost });
+        for _ in 0..5 {
+            w.give_item(hero, Item::Bottle { kind: b.kind, name: b.name.clone(), effect: b.effect, cost: b.cost });
+        }
         let perk = w.defs.perk_items.artefacts.iter().find(|(n, _)| n == "artefact_of_regeneration").map(|(_, p)| p.clone()).expect("the artefact's perk");
         w.give_item(hero, Item::Artefact { name: "artefact_of_regeneration".into(), perk });
         let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
@@ -1422,7 +1428,7 @@ mod tests {
         p.fill_card(&mut win, &gui, &vfs, &w);
         let (bottles, backpack) = (rows(&win, "bottles_LIST"), rows(&win, "backpack_LIST"));
         eprintln!("bottles {bottles:?} backpack {backpack:?}");
-        assert_eq!(bottles, [("img_sell_potion_mana".to_owned(), "1".to_owned())]);
+        assert_eq!(bottles, [("img_sell_potion_mana".to_owned(), "5".to_owned())]);
         assert_eq!(backpack, [("IMG_SELL_ARTEFACT_OF_REGENERATION".to_owned(), String::new())]);
     }
 

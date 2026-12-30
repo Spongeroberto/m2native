@@ -6940,8 +6940,15 @@ fn install_spell_book_drops_spells_no_building_keeps() {
 /// mage_guild to the player (`Change fraction`, 0x697fa0 over
 /// GetEntitiesByTag), raises the mage by 10000 experience and, after two
 /// delays and a camera, opens the fog around the tagged `Ogre_cave`
-/// entities that have a visor (`Fog of war` tag form) [O]. The port's
-/// order and quants, for the planned run (spawnat hero_warrior there).
+/// entities that have a visor (`Fog of war` tag form) [O]. [R run
+/// r68a-44432] (spawnat hero_warrior there, record_r2.js): the guild's
+/// Change fraction (0x697e20) and the quest's win in one quant, the
+/// super_mage's first clip in that quant too, ~0.1 s after the warrior
+/// came (within one 0.25 s trigger period, as the port's 250 ms); the
+/// three caves opened by one Fog of war (0x6910c0, three Explores of
+/// radius 20 at the caves' centres) 2.04 s after the box was closed
+/// (36.83 s → 38.87 s), so two delays of 2 s with the box between, as
+/// the port gives when it closes the box at once (won + 4.05 s).
 #[test]
 fn install_single_01_visit_mage_reaction() {
     let Some(vfs) = m2_game::install::vfs() else { return };
@@ -6993,8 +7000,11 @@ fn install_single_01_visit_mage_reaction() {
 /// 86.98 r 17.58, -62.65 92.00 r 18.42, -48.37 97.67 r 15.13) touch in a
 /// chain: a player unit in c1 opens all four in one tick (AutofogZones
 /// 0x533730, one closed zone a call round robin; 0x534560 the touching
-/// set) [O]. The port's quant count to the tick that finds it, for the
-/// planned run (spawnat hero_warrior at c1's centre).
+/// set) [O]. [R run r68b-24956] (spawnat hero_warrior at c1's centre,
+/// record_r2.js on 0x533730 / 0x533cb0 / 0x59c920): the game opened all
+/// four in one quant (17.37 s), c1, c2, c3, c4 in order, each with one
+/// Explore at its centre and radius, and the closed count fell 4 → 0 by
+/// the next AutofogZones call, as the port gives.
 #[test]
 fn install_single_03_autofog_opens_the_touching_chain() {
     let Some(vfs) = m2_game::install::vfs() else { return };
