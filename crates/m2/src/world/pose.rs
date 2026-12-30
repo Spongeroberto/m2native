@@ -892,7 +892,10 @@ pub fn transit(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, walking: bo
     // next, which starts from the pose it reached [R fight13-38644: the
     // guard's `from_fight` starts and stops at 108872 ms, its pose far from
     // `from_default`'s; the default family's `pose_to_walk` lasts a quant].
-    if !started && req && !tr.path.is_empty() {
+    let skip = !started && req;
+    // Whether the request's skip found the path already played out.
+    let played_out = tr.path.is_empty();
+    if skip && !tr.path.is_empty() {
         tr.path.remove(0);
         st.from = Some(pose.clone());
         tr.t = delta;
@@ -907,6 +910,17 @@ pub fn transit(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun, walking: bo
     st.pose = Some(pose);
     if tr.path.is_empty() {
         run.fam = run.subset;
+        // The path's own states all ended in the FSM's quant: the legs'
+        // request leaves the family's walk `{pose}` state instead, and the
+        // walk clip starts in this quant a quant's frames on [R av2e-30656:
+        // the panicking hero's `from_panic` (near `from_default`'s pose)
+        // ends at 128851 ms, `pose_to_coward_walk` starts and stops there,
+        // `coward_walk` at 2.268].
+        if skip && played_out {
+            st.moving = Some(Moving::Blend { t: 0.0, dur: 0.0 });
+            st.idle_next = None;
+            st.from = None;
+        }
         return false;
     }
     run.transit = Some(tr);
