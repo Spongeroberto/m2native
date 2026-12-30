@@ -1381,6 +1381,14 @@ mod tests {
         p.card = Some((market2, Tab::Merchandise));
         p.fill_card(&mut win, &gui, &vfs, &w);
         assert_eq!(rows(&win, "merchandise_LIST"), [("IMG_SELL_ARTEFACT_OF_REGENERATION".to_owned(), String::new())]);
+        // [R run r64-25732, record_guitree.js "card6"]: a market that
+        // invented "mana potion" shows one Goods row `IMG_SELL_POTION_MANA`
+        // with no text (pages 0, 3, 5, 6).
+        let market3 = w.spawn_building_at("market", m2_sim::loco::V2::new(at.x + 20.0, at.y - 10.0), m2_sim::loco::V2::new(0.0, 1.0), Some(k)).unwrap();
+        w.invent_at(market3, "mana potion");
+        p.card = Some((market3, Tab::Merchandise));
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        assert_eq!(rows(&win, "merchandise_LIST"), [("IMG_SELL_POTION_MANA".to_owned(), String::new())]);
     }
 
     #[test]
