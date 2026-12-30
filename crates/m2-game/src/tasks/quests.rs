@@ -145,7 +145,7 @@ impl ProtectRing {
         let n = (inner as f64 * 0.45f32 as f64).trunc() as i64 as u32;
         let k = if n == 0 { 0 } else { (rng.next_raw() >> 8) % n };
         let d = m2_sim::num::st(k as f64 + inner as f64 * 0.5);
-        let (s, c) = (self.angle as f64).sin_cos();
+        let (s, c) = libm::sincos(self.angle as f64);
         let (c, s) = (m2_sim::num::st(c) as f64, m2_sim::num::st(s) as f64);
         (m2_sim::num::st(d as f64 * c + centre.0 as f64), m2_sim::num::st(d as f64 * s + centre.1 as f64))
     }
@@ -254,8 +254,8 @@ mod tests {
         assert_eq!(rng, probe);
         let a = (a0 + if side { step } else { -step }).to_radians();
         let d = k as f64 + inner as f64 * 0.5;
-        assert!((p.0 as f64 - (100.0 + a.cos() * d)).abs() < 1e-3);
-        assert!((p.1 as f64 - (-50.0 + a.sin() * d)).abs() < 1e-3);
+        assert!((p.0 as f64 - (100.0 + libm::cos(a) * d)).abs() < 1e-3);
+        assert!((p.1 as f64 - (-50.0 + libm::sin(a) * d)).abs() < 1e-3);
         // Always inside [0.5 inner, 0.95 inner).
         for seed in 0..200 {
             let mut r = Lcg::new(seed);

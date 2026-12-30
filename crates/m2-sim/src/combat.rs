@@ -305,7 +305,7 @@ pub fn cooldown_end(now_ms: u32, cd_s: f32) -> u32 {
 
 /// Missile ballistic arc (0x723420): height at planar distance `s` from the start.
 pub fn missile_z(start_z: f32, aim_dz: f32, d2: f32, s: f32) -> f32 {
-    let k = 0.01 * (d2 as f64).powf(0.04);
+    let k = 0.01 * libm::pow(d2 as f64, 0.04);
     let slope = (k * d2 as f64 + aim_dz as f64) / (d2 as f64).sqrt();
     st(start_z as f64 + slope * s as f64 - k * (s as f64) * (s as f64))
 }

@@ -73,7 +73,7 @@ pub(crate) fn pocket(w: &mut World, targets: &[Id], inn: &str, out: &str) {
     let w = a.w;
     for &id in targets {
         let Some(at) = w.ents.get(&id).filter(|e| e.alive && e.unit.is_some()).map(|e| e.pos) else { continue };
-        let d = |l: &Id| w.ents.get(l).map_or(f32::MAX, |e| (e.pos.x - at.x).hypot(e.pos.y - at.y));
+        let d = |l: &Id| w.ents.get(l).map_or(f32::MAX, |e| libm::hypotf(e.pos.x - at.x, e.pos.y - at.y));
         let near = ins.iter().copied().min_by(|a, b| d(a).total_cmp(&d(b)));
         if outs.is_empty() {
             continue;
@@ -1350,7 +1350,7 @@ mod tests {
         let cpos = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap().pos;
         let free: Vec<m2_sim::loco::V2> = (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
             let a = a as f32 * std::f32::consts::TAU / 16.0;
-            m2_sim::loco::V2::new(cpos.x + 20.0 + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+            m2_sim::loco::V2::new(cpos.x + 20.0 + libm::cosf(a) * r as f32, cpos.y + libm::sinf(a) * r as f32)
         }).filter(|q| w.walkable(*q)).take(2).collect();
         let caravan = w.spawn_unit_at("caravan", free[0], w.player, None).unwrap();
         let mage = w.spawn_unit_at("hero_mage_caravan", free[1], w.player, None).unwrap();
@@ -1387,7 +1387,7 @@ mod tests {
         let cpos = w.ents[&cid].pos;
         let p = (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
             let a = a as f32 * std::f32::consts::TAU / 16.0;
-            m2_sim::loco::V2::new(cpos.x + 20.0 + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+            m2_sim::loco::V2::new(cpos.x + 20.0 + libm::cosf(a) * r as f32, cpos.y + libm::sinf(a) * r as f32)
         }).find(|q| w.walkable(*q)).unwrap();
         let rat = w.spawn_unit_at("beast_rat", p, w.player, None).unwrap();
         let rats = |n: &str| m2_game::mission::Term {
@@ -1416,7 +1416,7 @@ mod tests {
         let walk = |w: &crate::world::World, p: m2_sim::loco::V2| {
             (1..40).flat_map(|r| (0..16).map(move |k| (r, k))).map(|(r, k)| {
                 let a = k as f32 * std::f32::consts::TAU / 16.0;
-                m2_sim::loco::V2::new(p.x + a.cos() * r as f32, p.y + a.sin() * r as f32)
+                m2_sim::loco::V2::new(p.x + libm::cosf(a) * r as f32, p.y + libm::sinf(a) * r as f32)
             }).find(|q| w.walkable(*q)).unwrap()
         };
         let (pa, pr) = (walk(&w, m2_sim::loco::V2::new(cpos.x + 15.0, cpos.y)), walk(&w, m2_sim::loco::V2::new(cpos.x + 25.0, cpos.y)));
@@ -1450,7 +1450,7 @@ mod tests {
         let cpos = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap().pos;
         let p = (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
             let a = a as f32 * std::f32::consts::TAU / 16.0;
-            m2_sim::loco::V2::new(cpos.x + 15.0 + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+            m2_sim::loco::V2::new(cpos.x + 15.0 + libm::cosf(a) * r as f32, cpos.y + libm::sinf(a) * r as f32)
         }).find(|q| w.walkable(*q)).unwrap();
         let foe = w.kingdoms.find("monsters").or_else(|| (0..8).find(|x| Some(*x) != w.player));
         let hero = w.spawn_unit_at("hero_warrior", p, Some(k), None).unwrap();
@@ -1486,7 +1486,7 @@ mod tests {
         let walk = |w: &crate::world::World, x: f32| {
             (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
                 let a = a as f32 * std::f32::consts::TAU / 16.0;
-                m2_sim::loco::V2::new(cpos.x + x + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+                m2_sim::loco::V2::new(cpos.x + x + libm::cosf(a) * r as f32, cpos.y + libm::sinf(a) * r as f32)
             }).find(|q| w.walkable(*q)).unwrap()
         };
         let foe = w.kingdoms.find("monsters").or_else(|| (0..8).find(|x| Some(*x) != w.player)).unwrap();
@@ -1521,7 +1521,7 @@ mod tests {
         let cpos = w.ents[&castle].pos;
         let p = (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
             let a = a as f32 * std::f32::consts::TAU / 16.0;
-            m2_sim::loco::V2::new(cpos.x + 20.0 + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+            m2_sim::loco::V2::new(cpos.x + 20.0 + libm::cosf(a) * r as f32, cpos.y + libm::sinf(a) * r as f32)
         }).find(|q| w.walkable(*q)).unwrap();
         let rat = w.spawn_unit_at("beast_rat", p, w.player, None).unwrap();
         for id in [castle, rat] {
@@ -1550,7 +1550,7 @@ mod tests {
         let cpos = w.ents.values().find(|e| e.alive && e.kingdom == w.player && e.has_class("castle")).unwrap().pos;
         let p = (1..40).flat_map(|r| (0..16).map(move |a| (r, a))).map(|(r, a)| {
             let a = a as f32 * std::f32::consts::TAU / 16.0;
-            m2_sim::loco::V2::new(cpos.x + 20.0 + a.cos() * r as f32, cpos.y + a.sin() * r as f32)
+            m2_sim::loco::V2::new(cpos.x + 20.0 + libm::cosf(a) * r as f32, cpos.y + libm::sinf(a) * r as f32)
         }).find(|q| w.walkable(*q)).unwrap();
         let foe = w.kingdoms.find("monsters").or_else(|| (0..8).find(|x| Some(*x) != w.player)).unwrap();
         let rat = w.spawn_unit_at("beast_rat", p, Some(foe), None).unwrap();

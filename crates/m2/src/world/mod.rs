@@ -1646,7 +1646,7 @@ impl World {
         }
         let (pos, f) = (e.pos, e.fwd);
         let s = match (e.def.door_at(old), e.door) {
-            (Some(p), Some(d)) if p[0].hypot(p[1]) > 1e-4 => nav::dist(d, pos) / p[0].hypot(p[1]),
+            (Some(p), Some(d)) if libm::hypotf(p[0], p[1]) > 1e-4 => nav::dist(d, pos) / libm::hypotf(p[0], p[1]),
             _ => 1.0,
         };
         // A level without a door bone (unique_tower_guard upgraded: the game

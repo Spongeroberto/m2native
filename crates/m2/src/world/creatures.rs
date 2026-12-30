@@ -220,7 +220,7 @@ pub fn quant(d: &CreatureDef, c: &mut Creature, g: &dyn Ground, rng: &mut m2_sim
                 let mut tm = of12(&c.m);
                 if d.rand && d.traj.is_some() {
                     let a = ((rng.next_raw() >> 8) % 100) as f32 * 0.03141593;
-                    let (sn, cs) = ((a as f64).sin() as f32, (a as f64).cos() as f32);
+                    let (sn, cs) = (libm::sin(a as f64) as f32, libm::cos(a as f64) as f32);
                     let r = Matrix34 { rows: [[cs, -sn, 0.0], [sn, cs, 0.0], [0.0, 0.0, 1.0]], pos: [0.0; 3] };
                     let o = Matrix34 { rows: tm.rows, pos: [0.0; 3] };
                     tm = Matrix34 { rows: r.then(&o).rows, pos: tm.pos };

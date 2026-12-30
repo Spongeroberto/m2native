@@ -53,8 +53,8 @@ impl SpiralTable {
         while cells.len() < TABLE_CELLS {
             let rf = r as f64;
             let ang = c1 * rf;
-            let dx = ((rf * ang.cos()) * c2).floor() as i32;
-            let dy = (((ang as f32) as f64).sin() * rf * c2).floor() as i32;
+            let dx = ((rf * libm::cos(ang)) * c2).floor() as i32;
+            let dy = (libm::sin((ang as f32) as f64) * rf * c2).floor() as i32;
             if !cells.contains(&(dx, dy)) {
                 cells.push((dx, dy));
             }
@@ -113,8 +113,8 @@ pub fn rand_turn_angle(t: f32, r24: u32) -> f32 {
 /// Turn a direction in the xy plane: c, s = f32 cos/sin of `ang`, then
 /// (f32(c dx - s dy), f32(s dx + c dy), 0) (0x49e447, 0x685ade).
 pub fn rotate_dir(dir: [f32; 3], ang: f32) -> [f32; 3] {
-    let c = st((ang as f64).cos()) as f64;
-    let s = st((ang as f64).sin()) as f64;
+    let c = st(libm::cos(ang as f64)) as f64;
+    let s = st(libm::sin(ang as f64)) as f64;
     let (dx, dy) = (dir[0] as f64, dir[1] as f64);
     [st(c * dx - s * dy), st(s * dx + c * dy), 0.0]
 }

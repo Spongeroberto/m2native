@@ -116,7 +116,7 @@ pub fn node_index(p: f32, off: f32, cell: f32) -> i64 {
 
 /// Slope level from a plane normal's z (`BuildNormals`): 5.625 degrees each.
 pub fn slope_level(nz: f32) -> u8 {
-    let v = trunc0((nz as f64).clamp(-1.0, 1.0).acos() * 10.1859);
+    let v = trunc0(libm::acos((nz as f64).clamp(-1.0, 1.0)) * 10.1859);
     v.clamp(0, 15) as u8
 }
 
@@ -125,11 +125,11 @@ pub fn slope_level(nz: f32) -> u8 {
 pub fn inflate_circle(c: V2, shape_r: f32, net_r: f32) -> Vec<V2> {
     let r = shape_r as f64 + net_r as f64;
     let n = trunc0(5.0 + r).max(3) as usize;
-    let rr = r / (std::f64::consts::PI / n as f64).cos();
+    let rr = r / libm::cos(std::f64::consts::PI / n as f64);
     (0..n)
         .map(|i| {
             let a = i as f64 * 2.0 * std::f64::consts::PI / n as f64;
-            V2::new(st(c.x as f64 + rr * a.cos()), st(c.y as f64 + rr * a.sin()))
+            V2::new(st(c.x as f64 + rr * libm::cos(a)), st(c.y as f64 + rr * libm::sin(a)))
         })
         .collect()
 }
@@ -157,8 +157,8 @@ pub fn portal_cost(ca: V2, fa: f32, cb: V2, fb: f32, p: V2, d: V2) -> f32 {
     };
     let t = t.clamp(0.05, 0.95);
     let x = (p.x as f64 + t * d.x as f64, p.y as f64 + t * d.y as f64);
-    let la = (x.0 - ca.x as f64).hypot(x.1 - ca.y as f64);
-    let lb = (cb.x as f64 - x.0).hypot(cb.y as f64 - x.1);
+    let la = libm::hypot(x.0 - ca.x as f64, x.1 - ca.y as f64);
+    let lb = libm::hypot(cb.x as f64 - x.0, cb.y as f64 - x.1);
     st(la * fa as f64 + lb * fb as f64)
 }
 
@@ -202,7 +202,7 @@ pub fn astar(nodes: &[Node], start: usize, goal: usize, max_cost: f32) -> Search
     let gc = nodes[goal].center;
     let h = |n: usize| {
         let c = nodes[n].center;
-        st(((c.x - gc.x) as f64).hypot((c.y - gc.y) as f64))
+        st(libm::hypot((c.x - gc.x) as f64, (c.y - gc.y) as f64))
     };
     let mut g = vec![INF; nodes.len()];
     let mut prev = vec![usize::MAX; nodes.len()];
@@ -291,7 +291,7 @@ pub fn choose_splitter(segs: &[(V2, V2)], rng: &mut Lcg) -> usize {
     for &c in &cands {
         let (a, b) = segs[c];
         let (ux, uy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-        let l = ux.hypot(uy).max(1e-12);
+        let l = libm::hypot(ux, uy).max(1e-12);
         let (na, nb) = (uy / l, -ux / l);
         let nc = -(na * a.x as f64 + nb * a.y as f64);
         let side = |p: V2| na * p.x as f64 + nb * p.y as f64 + nc;
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn slope_levels() {
         assert_eq!(slope_level(1.0), 0);
-        assert_eq!(slope_level((30f64.to_radians().cos()) as f32), 5);
+        assert_eq!(slope_level((libm::cos(30f64.to_radians())) as f32), 5);
         assert_eq!(slope_level(0.0), 15);
         let c = Cell { height_cm: 100, bits: (5 << 11) | (3 << 4) | 1 };
         assert_eq!((c.pp(), c.land(), c.slope_level(), c.no_data()), (1, 3, 5, false));
@@ -356,8 +356,8 @@ mod tests {
     fn circle_inflation() {
         let v = inflate_circle(V2::new(0.0, 0.0), 1.0, 1.505);
         assert_eq!(v.len(), 7);
-        let r = (v[0].x as f64).hypot(v[0].y as f64);
-        assert!((r - 2.505 / (std::f64::consts::PI / 7.0).cos()).abs() < 1e-5);
+        let r = libm::hypot(v[0].x as f64, v[0].y as f64);
+        assert!((r - 2.505 / libm::cos(std::f64::consts::PI / 7.0)).abs() < 1e-5);
     }
 
     #[test]
@@ -398,11 +398,11 @@ mod portal_tests {
         // Centres cross the portal (x = 1, y in [-1, 1]) at y = 0.5 -> t = 0.75.
         let c = portal_cost(V2::new(0.0, 0.0), 1.0, V2::new(2.0, 1.0), 2.0, V2::new(1.0, -1.0), V2::new(0.0, 2.0));
         let x = (1.0f64, 0.5f64);
-        let want = x.0.hypot(x.1) + 2.0 * (2.0 - x.0).hypot(1.0 - x.1);
+        let want = libm::hypot(x.0, x.1) + 2.0 * libm::hypot(2.0 - x.0, 1.0 - x.1);
         assert!((c as f64 - want).abs() < 1e-5);
         // Parallel: t = 0 clamps to 0.05.
         let c = portal_cost(V2::new(0.0, 0.0), 1.0, V2::new(0.0, 2.0), 1.0, V2::new(1.0, 0.0), V2::new(0.0, 2.0));
         let x = (1.0f64, 0.1f64);
-        assert!((c as f64 - (x.0.hypot(x.1) + (0.0 - x.0).hypot(2.0 - x.1))).abs() < 1e-5);
+        assert!((c as f64 - (libm::hypot(x.0, x.1) + libm::hypot(0.0 - x.0, 2.0 - x.1))).abs() < 1e-5);
     }
 }

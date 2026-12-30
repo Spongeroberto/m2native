@@ -268,7 +268,7 @@ fn install_heroes_destroy_rogue_houses() {
         let r = w.ents[&h].def.radius + 3.0;
         for k in 0..3 {
             let a = k as f32 * 2.1;
-            if let Some(id) = w.spawn_unit_at("hero_warrior", V2::new(p.x + r * a.cos(), p.y + r * a.sin()), w.player, None) {
+            if let Some(id) = w.spawn_unit_at("hero_warrior", V2::new(p.x + r * libm::cosf(a), p.y + r * libm::sinf(a)), w.player, None) {
                 heroes.push(id);
             }
         }
@@ -370,7 +370,7 @@ fn free_spot(w: &mut World, raw: &str, p: V2) -> Option<V2> {
     for ring in 3..40 {
         for k in 0..16 {
             let a = k as f32 * std::f32::consts::TAU / 16.0;
-            let q = V2::new(p.x + a.cos() * ring as f32 * 2.0, p.y + a.sin() * ring as f32 * 2.0);
+            let q = V2::new(p.x + libm::cosf(a) * ring as f32 * 2.0, p.y + libm::sinf(a) * ring as f32 * 2.0);
             if w.can_place(raw, q) {
                 return Some(q);
             }
@@ -501,7 +501,7 @@ fn near_spot(w: &World, p: V2, r: f32) -> V2 {
         for k in 0..16 {
             let a = k as f32 * std::f32::consts::TAU / 16.0;
             let d = (ring as f32 * 1.0).min(r);
-            let q = V2::new(p.x + a.cos() * d, p.y + a.sin() * d);
+            let q = V2::new(p.x + libm::cosf(a) * d, p.y + libm::sinf(a) * d);
             if w.walkable(q) {
                 return q;
             }
@@ -753,7 +753,7 @@ fn install_upgrade_the_warrior_guild() {
     // sit at the same spot.
     let (p0, p1) = (e.def.door_at(0).unwrap(), e.def.door_at(1).unwrap());
     let d = e.door.unwrap();
-    let (f, s) = (e.fwd, nav::dist(door0, e.pos) / p0[0].hypot(p0[1]));
+    let (f, s) = (e.fwd, nav::dist(door0, e.pos) / libm::hypotf(p0[0], p0[1]));
     let want = V2::new(e.pos.x + (p1[0] * f.x - p1[1] * f.y) * s, e.pos.y + (p1[0] * f.y + p1[1] * f.x) * s);
     assert!(nav::dist(d, want) < 1e-3, "{d:?} {want:?}");
     let rogue = w.defs.get(&w.vfs.clone(), "guild_rogue").unwrap();
@@ -4988,7 +4988,7 @@ fn units_box_their_poses_as_the_game_13_anim13() {
         for r in su.get(&t).into_iter().flat_map(|v| v["rows"].as_array().unwrap()) {
             let gb: Vec<f32> = r[7][1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
             let c = V2::new((gb[0] + gb[3]) / 2.0, (gb[1] + gb[4]) / 2.0);
-            let Some(e) = w.ents.values().filter(|e| e.alive && e.unit.is_some() && e.def.name == r[4].as_str().unwrap()).min_by(|a, b| (a.pos.x - c.x).hypot(a.pos.y - c.y).total_cmp(&(b.pos.x - c.x).hypot(b.pos.y - c.y))) else { continue };
+            let Some(e) = w.ents.values().filter(|e| e.alive && e.unit.is_some() && e.def.name == r[4].as_str().unwrap()).min_by(|a, b| libm::hypotf(a.pos.x - c.x, a.pos.y - c.y).total_cmp(&libm::hypotf(b.pos.x - c.x, b.pos.y - c.y))) else { continue };
             areas += 1;
             inside += e.inside.is_some() as usize;
             let b = w.unit_area(e);
@@ -5103,7 +5103,7 @@ fn path_storage_is_the_game_13_anim13() {
         // position (the map's two decimals) [I]: within 3 m of the zone's
         // box centre in the same place of the sequence (the town buildings'
         // zones are off their positions by up to 2.7 m).
-        assert!((p.2 - g.2).hypot(p.3 - g.3) < 3.0, "zone {k}: port {p:?}, game {g:?}");
+        assert!(libm::hypotf(p.2 - g.2, p.3 - g.3) < 3.0, "zone {k}: port {p:?}, game {g:?}");
     }
     assert_eq!(leaf_miss, 0);
 }
@@ -5212,7 +5212,7 @@ fn ratking_at(spot: V2) -> Option<(World, Id)> {
     let e = w.ents.get_mut(&king).unwrap();
     e.pos = spot;
     let d = V2::new(spot.x - 112.30, spot.y - 59.43);
-    let n = d.x.hypot(d.y);
+    let n = libm::hypotf(d.x, d.y);
     e.fwd = V2::new(d.x / n, d.y / n);
     Some((w, king))
 }
@@ -5238,13 +5238,13 @@ fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
             w.quant(TICK_MS);
             let p = w.ents[&king].pos;
             let dt = w.now() - t0;
-            if moved.is_none() && (p.x - start.x).hypot(p.y - start.y) > 0.05 {
+            if moved.is_none() && libm::hypotf(p.x - start.x, p.y - start.y) > 0.05 {
                 moved = Some(dt);
             }
             if arrived.is_none() && at_door(p, near) {
                 arrived = Some(dt);
             }
-            if (p.x - near.x).hypot(p.y - near.y) > 5.0 && (p.x - start.x).hypot(p.y - start.y) > 5.0 {
+            if libm::hypotf(p.x - near.x, p.y - near.y) > 5.0 && libm::hypotf(p.x - start.x, p.y - start.y) > 5.0 {
                 assert!(doors.iter().any(|d| at_door(p, *d)), "out at {p:?}, not a sewers door");
                 assert!(w.ents[&king].inside.is_some(), "put out while still going in");
                 return (moved, arrived, dt, p);
@@ -5280,7 +5280,7 @@ fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
         for _ in 0..(4_000 / TICK_MS) {
             w.quant(TICK_MS);
             let p = w.ents[&king].pos;
-            if out.is_none() && (p.x - here.x).hypot(p.y - here.y) > 5.0 {
+            if out.is_none() && libm::hypotf(p.x - here.x, p.y - here.y) > 5.0 {
                 out = Some(w.now() - t0);
             }
         }

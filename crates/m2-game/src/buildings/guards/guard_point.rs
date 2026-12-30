@@ -226,8 +226,8 @@ impl GuardPoint {
         let mut pts = [[owner_x, owner_y]; PATROL_POINT_COUNT];
         for p in pts.iter_mut() {
             let t = c * a;
-            p[0] = st(t.cos() * ring as f64 + owner_x as f64);
-            p[1] = st(t.sin() * ring as f64 + owner_y as f64);
+            p[0] = st(libm::cos(t) * ring as f64 + owner_x as f64);
+            p[1] = st(libm::sin(t) * ring as f64 + owner_y as f64);
             a += PATROL_STEP as f64;
         }
         let s = self.delta_angle as f64 + self.start_angle as f64;

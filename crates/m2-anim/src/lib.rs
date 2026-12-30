@@ -288,9 +288,9 @@ pub fn slerp(a: [f32; 4], mut b: [f32; 4], w: f32) -> [f32; 4] {
     let (ka, kb) = if d > 0.9999 {
         (1.0 - w, w)
     } else {
-        let th = d.min(1.0).acos();
-        let sn = th.sin();
-        (((1.0 - w) * th).sin() / sn, (w * th).sin() / sn)
+        let th = libm::acosf(d.min(1.0));
+        let sn = libm::sinf(th);
+        (libm::sinf((1.0 - w) * th) / sn, libm::sinf(w * th) / sn)
     };
     let q: [f32; 4] = std::array::from_fn(|k| a[k] * ka + b[k] * kb);
     let n = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);

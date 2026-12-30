@@ -658,7 +658,7 @@ fn escape_point(nav: &Nav, p: &mut Passage<'_>, pos: V2, radius: f32, k: u32, tr
         let d = ((p.rng.next_raw() >> 8) as f32 * 2.980_232_2e-8 + 0.5) * pow * radius;
         let a = (p.rng.next_raw() >> 8) as f32 * 3.745_070_4e-7;
         let a = a as f64;
-        let q = V2::new(pos.x + (a.cos() as f32) * d, d * (a.sin() as f32) + pos.y);
+        let q = V2::new(pos.x + (libm::cos(a) as f32) * d, d * (libm::sin(a) as f32) + pos.y);
         if !position_blocked(nav, p, q, radius, false) {
             return Some(q);
         }
@@ -1192,7 +1192,7 @@ pub fn dist(a: V2, b: V2) -> f32 {
 }
 
 pub fn rotate(v: V2, a: f32) -> V2 {
-    let (s, c) = a.sin_cos();
+    let (s, c) = libm::sincosf(a);
     let r = V2::new(c * v.x - s * v.y, s * v.x + c * v.y);
     let l = (r.x * r.x + r.y * r.y).sqrt().max(1e-9);
     V2::new(r.x / l, r.y / l)

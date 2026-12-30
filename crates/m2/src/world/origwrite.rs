@@ -446,7 +446,7 @@ impl World {
             ed.insert(last_ext, format!("\r\n{}", self.extenders_text(e)));
             match parts {
                 Some(p) => {
-                    let deg = e.fwd.y.atan2(e.fwd.x).to_degrees();
+                    let deg = libm::atan2f(e.fwd.y, e.fwd.x).to_degrees();
                     if let Some(stamp) = &p.stamp {
                         ed.insert(last_ent, format!("\r\n{{entity {} {}\r\n\t{{position {} {}}}\r\n\t{{xform zl {} scale {}}}\r\n}}", q(stamp), hex(next as Id), fmt_f(e.pos.x as f64), fmt_f(e.pos.y as f64), fmt_f(deg as f64), fmt_f(p.scale as f64)));
                         next += 1;
@@ -639,7 +639,7 @@ impl World {
     fn entity_text(&self, e: &super::Ent) -> String {
         let mut s = format!("{{entity {} {}\r\n\t{{player 255}}\r\n\t{{operatable}}\r\n\t{{position {} {}}}\r\n", q(&e.def.name), hex(e.id), fmt_f(e.pos.x as f64), fmt_f(e.pos.y as f64));
         if e.kind == Kind::Building {
-            let deg = e.fwd.y.atan2(e.fwd.x).to_degrees();
+            let deg = libm::atan2f(e.fwd.y, e.fwd.x).to_degrees();
             s += &format!("\t{{xform zl {}}}\r\n", fmt_f(deg as f64));
         }
         if let Some(k) = self.kingdom_name(e) {
@@ -1310,7 +1310,7 @@ pub fn headless(vfs: std::sync::Arc<m2_vfs::Vfs>, map: Option<&str>, load: Optio
             let cpos = w.ents[&c].pos;
             let spot = (3..40).flat_map(|ring| (0..16).map(move |k| (ring, k))).find_map(|(ring, k)| {
                 let a = k as f32 * std::f32::consts::TAU / 16.0;
-                let q = m2_sim::loco::V2::new(cpos.x + a.cos() * ring as f32 * 2.0, cpos.y + a.sin() * ring as f32 * 2.0);
+                let q = m2_sim::loco::V2::new(cpos.x + libm::cosf(a) * ring as f32 * 2.0, cpos.y + libm::sinf(a) * ring as f32 * 2.0);
                 w.can_place(raw, q).then_some(q)
             });
             let built = spot.and_then(|q| w.build(c, raw, q, m2_sim::loco::V2::new(1.0, 0.0)));

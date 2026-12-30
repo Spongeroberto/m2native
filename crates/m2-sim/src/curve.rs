@@ -143,7 +143,7 @@ impl Rotor {
         if PI_F < sweep.abs() {
             return true;
         }
-        let mut ang = (self.base.y as f64 - self.pos.y as f64).atan2(self.base.x as f64 - self.pos.x as f64) - (sweep * 0.0 + arc.a0 as f64);
+        let mut ang = libm::atan2(self.base.y as f64 - self.pos.y as f64, self.base.x as f64 - self.pos.x as f64) - (sweep * 0.0 + arc.a0 as f64);
         if PI_F < ang {
             ang -= TWO_PI_F;
         } else if ang < -PI_F {
@@ -396,8 +396,8 @@ pub struct Arc {
 
 impl Arc {
     pub fn new(from: V2, to: V2, c: V2, r: f32, flag: bool) -> Self {
-        let a0 = (from.y as f64 - c.y as f64).atan2(from.x as f64 - c.x as f64);
-        let mut a1 = (to.y as f64 - c.y as f64).atan2(to.x as f64 - c.x as f64);
+        let a0 = libm::atan2(from.y as f64 - c.y as f64, from.x as f64 - c.x as f64);
+        let mut a1 = libm::atan2(to.y as f64 - c.y as f64, to.x as f64 - c.x as f64);
         if flag {
             if a1 < a0 {
                 a1 += TWO_PI_F;
@@ -413,14 +413,14 @@ impl Arc {
     /// 0x10107e80.
     pub fn position(&self, t: f32) -> V2 {
         let a = self.angle(t);
-        let (cs, sn) = (st(a.cos()) as f64, st(a.sin()) as f64);
+        let (cs, sn) = (st(libm::cos(a)) as f64, st(libm::sin(a)) as f64);
         let r = self.r as f64;
         V2::new(st(self.c.x as f64 + cs * r), st(r * sn + self.c.y as f64))
     }
     /// 0x101082a0.
     pub fn tangent(&self, t: f32) -> V2 {
         let a = self.angle(t);
-        let (cs, sn) = (st(a.cos()), st(a.sin()));
+        let (cs, sn) = (st(libm::cos(a)), st(libm::sin(a)));
         if self.sweep < 0.0 {
             V2::new(sn, -cs)
         } else {
@@ -512,7 +512,7 @@ pub fn build(segs: &mut [Seg]) {
         return;
     }
     segs[0].flags |= CORNER;
-    let lim = st((0.005_f32 as f64).cos()) as f64;
+    let lim = st(libm::cos(0.005_f32 as f64)) as f64;
     for i in 0..n - 1 {
         let a = segs[i].traj.tangent(1.0);
         let b = segs[i + 1].traj.tangent(0.0);
@@ -648,8 +648,8 @@ impl Controller {
 /// atan2 calls would not when the turn is tiny.
 pub fn heading_change(from: V2, to: V2) -> f64 {
     let (fx, fy, tx, ty) = (from.x as f64, from.y as f64, to.x as f64, to.y as f64);
-    let raw = ty.atan2(tx) - fy.atan2(fx);
-    let d = (fx * ty - fy * tx).atan2(fx * tx + fy * ty);
+    let raw = libm::atan2(ty, tx) - libm::atan2(fy, fx);
+    let d = libm::atan2(fx * ty - fy * tx, fx * tx + fy * ty);
     // The raw difference lies in (-2π, 2π); bring d onto the same branch.
     let tau = std::f64::consts::TAU;
     let a = d + ((raw - d) / tau).round() * tau;
@@ -693,7 +693,7 @@ pub fn follow_step(ctl: &mut Controller, segs: &[Seg], speed: f32, dt: f32, norm
     let tan = ctl.tangent(segs);
     let p = ctl.position(segs);
     let turn = st(heading_change(fwd, tan));
-    let (cs, sn) = (st((turn as f64).cos()) as f64, st((turn as f64).sin()) as f64);
+    let (cs, sn) = (st(libm::cos(turn as f64)) as f64, st(libm::sin(turn as f64)) as f64);
     let (fx, fy) = (fwd.x as f64, fwd.y as f64);
     let (rx, ry) = (st(cs * fx - sn * fy) as f64, st(cs * fy + sn * fx) as f64);
     // SetPlacement re-orthonormalises the matrix against +Z (scene 0x10004da0).
