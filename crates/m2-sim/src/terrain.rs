@@ -114,6 +114,48 @@ impl Field {
         self.cells[y * self.w + x]
     }
 
+    /// The slope value `BuildNormals` truncates to a level at sample
+    /// (x, y): acos of the fitted plane's normal z times the levels per
+    /// radian.
+    pub fn slope_value(&self, x: i64, y: i64) -> f32 {
+        let cl = |v: i64, max: usize| v.clamp(0, max as i64 - 1);
+        let inv = st(1.0 / w(self.cell));
+        let c = self.cell(x as usize, y as usize);
+        // The FPU runs at 53 bits (control word 0x27F): the heights'
+        // products and their difference, the normal's terms, its z and
+        // the acos stay in the register; only dz, the plane's a and b and
+        // the scaled angle are stored as f32 [O, REA assembly 0x100b4476..
+        // 0x100b453d].
+        let mut nz = w(K_Z);
+        if !c.no_data() {
+            let mut g = Integrator::default();
+            for (dx, dy) in OFFSETS {
+                let nx = cl(x + dx as i64, self.w) as usize;
+                let ny = cl(y + dy as i64, self.h) as usize;
+                let n = self.cell(nx, ny);
+                if n.no_data() {
+                    continue;
+                }
+                // 0x101221ac: 0.01 as f32.
+                let hn = w(0.01f32) * n.height_cm as f64;
+                let hc = w(0.01f32) * c.height_cm as f64;
+                let dz = st((hn - hc) * w(inv));
+                g.integrate(dx as f32, dy as f32, dz);
+            }
+            if g.n >= 3 {
+                if let Some((a, b)) = g.plane() {
+                    let (a, b) = (-w(a), -w(b));
+                    let s1 = b * b + a * a + 1.0;
+                    if w(NORMAL_EPS) < s1 {
+                        nz = 1.0 / s1.sqrt();
+                    }
+                }
+            }
+        }
+        let v = st(nz.clamp(-1.0, 1.0).acos() * w(LEVELS_PER_RADIAN));
+        v
+    }
+
     /// `BuildNormals` (0x100b41f0) over the samples from `lo - 3` to
     /// `hi + 3` (clamped, inclusive): each sample's slope level from the
     /// plane through its nine neighbours at ±3 / ±2 samples.
@@ -121,38 +163,9 @@ impl Field {
         let cl = |v: i64, max: usize| v.clamp(0, max as i64 - 1);
         let (x0, y0) = (cl(lo.0 - 3, self.w), cl(lo.1 - 3, self.h));
         let (x1, y1) = (cl(hi.0 + 3, self.w), cl(hi.1 + 3, self.h));
-        let inv = st(1.0 / w(self.cell));
         for y in y0..=y1 {
             for x in x0..=x1 {
-                let c = self.cell(x as usize, y as usize);
-                let mut nz = K_Z;
-                if !c.no_data() {
-                    let mut g = Integrator::default();
-                    for (dx, dy) in OFFSETS {
-                        let nx = cl(x + dx as i64, self.w) as usize;
-                        let ny = cl(y + dy as i64, self.h) as usize;
-                        let n = self.cell(nx, ny);
-                        if n.no_data() {
-                            continue;
-                        }
-                        // 0x101221ac: 0.01 as f32.
-                        let hn = st(w(0.01f32) * n.height_cm as f64);
-                        let hc = st(w(0.01f32) * c.height_cm as f64);
-                        let dz = st(w(st(w(hn) - w(hc))) * w(inv));
-                        g.integrate(dx as f32, dy as f32, dz);
-                    }
-                    if g.n >= 3 {
-                        if let Some((a, b)) = g.plane() {
-                            let (a, b) = (-a, -b);
-                            let s = st(w(st(w(b) * w(b))) + w(st(w(a) * w(a))));
-                            let s1 = st(w(s) + 1.0);
-                            if NORMAL_EPS < s1 {
-                                nz = st(1.0 / w(st(w(s1).sqrt())));
-                            }
-                        }
-                    }
-                }
-                let v = st(w(nz).clamp(-1.0, 1.0).acos() * w(LEVELS_PER_RADIAN));
+                let v = self.slope_value(x, y);
                 let level = trunc0(v as f64).clamp(0, 15) as u16;
                 let i = y as usize * self.w + x as usize;
                 self.cells[i].bits = (self.cells[i].bits & !0x7800) | (level << 11);
