@@ -5241,7 +5241,15 @@ fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
     // The out door is a synced draw (0x6c20d0) that may name the lair it
     // went into (the king then comes back out of that door): the stream
     // there depends on the first 55 s of fights, so such a draw is retried
-    // on a fresh load with the generator stepped on.
+    // on a fresh load with the generator stepped on. Every try walks and
+    // goes in as run 27; a retried one must come back out of that lair's
+    // own door, in its fade's time.
+    let walk_in = |moved: Option<i64>, arrived: Option<i64>| {
+        let moved = moved.expect("the walk");
+        assert!((500..=1_000).contains(&moved), "walked {moved} ms on");
+        let arrived = arrived.expect("the nearest door");
+        assert!((3_500..=4_300).contains(&arrived), "at the door {arrived} ms on");
+    };
     let pocket = |w: &mut World, start: V2| -> Option<(Option<i64>, Option<i64>, i64, V2)> {
         let t0 = w.now();
         super::script::pocket(w, &[king], "sewers", "sewers");
@@ -5258,6 +5266,11 @@ fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
             }
             went_in |= w.ents[&king].inside.is_some();
             if went_in && w.ents[&king].inside.is_none() && (p.x - near.x).hypot(p.y - near.y) <= 5.0 {
+                walk_in(moved, arrived);
+                // Put out at the door, a step off it by the quant's end.
+                assert!((p.x - near.x).hypot(p.y - near.y) < 0.1, "back out at {p:?}, not the lair's own door");
+                // Put out (4.6..5.5 s on, as below), then the fade back.
+                assert!((4_600..=8_500).contains(&dt), "back out {dt} ms on");
                 return None;
             }
             if (p.x - near.x).hypot(p.y - near.y) > 5.0 && (p.x - start.x).hypot(p.y - start.y) > 5.0 {
@@ -5278,10 +5291,7 @@ fn install_pocket_walks_into_the_nearest_lair_as_run_27() {
             pocket(&mut w, start).map(|r| (w, r))
         })
         .expect("no Pocket left for another lair");
-    let moved = moved.expect("the walk");
-    assert!((500..=1_000).contains(&moved), "walked {moved} ms on");
-    let arrived = arrived.expect("the nearest door");
-    assert!((3_500..=4_300).contains(&arrived), "at the door {arrived} ms on");
+    walk_in(moved, arrived);
     assert!((4_600..=5_500).contains(&out), "out {out} ms on");
     // Out of the building after the fade back (UseBuildingTask's door fade).
     for _ in 0..(3_000 / TICK_MS) {
@@ -5848,9 +5858,11 @@ fn fight13_draws_follow_the_game() {
             33_203 => assert_eq!(sw, None, "the clip stopped a quant past its last frame"),
             33_268 => assert!(sw.is_some_and(|s| s.0.is_none() && s.2.is_some_and(|x| (x - 0.065).abs() < 1e-4)), "restarted without a blend: {sw:?}"),
             // The second hit fells the house; its clip plays on to its
-            // last frame (110.49 at 36880, stopped at 36950) and the
-            // AttackEntityTask holds until then; the game's idle request
-            // comes at 37159 and the walk to the next house at 37291.
+            // last frame (110.49 at 36880, stopped at 36950). The stop
+            // forces an update that still finds the Attacker busy; the
+            // next (37090) ends the task and takes the next house (the
+            // idle request at 37159), whose walk starts at 37227
+            // (`pose_to_walk` at 37291).
             34_420 | 36_880 => assert!(sw.is_some_and(|s| s.1), "{t}: the killing blow's clip still on: {sw:?}"),
             36_950 => assert_eq!(sw, None, "the clip stopped a quant past its last frame"),
             _ => {}
@@ -5858,10 +5870,12 @@ fn fight13_draws_follow_the_game() {
         if t >= 34_420 {
             let house = w.ents.values().filter(|e| e.def.name == "peasant_house1").min_by(|a, b| super::nav::dist(a.pos, ogre.pos).total_cmp(&super::nav::dist(b.pos, ogre.pos))).unwrap();
             let task = ogre.unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| (t.kind, t.target));
-            if t < 36_950 {
+            let walking = ogre.unit.as_ref().and_then(|u| u.task.as_ref()).and_then(|t| t.fight.as_ref()).is_some_and(|f| f.walk.is_some());
+            if t < 37_090 {
                 assert!(!house.alive && task == Some((m2_game::behaviour::ids::TaskKind::AttackEntity, Some(house.id))), "{t}: still on the felled house: {task:?} {sw:?}");
-            } else if t == 37_291 {
-                assert!(task.is_some_and(|(k, tg)| k == m2_game::behaviour::ids::TaskKind::AttackEntity && tg != Some(house.id)), "the next house at 37291: {task:?}");
+            } else {
+                assert!(task.is_some_and(|(k, tg)| k == m2_game::behaviour::ids::TaskKind::AttackEntity && tg != Some(house.id)), "{t}: on the next house: {task:?}");
+                assert_eq!(walking, t >= 37_227, "{t}: the walk starts at 37227");
             }
         }
         if parted {

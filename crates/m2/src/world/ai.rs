@@ -1333,7 +1333,7 @@ fn fight_step(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
         // hit at 34420 felled the first house, its blow clip ran to 37159
         // (`pose_to_idle`) and the walk to the next house started at
         // 37291; the port had walked off at the kill].
-        let swinging = w.ents.get(&id).is_some_and(|e| e.fighter.swing.as_ref().is_some_and(|s| s.target == f.target));
+        let swinging = w.swing_stops.contains(&id) || w.ents.get(&id).is_some_and(|e| e.fighter.swing.as_ref().is_some_and(|s| s.target == f.target));
         return if swinging { Status::Working } else { Status::Done };
     }
     elixir_poll(w, id, f);

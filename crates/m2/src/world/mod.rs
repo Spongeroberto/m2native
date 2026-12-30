@@ -873,6 +873,10 @@ pub struct World {
     /// The units whose AnimationsFSM has quanted in this quant (not saved:
     /// empty between quants).
     pub(crate) fsm_quanted: std::collections::BTreeSet<Id>,
+    /// The units whose swing clip stopped in this quant after its hit (not
+    /// saved: empty between quants): their Attacker is still busy to this
+    /// quant's behaviour (`fight_step`).
+    pub(crate) swing_stops: std::collections::BTreeSet<Id>,
     /// Units killed in this quant after their FSM's quant: their death
     /// request waits for the next (not saved: empty between quants).
     pub(crate) late_deaths: std::collections::BTreeSet<Id>,
@@ -1599,6 +1603,7 @@ impl World {
             death_poses: BTreeMap::new(),
             deaths: BTreeMap::new(),
             fsm_quanted: Default::default(),
+            swing_stops: Default::default(),
             late_deaths: Default::default(),
             graves: Default::default(),
             anim_runs: BTreeMap::new(),
@@ -2214,6 +2219,7 @@ impl World {
     fn units(&mut self, now: i64, delta: f32, new_from: Id, early: &[Id]) {
         let mut ids: Vec<Id> = self.ents.iter().filter(|(_, e)| e.unit.is_some() && e.alive).map(|(i, _)| *i).collect();
         let hits = std::mem::take(&mut self.hits);
+        self.swing_stops.clear();
         // Units made during this quant first quant in the next (run L: the
         // castle's taxer, guard and peasant, spawned in the first quant,
         // take their first behaviour update in the second) [R]; those the

@@ -505,7 +505,27 @@ impl World {
             return;
         };
         if fsm.blend.is_none() && fsm.time > fsm.last {
-            self.ents.get_mut(&id).unwrap().fighter.swing = None;
+            let e = self.ents.get_mut(&id).unwrap();
+            e.fighter.swing = None;
+            // The clip's end notify (0x37 with 2, ActionManager 0x70cc70)
+            // runs 0x70bf90: an executed action (state 3) is reset (+0x38
+            // -1) and notify 0x30 sent to the owner, which forces its
+            // behaviour's next update (0x4b7116) [O]. It comes in the
+            // FSM's quant, after the Attacker's, so this quant's
+            // behaviour still finds the Attacker busy (`swing_stops`)
+            // and the next decides [R fight13-38644: the felled house's
+            // blow stopped at 36950, the idle request at 37159 and
+            // `pose_to_walk` at 37291, a quant after the new task's
+            // updates at 37090 and 37227].
+            if sw.hit_done {
+                let alive = e.alive;
+                if let Some(b) = e.unit.as_mut().and_then(|u| u.behaviour.as_mut()) {
+                    if b.lock == 0 && alive {
+                        b.is_force = true;
+                    }
+                }
+                self.swing_stops.insert(id);
+            }
             return;
         }
         fsm.time = m2_sim::num::st(fsm.time as f64 + delta as f64);
