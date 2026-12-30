@@ -5862,6 +5862,173 @@ fn install_death_animation_is_saved_13() {
     assert_eq!(b.death_poses.get(&id), Some(&before));
 }
 
+/// A death request waits for the FSM's next quant at the entity's place:
+/// a unit killed in a quant before its own entity's quant starts its death
+/// there, one killed after it in the next [R av2e-30656: undead_skeletons
+/// killed in fights start `death` in the death quant (4) or the next (3);
+/// with that start all 11 phase-0 ends replay to the game's quant]. A hero
+/// kills a skeleton of 1 hp, the two made in either order (units quant in
+/// id order).
+#[test]
+fn install_death_starts_at_the_victims_fsm_quant() {
+    for skel_first in [false, true] {
+        let Some(mut w) = single_01(5) else { return };
+        w.quant(TICK_MS);
+        let k = w.player.unwrap();
+        let foe = enemy_kingdom(&w, k);
+        quiet(&mut w);
+        let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+        let (hp, sp) = (near_spot(&w, c, 20.0), near_spot(&w, c, 22.0));
+        let mk = |w: &mut World, hero: bool| if hero { w.spawn_unit_at("hero_warrior", hp, Some(k), None).unwrap() } else { w.spawn_unit_at("undead_skeleton", sp, Some(foe), None).unwrap() };
+        let (a, b) = (mk(&mut w, !skel_first), mk(&mut w, skel_first));
+        let (hero, skel) = if skel_first { (b, a) } else { (a, b) };
+        assert!((skel < hero) == skel_first);
+        w.ents.get_mut(&skel).unwrap().hp = 1.0;
+        let mut started = None;
+        for _ in 0..(30_000 / TICK_MS) {
+            w.quant(TICK_MS);
+            if !w.ents[&skel].alive {
+                started = Some(w.death_poses.contains_key(&skel));
+                break;
+            }
+        }
+        let started = started.expect("the skeleton dies");
+        let by_hero = w.events.iter().any(|e| matches!(e, Event::Killed { victim, killer: Some(h) } if *victim == skel && *h == hero));
+        assert!(by_hero, "killed by the hero");
+        // Its FSM quanted before the hero's blow when it comes first.
+        assert_eq!(started, !skel_first, "skel_first {skel_first}");
+        w.quant(TICK_MS);
+        assert!(w.death_poses.contains_key(&skel));
+    }
+}
+
+/// The corpse's box [R fight13-38644, undead_skeleton 0x4dc04048]: after
+/// `pose_from_death` the box is the death clip's last frame (122213 ms),
+/// and the tombstone's grave volume (UnitDeath phase 6, 0x553730 →
+/// 0x552d10) raises its top to (0.5 + 0.4) x 1.4 at 123871. In play the
+/// corpse's zone timer keeps remaking its box, which stays in the storage.
+#[test]
+fn install_corpse_box_takes_the_grave_volume_fight13() {
+    let game_pose = [-1.677f32, -0.383, -0.5, 0.664, 1.614, 0.813];
+    let game_grave = [-1.677f32, -0.383, -0.5, 0.664, 1.614, 1.26];
+    let Some(mut w) = single_01(5) else { return };
+    let vfs = w.vfs.clone();
+    let m = w.defs.get(&vfs, "undead_skeleton").unwrap().pose.clone().unwrap();
+    let ci = m.clip_index("death").unwrap();
+    let last = m.clip(ci, m.clips[ci].last);
+    let near = |b: [f32; 6], g: [f32; 6]| (0..6).all(|k| (b[k] - g[k]).abs() < 0.01);
+    assert!(near(m.local_box(&last), game_pose), "{:?}", m.local_box(&last));
+    assert!(near(m.local_box_with(&last, true), game_grave), "{:?}", m.local_box_with(&last, true));
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let foe = enemy_kingdom(&w, k);
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let (hp, sp) = (near_spot(&w, c, 20.0), near_spot(&w, c, 22.0));
+    let _hero = w.spawn_unit_at("hero_warrior", hp, Some(k), None).unwrap();
+    let skel = w.spawn_unit_at("undead_skeleton", sp, Some(foe), None).unwrap();
+    w.ents.get_mut(&skel).unwrap().hp = 1.0;
+    for _ in 0..(30_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if !w.ents[&skel].alive {
+            break;
+        }
+    }
+    assert!(!w.ents[&skel].alive, "the skeleton dies");
+    let mut boxes = std::collections::BTreeSet::new();
+    let (mut pose_box, mut grave_box) = (None, None);
+    for _ in 0..(20_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        let Some(ph) = w.death_phase(skel) else { break };
+        let Some(b) = w.poses.get(&skel).and_then(|p| p.local) else { continue };
+        boxes.insert(b.map(|x| (x * 1000.0) as i32));
+        if ph == 2 {
+            pose_box = Some(b);
+        }
+        if ph == 6 || ph == 4 {
+            grave_box = Some(b);
+        }
+    }
+    assert!(boxes.len() > 5, "the dying skeleton's box follows its pose: {}", boxes.len());
+    assert!(pose_box.is_some_and(|b| near(b, game_pose)), "{pose_box:?}");
+    assert!(grave_box.is_some_and(|b| near(b, game_grave)), "{grave_box:?}");
+}
+
+/// The panic path's legs [R av2e-30656, hero_warrior 0x395e85d8]: its
+/// walk in `move_default` ends at 128660 ms as its subset switches to
+/// "panic"; the new walk arms at 128725 (0x4203d0 asks then and at 128788),
+/// `from_default` (`pose_to_idle` 0.07) plays from 128788, and at 128851
+/// `from_panic` and `pose_to_coward_walk` pass and `coward_walk` starts,
+/// with `can_move` and the first step.
+#[test]
+fn panic_walk_legs_follow_the_game_av2e() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/av2e-30656/m2oracle-30656-loadsteps.jsonl") else { return };
+    use super::nav::Motion;
+    use super::pose::{AnimRun, Moving, PoseState};
+    use m2_sim::loco::{FootMover, V2};
+    let hero = "0x395e85d8";
+    let mut mv: std::collections::BTreeMap<u32, serde_json::Value> = Default::default();
+    let mut aq: std::collections::HashMap<u32, serde_json::Value> = Default::default();
+    for l in text.lines() {
+        if !l.contains(hero) || !(l.starts_with("{\"ev\":\"mv\"") || l.starts_with("{\"ev\":\"aq\"")) {
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        let t = v["t"].as_u64().unwrap() as u32;
+        if !(128600..=129000).contains(&t) {
+            continue;
+        }
+        if v["ev"] == "mv" && v["o"] == hero {
+            mv.insert(t, v);
+        } else if v["ev"] == "aq" && v["e"] == hero {
+            aq.insert(t, v["a"].clone());
+        }
+    }
+    let qs = [128725u32, 128788, 128851, 128908];
+    let p2 = |v: &serde_json::Value| V2::new(v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32);
+    let game_first = qs.iter().copied().find(|q| p2(&mv[q]["before"]) != p2(&mv[q]["after"]));
+    assert_eq!(game_first, Some(128851));
+    let vfs = Arc::new(vfs);
+    let mut defs = super::defs::Defs::new(&vfs);
+    let def = defs.get(&vfs, "hero_warrior").unwrap();
+    let m = def.pose.clone().unwrap();
+    let g = m.fsm.clone().unwrap();
+    let (panic, default) = (g.subset("panic").unwrap(), g.subset("default").unwrap());
+    let names = |p: Option<Vec<u16>>| p.unwrap().iter().map(|&k| g.states[k as usize].name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(g.legs_search(g.state("move_default").unwrap(), "move", Some(panic))), ["from_default", "from_panic", "pose_to_move_panic", "move_panic"]);
+    let walk = m.walk.unwrap().0;
+    // The walk clip's frame the FSM's quant at 128725 leaves.
+    let f0 = aq[&128725][0][2].as_f64().unwrap() as f32;
+    let mut st = PoseState { pose: Some(m.clip(walk, f0)), moving: Some(Moving::Walk { frame: f0 }), ..Default::default() };
+    let mut run = AnimRun { subset: panic, fam: default, fear: true, ..Default::default() };
+    let mut pos = p2(&mv[&128725]["before"]);
+    let mut fwd = V2::new(1.0, 0.0);
+    let nav = Nav::none([0.0, 0.0, 200.0, 200.0]);
+    let mut motion = Motion::new(FootMover::new([3.0, 3.0, 1.5], 300.0, 2.0, true));
+    motion.walk(&nav, pos, fwd, V2::new(pos.x + 5.0, pos.y), -1.0, true, None);
+    let mut first = None;
+    let mut log = Vec::new();
+    for (i, q) in qs.into_iter().enumerate() {
+        let d = mv[&q]["dt"].as_f64().unwrap() as f32;
+        if i > 0 && !super::pose::transit(&m, &mut st, &mut run, true, d) {
+            super::pose::animate(&m, &mut st, None, None, None, d, &m.family(run.fam));
+        }
+        let can = super::pose::can_move(&run, &st);
+        let was = pos;
+        (pos, fwd) = motion.step(pos, fwd, d, (0.0, 0.0), Some(can), |_| false);
+        run.move_req = motion.requested;
+        if first.is_none() && pos != was {
+            first = Some(q);
+        }
+        log.push((q, can, run.transit.as_ref().map(|t| t.path.iter().map(|&k| g.states[k as usize].name.clone()).collect::<Vec<_>>()), run.fam, st.moving.clone()));
+    }
+    assert_eq!(first, game_first, "{log:?}");
+    // `coward_walk` started at 128851 a quant's frames on (2.268, its 'an').
+    let Some(Moving::Walk { frame }) = log[2].4 else { panic!("{log:?}") };
+    assert!((frame - 2.268).abs() < 1e-3 && log[2].3 == panic && log[1].2.is_some(), "{log:?}");
+}
+
 /// FootAnimFoot's `can_move` (0x420180 / 0x531020: the FSM's state a move
 /// state, enabled) holds the legs while the FSM's path out of a disabled
 /// family plays [O]. Run fight13-38644 [R, the guard 0x460452b8's 'mv'
@@ -6450,6 +6617,38 @@ fn install_resurrect_perk_raises_a_grave() {
     }
     assert_eq!(w.death_phase(hero), Some(1));
     assert!(!w.deaths.contains_key(&hero));
+}
+
+/// A unit raised from its grave keeps the grave's volume: taking the
+/// tombstone away (0x552ef0 → 0x552d10 with CL 0) leaves it on the entity
+/// [O], and a save keeps the set (50).
+#[test]
+fn install_raised_unit_keeps_the_grave_volume() {
+    let Some(mut w) = single_01(6) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 20.0), Some(k), None).unwrap();
+    w.quant(TICK_MS);
+    w.kill(hero, None);
+    assert!(!w.graves.contains(&hero));
+    while w.death_phase(hero) != Some(4) {
+        w.quant(TICK_MS);
+    }
+    assert!(w.graves.contains(&hero), "the tombstone's spawn adds the volume");
+    let now = w.now();
+    w.add_perk(hero, "resurrect_if_can", now);
+    while w.death_phase(hero) != Some(1) {
+        w.quant(TICK_MS);
+    }
+    for _ in 0..10 {
+        w.quant(TICK_MS);
+    }
+    assert!(w.ents[&hero].alive && w.graves.contains(&hero), "a raised unit keeps it");
+    let bytes = w.state().unwrap();
+    let w2 = World::restore(w.vfs.clone(), 0.0, &bytes).expect("load");
+    assert_eq!(w2.graves, w.graves);
 }
 
 /// A periodic perk's ticks run its skill and resistance blocks again

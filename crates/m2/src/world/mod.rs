@@ -866,6 +866,16 @@ pub struct World {
     pub death_poses: BTreeMap<Id, pose::DeathAnim>,
     /// The dead units' UnitDeath phases (saved; [`death::Death`]).
     pub deaths: BTreeMap<Id, death::Death>,
+    /// The units that carry the grave's volume (added at the tombstone's
+    /// spawn and never taken off, `World::grave_volume`; saved from
+    /// STATE_VERSION 50).
+    pub graves: std::collections::BTreeSet<Id>,
+    /// The units whose AnimationsFSM has quanted in this quant (not saved:
+    /// empty between quants).
+    pub(crate) fsm_quanted: std::collections::BTreeSet<Id>,
+    /// Units killed in this quant after their FSM's quant: their death
+    /// request waits for the next (not saved: empty between quants).
+    pub(crate) late_deaths: std::collections::BTreeSet<Id>,
     /// The units' AnimationsFSM subsets, once one left its `WorkSubset`
     /// (saved; [`pose::AnimRun`]).
     pub anim_runs: BTreeMap<Id, pose::AnimRun>,
@@ -1588,6 +1598,9 @@ impl World {
             piece_rests: Vec::new(),
             death_poses: BTreeMap::new(),
             deaths: BTreeMap::new(),
+            fsm_quanted: Default::default(),
+            late_deaths: Default::default(),
+            graves: Default::default(),
             anim_runs: BTreeMap::new(),
             piece_memo: BTreeMap::new(),
             fades: BTreeMap::new(),
@@ -2213,7 +2226,13 @@ impl World {
         // so do the first quants of entities made since the last quant.
         // So do the creatures (`creatures_anim`), in the quant list's order.
         let towers: Vec<Id> = self.ents.iter().filter(|(i, e)| **i < new_from && e.alive && (e.quanted && tower_behaviour(&e.def).is_some() || !e.quanted && e.unit.is_none()) && !early.contains(i)).map(|(i, _)| *i).collect();
-        let mut all: Vec<Id> = think.iter().chain(&towers).chain(self.creatures.keys().filter(|i| !early.contains(i))).copied().collect();
+        // A corpse stays in the quant list until UnitDeath's phase 7 takes
+        // it, its zones extender remaking the box on its timer as the death
+        // animation moves the bones [R fight13-38644: the four dead units'
+        // boxes are remade every 0.12-0.19 s from the death quant until
+        // `pose_from_death` ends, then not until the grave volume].
+        let corpses: Vec<Id> = self.ents.iter().filter(|(i, e)| **i < new_from && !e.alive && e.quanted && e.unit.is_some() && self.deaths.contains_key(i)).map(|(i, _)| *i).collect();
+        let mut all: Vec<Id> = think.iter().chain(&towers).chain(self.creatures.keys().filter(|i| !early.contains(i))).chain(&corpses).copied().collect();
         all.sort_unstable();
         let ends = self.idle_clip_ends(&all, delta);
         let mut firsts = Vec::new();
@@ -2230,6 +2249,10 @@ impl World {
                 continue;
             }
             let Some(e) = self.ents.get(&id) else { continue };
+            if !e.alive && corpses.contains(&id) {
+                self.zone_quant(id, now);
+                continue;
+            }
             if !e.quanted {
                 self.first_quant(id, now, delta, &hits);
                 firsts.push(id);
@@ -2254,6 +2277,7 @@ impl World {
                     None => self.idle_anims(id, delta),
                 };
                 self.pose_animate(id, delta, was.as_ref());
+                self.fsm_quanted.insert(id);
                 self.zone_quant(id, now);
                 ai::walk_timer(self, id);
                 self.unit_think(id, now, &hits);
@@ -2658,12 +2682,15 @@ impl World {
         if st.zone.deadline == 0 || !st.zone.poll(now, ZONE_PERIOD, &mut self.rng) || !st.dirty {
             return;
         }
-        let Some(m) = self.ents.get(&id).and_then(|e| e.def.pose.clone().filter(|_| e.def.zones_first)) else {
+        // A corpse's bones are the death animation's (`death_animations`,
+        // the animation pass ahead of the entity), boxed as they stand.
+        let Some(m) = self.ents.get(&id).filter(|e| e.alive).and_then(|e| e.def.pose.clone().filter(|_| e.def.zones_first)) else {
             self.zone_rebuild(id);
             return;
         };
+        let grave = self.grave_volume(id);
         if let (Some(pre), Some(st)) = (pre, self.poses.get_mut(&id)) {
-            st.local = Some(m.local_box(&pre));
+            st.local = Some(m.local_box_with(&pre, grave));
             // The FSM's change of this quant shows at the next fire.
             st.dirty = st.pose.as_ref() != Some(&pre);
         }
@@ -2671,17 +2698,39 @@ impl World {
 
     fn zone_rebuild(&mut self, id: Id) {
         let Some(m) = self.ents.get(&id).and_then(|e| e.def.pose.clone()) else { return };
+        let grave = self.grave_volume(id);
         let Some(st) = self.poses.get_mut(&id) else { return };
         let pose = st.pose.clone().unwrap_or_else(|| m.bind());
-        st.local = Some(m.local_box(&pose));
+        st.local = Some(m.local_box_with(&pose, grave));
         st.dirty = false;
+    }
+
+    /// The unit carries the grave's volume from the tombstone's spawn
+    /// (0x552d10 from 0x553730, UnitDeath phase 6) to its end: taking the
+    /// tombstone away (0x552ef0, 0x552d10 with CL 0) only changes the
+    /// volume's selection bits and keeps it [O, Majesty2.exe assembly
+    /// 0x552efa `XOR CL,CL`], so a unit raised from its grave keeps it in
+    /// its box.
+    fn grave_volume(&self, id: Id) -> bool {
+        self.graves.contains(&id)
     }
 
     /// The dead units' death animations ([`pose::animate_death`]), in id
     /// order, a unit killed this quant starting its own [I: after every
     /// unit's quant; the requests make no draws].
+    /// The dead units' AnimationsFSM quants. The death request (UnitDeath's
+    /// phase 0, notify 0x36) waits for the FSM's next quant, at the
+    /// entity's place in the quant list: a unit killed before its entity's
+    /// quant starts its death in that quant, one killed after it (or
+    /// between quants) in the next [R av2e-30656: of 7 undead_skeletons
+    /// killed in fights 4 start `death` in the death quant and 3 in the
+    /// next; heroes killed between quants start `pose_to_death_2` in the
+    /// next quant; with that start all 11 phase-0 ends replay to the game's
+    /// quant].
     fn death_animations(&mut self, delta: f32) {
-        let ids: Vec<Id> = self.ents.values().filter(|e| !e.alive && e.unit.as_ref().is_some_and(|u| u.died.is_some()) && e.def.pose.as_ref().is_some_and(|m| m.death.is_some())).map(|e| e.id).collect();
+        let late = std::mem::take(&mut self.late_deaths);
+        self.fsm_quanted.clear();
+        let ids: Vec<Id> = self.ents.values().filter(|e| !e.alive && !late.contains(&e.id) && e.unit.as_ref().is_some_and(|u| u.died.is_some()) && e.def.pose.as_ref().is_some_and(|m| m.death.is_some())).map(|e| e.id).collect();
         self.death_poses.retain(|id, _| self.ents.contains_key(id));
         self.anim_runs.retain(|id, _| self.ents.get(id).is_some_and(|e| e.alive));
         for id in ids {
@@ -2897,7 +2946,10 @@ impl World {
         // not remove it [O], and in anim13-13568 the peasant woman who went
         // into the castle at 2.0 s keeps her area, rebuilt as she idles, to
         // the recording's end at 39.9 s ('su', no 'gone') [R].
-        for o in self.ents.values().filter(|o| o.alive && o.unit.is_some()) {
+        // A corpse keeps its area to the end: only `DeleteAreas` (scene
+        // 0x10098000, with the entity) takes it, and each box rebuild
+        // updates it (`UpdateArea`) [O].
+        for o in self.ents.values().filter(|o| o.unit.is_some() && (o.alive || self.deaths.contains_key(&o.id))) {
             l.add(self.unit_area(o));
         }
         l
@@ -3090,6 +3142,7 @@ impl World {
         self.fades.remove(&id);
         self.poses.remove(&id);
         self.death_poses.remove(&id);
+        self.graves.remove(&id);
         if building {
             if let Some(k) = kingdom {
                 self.prune_spell_book(k);
@@ -3103,6 +3156,9 @@ impl World {
         let now = self.now();
         if !self.ents.get(&id).is_some_and(|e| e.alive) {
             return;
+        }
+        if self.fsm_quanted.contains(&id) {
+            self.late_deaths.insert(id);
         }
         // Death notifies 0x4d / 0x50: a running CollectLoot or casting
         // ends, the hero leaves its party's slots.
@@ -3176,8 +3232,11 @@ impl World {
                 self.ents.remove(&id);
             }
         }
-        let ents = &self.ents;
-        self.poses.retain(|id, _| ents.get(id).is_some_and(|e| e.alive));
+        // A corpse keeps its bones and box until phase 7: the death
+        // animation blends from them and its zones extender boxes them.
+        let (ents, deaths) = (&self.ents, &self.deaths);
+        self.poses.retain(|id, _| ents.get(id).is_some_and(|e| e.alive || deaths.contains_key(id)));
+        self.graves.retain(|id| ents.contains_key(id));
     }
 
     /// Hash of everything the tick owns, for the lockstep desync check.
@@ -3523,6 +3582,7 @@ impl World {
                 defs::QuantSlot::Anims if unit => {
                     let was = self.idle_anims(id, delta);
                     self.pose_animate(id, delta, was.as_ref());
+                    self.fsm_quanted.insert(id);
                 }
                 defs::QuantSlot::Behaviour if unit => self.unit_think(id, now, hits),
                 defs::QuantSlot::Behaviour if tower_behaviour(&self.ents[&id].def).is_some() => self.tower_think(id, now),
