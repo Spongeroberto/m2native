@@ -152,7 +152,7 @@ impl Field {
                 }
             }
         }
-        let v = st(nz.clamp(-1.0, 1.0).acos() * w(LEVELS_PER_RADIAN));
+        let v = st(libm::acos(nz.clamp(-1.0, 1.0)) * w(LEVELS_PER_RADIAN));
         v
     }
 

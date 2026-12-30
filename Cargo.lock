@@ -1635,6 +1635,7 @@ dependencies = [
  "chrono",
  "flate2",
  "glam",
+ "libm",
  "m2-anim",
  "m2-audio",
  "m2-def",
@@ -1664,6 +1665,7 @@ dependencies = [
 name = "m2-anim"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "thiserror 2.0.21",
 ]
 
@@ -1702,6 +1704,8 @@ dependencies = [
 name = "m2-game"
 version = "0.1.0"
 dependencies = [
+ "flate2",
+ "libm",
  "m2-anim",
  "m2-def",
  "m2-sdl",
@@ -1849,6 +1853,7 @@ dependencies = [
 name = "m2-world"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "m2-sdl",
 ]
 

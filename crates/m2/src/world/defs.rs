@@ -461,7 +461,7 @@ pub fn boundary_points_of(v: &m2_sdl::Node) -> Vec<[f32; 3]> {
         let (r, h) = (c[0], c[1] * 0.5);
         for i in (0..10).rev() {
             let a = (i as f32 * 0.62831855f32) as f64;
-            let (sn, cs) = a.sin_cos();
+            let (sn, cs) = libm::sincos(a);
             let (x, y) = ((r as f64 * cs) as f32, (r as f64 * sn) as f32);
             pts.push([x, y, -h]);
             pts.push([x, y, h]);

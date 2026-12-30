@@ -1062,7 +1062,7 @@ fn inflate_polygon(verts: &[(V2, V2)], r: f32) -> Vec<V2> {
         let (p, a) = verts[i];
         let b = verts[(n - 1 + i) % n].1;
         let dot = w(a.x) * w(b.x) + w(a.y) * w(b.y);
-        let half = (dot.clamp(-1.0, 1.0).acos() * 0.5).cos();
+        let half = libm::cos(libm::acos(dot.clamp(-1.0, 1.0)) * 0.5);
         if 0.6 <= half {
             let (sx, sy) = (w(a.x) + w(b.x), w(a.y) + w(b.y));
             let l2 = sx * sx + sy * sy;

@@ -16,6 +16,7 @@ flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+libm.workspace = true
 m2-vfs.workspace = true
 m2-sdl.workspace = true
 m2-def.workspace = true

@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 m2-sdl.workspace = true
+libm.workspace = true

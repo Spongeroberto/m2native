@@ -61,7 +61,7 @@ impl FootMover {
     /// Turning radii (0x4eb460): k = 1 / (2 sin(angleSpeed/2)),
     /// R = stepLength * k, rMin = 0.25 * stepLength * k, in that order.
     pub fn update_radii(&mut self) {
-        let s = (self.angle_speed as f64 * HALF_DEG).sin();
+        let s = libm::sin(self.angle_speed as f64 * HALF_DEG);
         let k = 1.0 / (s + s);
         let step = self.step_length as f64;
         self.r = st(step * k);
@@ -155,7 +155,7 @@ pub enum Seg {
 impl Seg {
     pub fn len(&self) -> f32 {
         match *self {
-            Seg::Line { a, b } => st(((b.x - a.x) as f64).hypot((b.y - a.y) as f64)),
+            Seg::Line { a, b } => st(libm::hypot((b.x - a.x) as f64, (b.y - a.y) as f64)),
             Seg::Arc { r, sweep, .. } => st(r as f64 * (sweep as f64).abs()),
         }
     }
@@ -164,7 +164,7 @@ impl Seg {
             Seg::Line { a, b } => V2::new(st(a.x as f64 + (b.x - a.x) as f64 * t as f64), st(a.y as f64 + (b.y - a.y) as f64 * t as f64)),
             Seg::Arc { c, r, a0, sweep } => {
                 let ang = a0 as f64 + t as f64 * sweep as f64;
-                V2::new(st(c.x as f64 + r as f64 * ang.cos()), st(c.y as f64 + r as f64 * ang.sin()))
+                V2::new(st(c.x as f64 + r as f64 * libm::cos(ang)), st(c.y as f64 + r as f64 * libm::sin(ang)))
             }
         }
     }
@@ -173,13 +173,13 @@ impl Seg {
         match *self {
             Seg::Line { a, b } => {
                 let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-                let l = dx.hypot(dy);
+                let l = libm::hypot(dx, dy);
                 if l == 0.0 { V2::new(1.0, 0.0) } else { V2::new(st(dx / l), st(dy / l)) }
             }
             Seg::Arc { a0, sweep, .. } => {
                 let ang = a0 as f64 + t as f64 * sweep as f64;
                 let s = (sweep as f64).signum();
-                V2::new(st(-ang.sin() * s), st(ang.cos() * s))
+                V2::new(st(-libm::sin(ang) * s), st(libm::cos(ang) * s))
             }
         }
     }
@@ -196,7 +196,7 @@ pub fn build_flags(segs: &[Seg]) -> Vec<u8> {
         return f;
     }
     f[0] |= FLAG_CORNER;
-    let lim = (0.005f64).cos() as f32;
+    let lim = libm::cos(0.005f64) as f32;
     for i in 0..n.saturating_sub(1) {
         let (a, b) = (segs[i].tangent(1.0), segs[i + 1].tangent(0.0));
         let dot = st(a.x as f64 * b.x as f64 + a.y as f64 * b.y as f64);

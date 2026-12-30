@@ -58,8 +58,8 @@ impl GuardPoint {
         let mut a = self.phase as f64;
         for p in out.iter_mut() {
             let ang = DEG2RAD as f64 * a;
-            p.0 = st(ang.cos() * r + post.0 as f64);
-            p.1 = st(ang.sin() * r + post.1 as f64);
+            p.0 = st(libm::cos(ang) * r + post.0 as f64);
+            p.1 = st(libm::sin(ang) * r + post.1 as f64);
             a += 120.0;
         }
         let ph = st(self.step as f64 + self.phase as f64);
@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(pts[0], (106.0, 100.0));
         let r = 6.0f64;
         let a1 = DEG2RAD as f64 * 120.0;
-        assert_eq!(pts[1], ((a1.cos() * r + 100.0) as f32, (a1.sin() * r + 100.0) as f32));
+        assert_eq!(pts[1], ((libm::cos(a1) * r + 100.0) as f32, (libm::sin(a1) * r + 100.0) as f32));
         assert_eq!(gp.phase, 144.0);
         gp.patrol_points((0.0, 0.0), &mut rng);
         gp.patrol_points((0.0, 0.0), &mut rng);

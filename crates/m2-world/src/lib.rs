@@ -232,11 +232,11 @@ impl Entity {
     pub fn matrix_f32(&self, ground: f32) -> Matrix34 {
         let [x, y] = self.xy.unwrap_or([0.0; 2]);
         let rz = |deg: f32| {
-            let (s, c) = deg.to_radians().sin_cos();
+            let (s, c) = libm::sincosf(deg.to_radians());
             Matrix34 { rows: [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]], pos: [0.0; 3] }
         };
         let ry = |deg: f32| {
-            let (s, c) = deg.to_radians().sin_cos();
+            let (s, c) = libm::sincosf(deg.to_radians());
             Matrix34 { rows: [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]], pos: [0.0; 3] }
         };
         let k = self.scale;
@@ -446,7 +446,7 @@ mod tests {
 pub fn compose(angles: [f32; 3], scale: f32) -> [[f32; 3]; 3] {
     let sc = |deg: f32| {
         let a = deg.to_radians() as f64;
-        (a.sin() as f32 as f64, a.cos() as f32 as f64)
+        (libm::sin(a) as f32 as f64, libm::cos(a) as f32 as f64)
     };
     let (s, c) = sc(angles[0]);
     let mut m = [[c as f32, s as f32, 0.0], [-s as f32, c as f32, 0.0], [0.0, 0.0, 1.0]];

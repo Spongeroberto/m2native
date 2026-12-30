@@ -359,7 +359,7 @@ impl PoseModel {
             let (a, b) = (&from[bi], &target[bi]);
             dp = dp.max(((a.1[0] - b.1[0]).powi(2) + (a.1[1] - b.1[1]).powi(2) + (a.1[2] - b.1[2]).powi(2)).sqrt());
             let d: f32 = (0..4).map(|k| a.0[k] * b.0[k]).sum();
-            da = da.max(d.abs().min(1.0).acos());
+            da = da.max(libm::acosf(d.abs().min(1.0)));
         }
         if dp < 0.5 && da < 0.1 { 0.001 } else { to.dur }
     }

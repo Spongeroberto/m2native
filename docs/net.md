@@ -291,6 +291,28 @@ player's orders, and `lockstep::run_ready(&mut session, &mut world, hash_every)`
 `run_ready_max` to bound how many ticks a frame catches up).
 `m2_net::mem::MemNet` runs sessions without sockets for simulation tests.
 
+**Same results on every system.** Lockstep needs every machine to compute the
+same bits, Windows, macOS and Linux alike. Basic float arithmetic and `sqrt`
+are exact IEEE operations and agree everywhere (Rust never fuses a multiply and
+an add on its own), and `powi` comes from Rust's own compiler-builtins. But
+std's `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sin_cos`, `exp`,
+`ln`, `powf`, `hypot`, ... call each system's C math library, whose last bits
+differ. So the synced code (m2-sim, m2-game, `crates/m2/src/world`, and the map
+and animation readers it uses, m2-world and m2-anim) calls the pure-Rust
+`libm` crate instead (`libm::sin` for f64, `libm::sinf` for f32, ...);
+rendering, audio and UI keep std. CI enforces it two ways: a grep step fails
+on a std transcendental call in those folders, and
+`crates/m2-game/tests/det_hash.rs` hashes the exact results of the recorded
+curves, path networks and queries and of the trigonometric helpers on each
+system, and a last job (`det-hash`) checks the three hashes are equal.
+The world itself (the `m2` binary's `World`) needs the install's data, which
+CI has not got: `install_det_hash_world_run` (crates/m2/src/kingdom_bot.rs)
+loads single_01, lets the Kingdom Bot play 600 quants (30 game seconds), and
+hashes the saved state plus the world's state hash. It checks two runs in one
+process agree, prints `det-hash-world <hex>` (and writes it to
+`M2_DET_HASH_WORLD_OUT` when set), and returns at once without an install.
+Compare that line by hand between machines with the game installed.
+
 ## Playing from the game
 
 `m2` drives all of this from the game's own multiplayer windows

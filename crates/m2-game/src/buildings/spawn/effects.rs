@@ -87,7 +87,7 @@ pub fn fall_angle(t: f32, w0: f32, len: f32) -> f32 {
     let (mut a, mut w) = (0.0f32, w0.abs());
     let steps = (t.max(0.0) / 0.01) as u32;
     for _ in 0..steps {
-        w += k * a.sin() * 0.01;
+        w += k * libm::sinf(a) * 0.01;
         a += w * 0.01;
         if a >= std::f32::consts::FRAC_PI_2 {
             return std::f32::consts::FRAC_PI_2;

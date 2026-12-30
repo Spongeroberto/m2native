@@ -49,7 +49,7 @@ impl SpawnAdapter<'_> {
         let permitted = |q: V2| self.w.permits.iter().any(|(c, pr)| nav::dist(*c, q) <= *pr + 0.5);
         for k in 0..8 {
             let a = k as f32 * std::f32::consts::FRAC_PI_4;
-            let q = V2::new(p.x + a.cos() * r, p.y + a.sin() * r);
+            let q = V2::new(p.x + libm::cosf(a) * r, p.y + libm::sinf(a) * r);
             if !self.w.walkable(q) && !permitted(q) {
                 return false;
             }

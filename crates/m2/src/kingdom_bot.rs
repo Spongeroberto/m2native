@@ -609,4 +609,47 @@ mod save_tests {
         let sh = |x: &World| postcard::to_allocvec(&x.nav.shadow).unwrap();
         assert!(sh(&w) == sh(&r), "the shadow networks differ");
     }
+
+    /// The world half of the cross-platform determinism check
+    /// (m2-game tests/det_hash.rs covers the simulation crates on CI):
+    /// single_01 with the Kingdom Bot for 600 quants (30 game seconds), the
+    /// saved state hashed. Run twice in one process, it must give the same
+    /// hash; across systems, compare the printed `det-hash-world` (also
+    /// written to `M2_DET_HASH_WORLD_OUT`). Needs the install: skipped
+    /// without it, as on CI.
+    #[test]
+    fn install_det_hash_world_run() {
+        let Some(vfs) = m2_game::install::vfs() else {
+            eprintln!("no install: det-hash-world skipped");
+            return;
+        };
+        let vfs = Arc::new(vfs);
+        let run = || {
+            let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+            let mut bot = KingdomBot::new(0.5, 1);
+            let mut commands = 0;
+            for _ in 0..600 {
+                for c in bot.quant(&mut w) {
+                    w.command(&c);
+                    commands += 1;
+                }
+                w.quant(crate::world::TICK_MS);
+            }
+            let st = w.state().unwrap();
+            // FNV-1a over the save, then the world's own state hash.
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in st.iter().chain(&m2_net::Simulation::state_hash(&w).to_le_bytes()) {
+                h = (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+            (h, st.len(), commands, w.now())
+        };
+        let (h, len, commands, now) = run();
+        assert_eq!(run().0, h, "the same run twice gave different states");
+        assert!(commands > 0, "the bot gave no command");
+        let hex = format!("{h:016x}");
+        println!("det-hash-world {hex} (single_01, {now} ms, {commands} bot commands, save {len} bytes)");
+        if let Ok(p) = std::env::var("M2_DET_HASH_WORLD_OUT") {
+            std::fs::write(p, format!("{hex}\n")).unwrap();
+        }
+    }
 }

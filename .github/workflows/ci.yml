@@ -65,7 +65,58 @@ jobs:
           --skip a_desync_is_mended_by_a_sync_restore
           --skip a_refused_sync_restore_ends_the_game
 
+      # Lockstep multiplayer needs the synced simulation to compute the same
+      # bits on every system. std's sin, atan2, powf, hypot, ... call each
+      # system's own math library, which differ; synced code uses the pure-Rust
+      # `libm` crate instead (sqrt and powi are the same everywhere).
+      - name: No platform math in synced code
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          pat='\.(sin|cos|tan|asin|acos|atan|atan2|sin_cos|exp|exp2|exp_m1|ln|log|log2|log10|ln_1p|powf|sinh|cosh|tanh|hypot|cbrt)\(|\b(f32|f64)::(sin|cos|tan|asin|acos|atan|atan2|sin_cos|exp|exp2|exp_m1|ln|log|log2|log10|ln_1p|powf|sinh|cosh|tanh|hypot|cbrt)\b'
+          if grep -rnE "$pat" crates/m2-sim/src crates/m2-game/src crates/m2/src/world crates/m2-world/src crates/m2-anim/src | grep -vE '^[^:]+:[0-9]+:\s*//'; then
+            echo "::error::platform math in synced code: use libm (docs/net.md, Same results on every system)"
+            exit 1
+          fi
+
+      # The same check by results: one hash over what the synced code computes
+      # from fixed inputs; the det-hash job compares the three systems.
+      - name: Determinism hash
+        shell: bash
+        run: M2_DET_HASH_OUT="$GITHUB_WORKSPACE/det-hash-${{ runner.os }}.txt" cargo test --release --locked -p m2-game --test det_hash -- --nocapture
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: det-hash-${{ runner.os }}
+          path: det-hash-${{ runner.os }}.txt
+
       # Reported, not enforced: some crates still carry warnings.
       - name: Clippy
         continue-on-error: true
         run: cargo clippy --workspace --all-targets --release --locked
+
+  det-hash:
+    name: same simulation on every system
+    needs: test
+    # Also when a system's job failed or found no runner: compare the others.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: det-hash-*
+          merge-multiple: true
+
+      - name: Compare
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(det-hash-*.txt)
+          for f in "${files[@]}"; do echo "$f: $(cat "$f")"; done
+          if [ "$(cat "${files[@]}" /dev/null | sort -u | wc -l)" -gt 1 ]; then
+            echo "::error::the simulation computes different results on different systems"
+            exit 1
+          fi
+          if [ "${#files[@]}" -lt 3 ]; then
+            echo "::warning::only ${#files[@]} of 3 systems reported a hash"
+          fi

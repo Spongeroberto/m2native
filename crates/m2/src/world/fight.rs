@@ -106,7 +106,7 @@ impl Missile {
     pub fn arc(start: [f32; 3], aim: [f32; 3]) -> (f32, f32) {
         let (dx, dy) = (aim[0] - start[0], aim[1] - start[1]);
         let d2 = dx * dx + dy * dy;
-        let k = (0.01 * (d2 as f64).powf(0.04)) as f32;
+        let k = (0.01 * libm::pow(d2 as f64, 0.04)) as f32;
         let slope = if d2 > 0.0 { (k * d2 + aim[2] - start[2]) / d2.sqrt() } else { 0.0 };
         (k, slope)
     }
@@ -883,7 +883,7 @@ impl World {
         let l2 = dx * dx + dy * dy;
         let (ux, uy) = if l2 > 1e-5 { (dx / l2.sqrt(), dy / l2.sqrt()) } else { (1.0, 0.0) };
         let dot = (me.fwd.x * ux + me.fwd.y * uy).min(1.0);
-        (lim as f64 <= (dot as f64).acos()).then_some(p)
+        (lim as f64 <= libm::acos(dot as f64)).then_some(p)
     }
 
     /// Where a missile of `id` aims at `target` (0x723ca0). A unit: its

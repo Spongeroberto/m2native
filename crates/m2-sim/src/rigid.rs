@@ -616,7 +616,7 @@ mod tests {
         b.rk4(0.1, false);
         // Each stage's acceleration is the exact mean decay from that stage's
         // velocity, so RK4 gives the series of exp(-c), c = 1 - exp(-dt/tau).
-        let c = 1.0 - (-0.2f64).exp();
+        let c = 1.0 - libm::exp(-0.2f64);
         let want = 4.0 * (1.0 - c + c * c / 2.0 - c * c * c / 6.0 + c * c * c * c / 24.0);
         assert!((b.vel[0] as f64 - want).abs() < 1e-5, "{} {want}", b.vel[0]);
     }

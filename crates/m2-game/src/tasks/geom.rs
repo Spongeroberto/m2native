@@ -26,8 +26,8 @@ pub fn disc_point(rng: &mut Lcg, center: P2, radius: f32) -> P2 {
     let u = (rng.next_raw() >> 8) as f64 * (1.0 / 16_777_216.0);
     let r = st((1.0 - u * u) * radius as f64);
     let a = st((rng.next_raw() >> 8) as f64 * ANGLE_STEP as f64);
-    let c = st((a as f64).cos());
-    let s = st((a as f64).sin());
+    let c = st(libm::cos(a as f64));
+    let s = st(libm::sin(a as f64));
     (st(c as f64 * r as f64 + center.0 as f64), st(s as f64 * r as f64 + center.1 as f64))
 }
 
@@ -88,8 +88,8 @@ mod tests {
         let r = ((1.0 - u * u) * 10.0) as f32;
         let a = ((raw2 >> 8) as f64 * ANGLE_STEP as f64) as f32;
         let want = (
-            ((a as f64).cos() as f32 as f64 * r as f64 + 100.0) as f32,
-            ((a as f64).sin() as f32 as f64 * r as f64 + 50.0) as f32,
+            (libm::cos(a as f64) as f32 as f64 * r as f64 + 100.0) as f32,
+            (libm::sin(a as f64) as f32 as f64 * r as f64 + 50.0) as f32,
         );
         let got = disc_point(&mut rng, (100.0, 50.0), 10.0);
         assert_eq!(got, want);
