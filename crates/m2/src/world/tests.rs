@@ -6084,6 +6084,30 @@ fn install_death_animation_is_saved_13() {
     assert_eq!(b.death_poses.get(&id), Some(&before));
 }
 
+/// A dead hero's drawn clip runs on from its death (the body falls, then
+/// fades) at any frame rate.
+#[test]
+fn install_dead_hero_clip_advances() {
+    for tick in [1u32, 7, TICK_MS] {
+        let Some(mut w) = single_01(5) else { return };
+        w.quant(TICK_MS);
+        let k = w.player.unwrap();
+        quiet(&mut w);
+        let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+        let at = near_spot(&w, c, 20.0);
+        let id = w.spawn_unit_at("hero_cleric", at, Some(k), None).unwrap();
+        w.quant(TICK_MS);
+        w.kill(id, None);
+        let died = w.now();
+        for _ in 0..(1000 / tick) {
+            w.quant(tick);
+        }
+        let ms = w.ents[&id].unit.as_ref().unwrap().anim_ms as i64;
+        assert!(ms > 900, "{tick} ms quants: the clip is at {ms} ms");
+        assert_eq!(ms, w.now() - died, "{tick} ms quants");
+    }
+}
+
 /// A death request waits for the FSM's next quant at the entity's place:
 /// a unit killed in a quant before its own entity's quant starts its death
 /// there, one killed after it in the next [R av2e-30656: undead_skeletons

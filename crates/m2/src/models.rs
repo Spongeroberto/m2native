@@ -31,7 +31,7 @@ const CLIPS: [(Anim, &[&str]); 5] = [
     (Anim::Walk, &["walk", "ag_walk"]),
     (Anim::Attack, &["blow", "blow_01", "blow01", "range_attack", "cast01", "ag_idle"]),
     (Anim::Sleep, &["lazy_idle_lay_down", "lazy_idle", "idle"]),
-    (Anim::Death, &["death", "death01", "death_02", "massive_death"]),
+    (Anim::Death, &["death", "death01", "death_02", "death_1", "death_2", "massive_death"]),
 ];
 
 pub struct Model {
@@ -313,7 +313,7 @@ impl Models {
     fn corpse_opacity(&self, e: &Ent) -> f32 {
         let Some(u) = e.unit.as_ref().filter(|_| !e.alive) else { return 1.0 };
         let clip = self.cache.get(&e.def.name).and_then(Option::as_ref).and_then(|m| m.clips.get(&Anim::Death));
-        let len = clip.map_or(0.0, |c| (c.frame_count().max(2) - 1) as f32 / c.fps.max(1e-3));
+        let len = clip.map_or(0.0, |c| (c.frame_count().max(2) - 1) as f32 / clip_fps(e, Anim::Death, c).max(1e-3));
         let t = u.anim_ms as f32 / 1000.0 - len;
         (1.0 - t.max(0.0) / PUTREFACTION_S).clamp(0.0, 1.0)
     }
@@ -380,7 +380,7 @@ impl Models {
             let mut bones = Vec::new();
             if let (Some(skin), Some(c)) = (skin, clip) {
                 let n = c.frame_count().max(2) - 1;
-                let f = ms as f32 / 1000.0 * c.fps;
+                let f = ms as f32 / 1000.0 * clip_fps(e, anim, c);
                 let frame = if anim == Anim::Death { f.min(n as f32) } else { f % n as f32 };
                 let target = skin.locals(Some(c), frame);
                 // A clip change blends from the pose shown (the blend
@@ -814,7 +814,7 @@ impl Models {
         let shown = if m.clips.contains_key(&anim) { anim } else { Anim::Idle };
         let c = m.clips.get(&shown)?;
         let n = c.frame_count().max(2) - 1;
-        let f = ms as f32 / 1000.0 * c.fps;
+        let f = ms as f32 / 1000.0 * clip_fps(e, anim, c);
         let frame = if anim == Anim::Death { f.min(n as f32) } else { f % n as f32 };
         Some((m.clip_names.get(&shown)?.as_str(), frame))
     }
@@ -822,6 +822,14 @@ impl Models {
     pub fn height(&self, def: &str) -> f32 {
         self.cache.get(def).and_then(Option::as_ref).map_or(2.0, |m| m.height)
     }
+}
+
+/// Frames a second of a unit's clip: a death plays at its FSM state's rate,
+/// the one UnitDeath's phases wait for, so the corpse is through its fade
+/// when they take it.
+fn clip_fps(e: &Ent, anim: Anim, c: &SkinClip) -> f32 {
+    let death = e.def.pose.as_ref().and_then(|m| m.death).filter(|_| anim == Anim::Death);
+    death.map_or(c.fps, |d| d.rate)
 }
 
 /// The clip and the time into it.

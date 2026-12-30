@@ -2736,6 +2736,14 @@ impl World {
     fn death_animations(&mut self, delta: f32) {
         let late = std::mem::take(&mut self.late_deaths);
         self.fsm_quanted.clear();
+        // The drawn death clip and the corpse's fade run on `anim_ms`, which
+        // the mover (`move_unit`) only advances for the living.
+        let now = self.now();
+        for u in self.ents.values_mut().filter(|e| !e.alive).filter_map(|e| e.unit.as_mut()) {
+            if let Some(t) = u.died {
+                u.anim_ms = (now - t).clamp(0, u32::MAX as i64) as u32;
+            }
+        }
         let ids: Vec<Id> = self.ents.values().filter(|e| !e.alive && !late.contains(&e.id) && e.unit.as_ref().is_some_and(|u| u.died.is_some()) && e.def.pose.as_ref().is_some_and(|m| m.death.is_some())).map(|e| e.id).collect();
         self.death_poses.retain(|id, _| self.ents.contains_key(id));
         self.anim_runs.retain(|id, _| self.ents.get(id).is_some_and(|e| e.alive));
