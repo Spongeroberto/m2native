@@ -536,3 +536,23 @@ fn thread_paths_inside_for_each() {
     run(&mut m2, &mut w2, 500, 2_500);
     assert!(w2.log.ends_with(&["b@9".to_string(), "a@7".to_string(), "b@7".to_string(), "z".to_string()]), "{:?}", w2.log);
 }
+
+#[test]
+fn random_term_draws_zero_to_max_with_value_on_the_left() {
+    // ST_Random (0x705430): `(x >> 8) % (Max + 1)`, then `Value <op> draw`
+    // (0x687660).
+    let s = script(
+        r##"{"helper/triggers"
+            {"a" {condition {"Random" {properties {MaxRndValue 2} {Operation "=="} {Value 0}}}} {actions {"Log" {properties {text a}}}}}
+            {"b" {condition {"Random" {properties {MaxRndValue 3} {Operation ">"} {Value 2}}}} {actions {"Log" {properties {text b}}}}}
+            {"c" {condition {"Random" {properties {Operation "=="} {Value 0}}}} {actions {"Log" {properties {text c}}}}}
+            {"d" {condition {"Random" {properties {MaxRndValue 2} {Operation "=="} {Value 1}}}} {actions {"Log" {properties {text d}}}}}
+        }"##,
+    );
+    let (mut m, mut w) = (Mission::new(s), Flags::default());
+    // Popped from the end: a draws 3 (0), b 1 (2 > 1), c 5 (0 of 0..=0),
+    // d 2 (2, not 1).
+    w.draws = vec![2, 5, 1, 3];
+    m.quant(&mut w, 0);
+    assert_eq!(w.log, ["a", "b", "c"]);
+}

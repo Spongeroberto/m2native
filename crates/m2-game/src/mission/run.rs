@@ -56,6 +56,11 @@ pub trait MissionWorld {
     }
     /// A uniform draw in `0..n` (n > 0).
     fn random(&mut self, n: u32) -> u32;
+    /// The game's modulo draw `(x >> 8) % n` (n > 0), as ST_Random takes it
+    /// (0x705430).
+    fn random_mod(&mut self, n: u32) -> u32 {
+        self.random(n)
+    }
     /// Length of a game day in seconds (`m2LongDay`).
     fn day_seconds(&self) -> f64;
     /// The new-day events (0x6ad085) so far (for `Counter {type days}`).
@@ -720,14 +725,19 @@ impl Mission {
                     .unwrap_or(QuestState::Victory);
                 t.props.str("quest").and_then(|n| self.quest_state(&n)) == Some(want)
             }
-            // ST_Random: a draw in 1..=MaxRndValue compared with Value [I: range].
+            // ST_Random (eAtom_st_random, Execute 0x705520 → 0x705430) [O]:
+            // a draw `(x >> 8) % (MaxRndValue + 1)` from the shared generator
+            // (0 without a draw when MaxRndValue + 1 wraps to 0), so 0..=Max;
+            // then `Value <op> draw` (0x687660: "==", "!=", ">", "<<", ">=",
+            // "<<="; Value on the left).
             "random" => {
-                let max = t.props.num("maxrndvalue").unwrap_or(1.0).max(1.0) as u32;
-                let v = w.random(max) as f64 + 1.0;
+                let max = t.props.num("maxrndvalue").unwrap_or(0.0) as i64 as u32;
+                let n = max.wrapping_add(1);
+                let v = if n == 0 { 0 } else { w.random_mod(n) };
                 compare(
                     &t.props.str("operation").unwrap_or_else(|| "==".into()),
-                    v,
                     t.props.num("value").unwrap_or(0.0),
+                    v as f64,
                 )
             }
             // SC_Counter {type days}: days since the term was first checked

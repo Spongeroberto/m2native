@@ -1082,6 +1082,10 @@ impl MissionWorld for Adapter<'_> {
         draw(&mut self.w.rng, n.max(1) as usize) as u32
     }
 
+    fn random_mod(&mut self, n: u32) -> u32 {
+        (self.w.rng.next_raw() >> 8) % n.max(1)
+    }
+
     fn day_seconds(&self) -> f64 {
         LONG_DAY as f64
     }
