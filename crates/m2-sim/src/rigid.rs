@@ -167,6 +167,43 @@ pub fn sym_inverse(m: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
     [[st(aa * inv), p1, p2], [p1, st((a * g - cc) * inv), p6], [p2, p6, st((d * a - bb) * inv)]]
 }
 
+/// A ground contact of `SimulateBody` (0x10075eb0): the 32-byte record of
+/// the list at 0x101b0988 without its volume pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundContact {
+    /// The volume's contact point, world.
+    pub point: [f32; 3],
+    /// The land normal under it.
+    pub normal: [f32; 3],
+    /// How far the point is under the land plane (> 0).
+    pub depth: f32,
+}
+
+/// `SimulateBody`'s ground test for each contact point (0x10076040 to
+/// 0x10076203): the plane through `(x, y, altitude(x, y))` with the land
+/// normal there, `D = -((n1 y + n2 alt) + n0 x)` stored; then geometry.dll
+/// `Intersecting(plane, point)` (0x10018c50):
+/// `d = ((n0 px + n1 py) + pz n2) + D` stored, a contact when `d < 0`, depth `-d`. The water test and the
+/// approach-speed bookkeeping (FUN_10075c00, used for the ground-hit
+/// events) are not here.
+pub fn ground_contacts(
+    points: &[[f32; 3]],
+    altitude: impl Fn(f32, f32) -> f32,
+    normal: impl Fn(f32, f32) -> [f32; 3],
+) -> Vec<GroundContact> {
+    let mut out = Vec::new();
+    for p in points {
+        let alt = altitude(p[0], p[1]);
+        let n = normal(p[0], p[1]);
+        let d_plane = st(-((f(n[1]) * f(p[1]) + f(n[2]) * f(alt)) + f(n[0]) * f(p[0])));
+        let d = st(((f(n[0]) * f(p[0]) + f(n[1]) * f(p[1])) + f(p[2]) * f(n[2])) + f(d_plane));
+        if d < 0.0 {
+            out.push(GroundContact { point: *p, normal: n, depth: -d });
+        }
+    }
+    out
+}
+
 impl Body {
     /// 0x1007b270: rotation, world inertia and its inverse from `quat`.
     pub fn derive(&mut self) {
@@ -587,6 +624,18 @@ mod tests {
         b.rk4(0.0, true);
         b.reload_forces();
         assert!((b.force[1] - 1.0).abs() < 1e-6 && b.force[0].abs() < 1e-6, "{:?}", b.force);
+    }
+
+    #[test]
+    fn ground_contacts_take_points_under_the_land_plane() {
+        // Flat land at z = 1 (the land's up is +z): one point under, one above.
+        let pts = [[0.0, 0.0, 0.75], [1.0, 2.0, 1.5]];
+        let c = ground_contacts(&pts, |_, _| 1.0, |_, _| [0.0, 0.0, 1.0]);
+        assert_eq!(c, vec![GroundContact { point: [0.0, 0.0, 0.75], normal: [0.0, 0.0, 1.0], depth: 0.25 }]);
+        // A sloped normal measures depth along it.
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let c = ground_contacts(&[[0.0, 0.0, 0.0]], |_, _| 1.0, |_, _| [0.0, h, h]);
+        assert!((c[0].depth - h).abs() < 1e-6, "{c:?}");
     }
 
     /// Bit patterns from the libm-based functions, the same on every system
