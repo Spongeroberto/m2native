@@ -1032,9 +1032,13 @@ impl Motion {
 
     /// One quant of `MoveStep`: arm, turn on the spot towards the path, or
     /// follow it. Returns the new position and facing.
-    /// `off`: the legs' FSM state is a move state its subset disabled
-    /// (FootAnimFoot's `can_move` is clear then too: 0x420180, 0x531020).
-    pub fn step(&mut self, pos: V2, fwd: V2, delta: f32, normal: (f32, f32), off: bool, blocked: impl Fn(V2) -> bool) -> (V2, V2) {
+    /// `can_move`: FootAnimFoot's (0x420180, 0x531020;
+    /// [`super::pose::can_move`]) for a unit whose AnimationsFSM the port
+    /// runs: while clear MoveStep asks for 'move' each quant (0x4203d0) and
+    /// neither turns nor steps. `None` for one it does not: the legs then
+    /// count as out of their move state 300 ms after a walk ends, and the
+    /// request holds them the quant after.
+    pub fn step(&mut self, pos: V2, fwd: V2, delta: f32, normal: (f32, f32), can_move: Option<bool>, blocked: impl Fn(V2) -> bool) -> (V2, V2) {
         let active = |m: &Motion| m.cur.as_ref().is_some_and(|m| m.status & (bits::DONE | bits::FAILED | bits::NOT_FOUND) == 0);
         let was = active(self);
         // FootAnimFoot (anim.tick at the top of the mover quant): the move
@@ -1044,9 +1048,9 @@ impl Motion {
         // R walkpos13b-42268: the boss ogre, turning on the spot for its
         // next waypoint since 63 ms after arriving, pauses two quants 311
         // ms after arriving].
-        let legs_idle = self.idle >= LEGS_IDLE || off;
+        let legs_idle = can_move.map_or(self.idle >= LEGS_IDLE, |c| !c);
         self.requested = false;
-        let r = self.step_legs(pos, fwd, delta, normal, blocked, legs_idle);
+        let r = self.step_legs(pos, fwd, delta, normal, blocked, legs_idle, can_move.is_some());
         if !active(self) && (was || self.idle < 0.0) {
             self.idle = 0.0;
         } else if self.idle >= 0.0 {
@@ -1055,7 +1059,7 @@ impl Motion {
         r
     }
 
-    fn step_legs(&mut self, pos: V2, fwd: V2, delta: f32, normal: (f32, f32), blocked: impl Fn(V2) -> bool, legs_idle: bool) -> (V2, V2) {
+    fn step_legs(&mut self, pos: V2, fwd: V2, delta: f32, normal: (f32, f32), blocked: impl Fn(V2) -> bool, legs_idle: bool, fsm: bool) -> (V2, V2) {
         self.moving = false;
         let Some(m) = self.cur.as_mut() else { return (pos, fwd) };
         if m.status & (bits::DONE | bits::FAILED | bits::NOT_FOUND) != 0 {
@@ -1083,6 +1087,16 @@ impl Motion {
             if !m.armed && off {
                 m.armed = true;
                 m.status |= bits::MOVING;
+                // With the FSM run the request goes out in the arming quant,
+                // as a walk's does: the game's FSM takes a request in the
+                // quant it is made (0x5315f0: search, StartPath and Quant at
+                // once), the port's in its next quant [O; R fight13-38644:
+                // the boss ogre arms at 29092 ms, `pose_to_walk` shows at
+                // 29157, `walk` and the first turn at 29218].
+                if fsm && legs_idle {
+                    self.idle = -1.0;
+                    self.requested = true;
+                }
                 return (pos, fwd);
             }
             if m.armed && legs_idle {
@@ -1113,7 +1127,12 @@ impl Motion {
         // (notify 0x36) this quant, and `can_move` is back the quant after
         // next.
         if legs_idle {
-            m.wait = 1;
+            // With the FSM run, `can_move` itself holds the legs. (A walk
+            // asks in its arming quant, the game's in the next: the port's
+            // FSM takes the request a quant later than the game's, so the
+            // two meet [R fight13-38644: the guard's `from_default` at
+            // 108811 ms].)
+            m.wait = if fsm { 0 } else { 1 };
             self.idle = -1.0;
             self.requested = true;
             return (pos, fwd);
@@ -1587,7 +1606,7 @@ mod tests {
         let (mut pos, mut fwd) = (V2::new(10.0, 10.0), V2::new(1.0, 0.0));
         let h = m.walk(&nav, pos, fwd, V2::new(20.0, 10.0), -1.0, true, None);
         for _ in 0..200 {
-            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0), false, |_| false);
+            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0), None, |_| false);
         }
         assert_ne!(m.status(h) & bits::DONE, 0);
         assert!(dist(pos, V2::new(20.0, 10.0)) < 0.01, "{pos:?}");
@@ -1632,7 +1651,7 @@ mod tests {
         assert!(m.cur.as_ref().unwrap().look.is_some(), "a new path has its tables");
         m.cur.as_mut().unwrap().look = None;
         for _ in 0..200 {
-            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0), false, |_| false);
+            (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0), None, |_| false);
         }
         assert_ne!(m.status(h) & bits::DONE, 0);
         assert!(dist(pos, V2::new(20.0, 10.0)) < 0.01, "{pos:?}");

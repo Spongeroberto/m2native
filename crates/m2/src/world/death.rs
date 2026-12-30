@@ -15,9 +15,11 @@
 //! at 475,576 → deadline 477,076, phase 6 armed at the quant past it
 //! (479,620 = 477,120 + 2,500).]
 //!
-//! [I] the death clip ends (phase 0 → 2) after the def's
-//! [`super::defs::UnitDeath::clip_ms`] instead of on the FSM's notify; the
-//! opacity floats (+0x48, +0x4c) and the tombstone entity are not kept.
+//! Phase 0 ends on FINAL_DEATH, which the port sends where its death
+//! animation starts `pose_from_death` ([`World::final_death`]); [I] a unit
+//! without a death animation waits the def's
+//! [`super::defs::UnitDeath::clip_ms`]. The opacity floats (+0x48, +0x4c)
+//! and the tombstone entity are not kept.
 
 use serde::{Deserialize, Serialize};
 
@@ -48,10 +50,25 @@ impl World {
         Some(if e.alive { 1 } else { 7 })
     }
 
-    /// The unit died: phase 0 (0x553090 → notify 0x36).
+    /// The unit died: phase 0 (0x553090 → notify 0x36). A unit with a
+    /// death animation waits for its FINAL_DEATH ([`World::final_death`]);
+    /// one without waits the def's clip time [I].
     pub(super) fn death_start(&mut self, id: Id, now: i64) {
         let Some(e) = self.ents.get(&id).filter(|e| e.is_unit()) else { return };
-        self.deaths.insert(id, Death { phase: 0, until: now + e.def.death.clip_ms });
+        let animated = e.def.pose.as_ref().is_some_and(|m| m.death.is_some());
+        self.deaths.insert(id, Death { phase: 0, until: if animated { i64::MAX } else { now + e.def.death.clip_ms } });
+    }
+
+    /// The FSM's FINAL_DEATH notify (0x37, handler 0x553950: a FINAL_DEATH
+    /// request in game mode sets phase 2) [O]: sent as the `death` state
+    /// starts `pose_from_death`, once the death clip has passed its last
+    /// frame ([`super::pose::animate_death`]). [R av2d-28544: phase 0 → 2
+    /// after 3,143 ms for hero_warriors, 3,833 ms for an undead_skeleton.]
+    pub(super) fn final_death(&mut self, id: Id, now: i64) {
+        let Some(t) = self.ents.get(&id).map(|e| e.def.death.timer(2)) else { return };
+        if let Some(d) = self.deaths.get_mut(&id).filter(|d| d.phase == 0) {
+            *d = Death { phase: 2, until: now + t };
+        }
     }
 
     /// The phases of dead units that have none (a save below

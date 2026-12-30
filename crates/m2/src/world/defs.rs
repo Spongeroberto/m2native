@@ -1138,9 +1138,10 @@ pub struct UnitDeath {
     pub has: bool,
     /// `grave_name` is not empty (+0x50): phase 2 ends in a tombstone.
     pub grave: bool,
-    /// Phase 0 (the death clip) until the FSM's FINAL_DEATH notify (0x37
-    /// in 0x553950): the `death` / `death_anim` clip's duration plus 0.2 s
-    /// (the pose blend), 2.8 s without one [R single_03, r60-40840].
+    /// Phase 0's length for a unit without a death animation (one with
+    /// waits for FINAL_DEATH, `World::final_death`) and for a save below
+    /// STATE_VERSION 48: the `death` / `death_anim` clip's duration plus
+    /// 0.2 s (the pose blend), 2.8 s without one [I].
     pub clip_ms: i64,
     /// Each phase's timer, `round(seconds * 1000)`.
     pub phase_ms: [i64; 8],

@@ -201,6 +201,23 @@ fn sdl_f(n: &m2_sdl::Node, k: &str) -> Option<f32> {
     n.child(k).and_then(|c| c.value(0)).and_then(Value::as_f64).map(|v| v as f32)
 }
 
+/// The `{pose}` state on the FSM's one-way chain into `death_anim` (each
+/// state of it with that single transition): the guards' `to_death`
+/// (after `to_death_temp_1`), the heroes' `to_death1` (after `to_death`:
+/// hero_warrior's `pose_to_death_2`, 0.075 s), none for the skeletons
+/// (`blank01`, `to_death`) [data, every unit FSM].
+fn to_death_state(g: &m2_game::anim_fsm::Fsm) -> Option<String> {
+    let mut cur = g.states.iter().position(|s| s.name.eq_ignore_ascii_case("death_anim"))?;
+    for _ in 0..8 {
+        let p = g.states.iter().position(|s| s.next.len() == 1 && s.next[0] as usize == cur)?;
+        if g.states[p].work.pose {
+            return Some(g.states[p].name.clone());
+        }
+        cur = p;
+    }
+    None
+}
+
 impl PoseModel {
     pub fn load(vfs: &Vfs, def: &EntityDef, dir: &str, doc: &m2_sdl::Document, scale: f32) -> Option<PoseModel> {
         let sk = Skeleton::parse(doc);
@@ -252,11 +269,12 @@ impl PoseModel {
         let walk = first("move_default").and_then(|(n, sp)| Some((index(&n)?, sp)));
         let to_walk = blend("pose_to_move_default");
         let to_idle = blend("pose_to_idle_default");
+        let graph = m2_game::anim_fsm::Fsm::load(def).map(Rc::new);
         let death = first("death_anim").and_then(|(n, sp)| {
             let clip = index(&n)?;
-            Some(DeathModel { to_death: blend("to_death"), clip, rate: clips[clip].fps * sp, from_death: blend("death") })
+            let to_death = graph.as_deref().and_then(to_death_state).and_then(|s| blend(&s));
+            Some(DeathModel { to_death, clip, rate: clips[clip].fps * sp, from_death: blend("death") })
         });
-        let graph = m2_game::anim_fsm::Fsm::load(def).map(Rc::new);
         let (mut families, mut pose_states) = (Vec::new(), Vec::new());
         if let Some(g) = graph.as_deref() {
             let state_blend = |s: u16| {
@@ -755,6 +773,18 @@ pub fn idle_path(m: &PoseModel, st: &mut PoseState, run: &mut AnimRun) -> bool {
     let dur = m.pose_states.get(pre[0] as usize).copied().flatten().map_or(0.0, |to| m.blend_dur(&from, to));
     run.transit = Some(Transit { path: pre, t: 0.0, dur, idle: true, wait: true });
     true
+}
+
+/// FootAnimFoot's `can_move` (+4, set at the end of its quant 0x420540
+/// from 0x420180): the AnimationsFSM's current state carries the `move`
+/// tag and is enabled (0x531020: state +0x3c, its tags, bit +8 & 1) [O].
+/// Only the move states carry it (`move_default`, `move_fight`), so the
+/// legs wait while a path's `{pose}` states play, the family is one its
+/// subset disabled, or the family's walk blend runs; the FSM's quant comes
+/// before the mover's [R fight13-38644: the guard 0x460452b8's walk armed
+/// at 108747 ms first steps at 108933, the quant `ag_walk` starts].
+pub fn can_move(run: &AnimRun, st: &PoseState) -> bool {
+    run.transit.is_none() && run.fam == run.subset && run.blow.is_none() && matches!(st.moving, Some(Moving::Walk { .. }))
 }
 
 /// Before `animate`, the AnimationsFSM's way out of a family its subset
