@@ -18,7 +18,8 @@
 //       (list 0x101b0988, 32 bytes: point xyz, plane normal xyz, depth)
 //   {ev:"cq", t, n, dt}                 contact quant 0x10071210 (n = list
 //       size on entry, list at this+0x14, 0x1a4 bytes a contact)
-//   {ev:"solve", t, n, a:[relax, dt, slop, k]}  0x10078fd0
+//   {ev:"solve"|"solved", ...}  0x10078fd0 in and out, {ev:"oc"|"ct"}
+//       OnContact and the eContact constructor (see the hooks below)
 //   {ev:"rest", t, ext, rng}            piece extender 0x540f60 whose
 //       +0x8c (at rest) turned on in the call (the synced draw 0x541356)
 'use strict';
@@ -77,8 +78,40 @@ Interceptor.attach(s(0x10071210), {
     log({ ev: 'cq', t: now(), n, dt: a[0].toUInt32() });
   },
 });
+// The solver 0x10078fd0 (cdecl: contacts, n, mode, relax, dt, slop, k):
+// on entry every contact's words +0xc0..+0xe8 (bodies, friction,
+// restitution, point, depth, normal) and every body's state (+0x08
+// gravity, +0x20 position, +0x30 quaternion, +0x40 velocity, +0x50 spin,
+// +0x80 mass, +0xc4 inverse world inertia rows); on exit each contact's
+// whole record (0x69 words) and the bodies' velocity and spin.
+const bodyState = (b) => ({ g: us(b.add(0x8), 3), p: us(b.add(0x20), 3), q: us(b.add(0x30), 4), v: us(b.add(0x40), 3), w: us(b.add(0x50), 3), m: u(b.add(0x80)), ii: us(b.add(0xc4), 12), fl: [u(b.add(0x1ac)), b.add(0x1b0).readU8()] });
 Interceptor.attach(s(0x10078fd0), {
-  onEnter(a) { log({ ev: 'solve', t: now(), n: (a[1].toInt32() - a[0].toInt32()) / 0x1a4, a: [a[3].toUInt32(), a[4].toUInt32(), a[5].toUInt32(), a[6].toUInt32()] }); },
+  onEnter(a) {
+    const c0 = a[0], n = a[1].toInt32();
+    const cs = [], bs = {};
+    for (let i = 0; i < Math.min(n, 64); i++) {
+      const c = c0.add(0x1a4 * i);
+      cs.push(us(c.add(0xc0), 11));
+      for (const o of [0xc0, 0xc4]) { const b = c.add(o).readPointer(); if (!b.isNull() && !bs[b]) bs[b] = bodyState(b); }
+    }
+    this.c0 = c0; this.n = n; this.bs = Object.keys(bs);
+    log({ ev: 'solve', t: now(), n, mode: a[2].toInt32(), a: [a[3].toUInt32(), a[4].toUInt32(), a[5].toUInt32(), a[6].toUInt32()], cs, bs });
+  },
+  onLeave() {
+    const cs = [], bs = {};
+    for (let i = 0; i < Math.min(this.n, 64); i++) cs.push(us(this.c0.add(0x1a4 * i), 0x69));
+    for (const k of this.bs) { const b = ptr(k); bs[k] = { v: us(b.add(0x40), 3), w: us(b.add(0x50), 3) }; }
+    log({ ev: 'solved', t: now(), cs, bs });
+  },
+});
+// eSimulatorRigidBody::OnContact 0x100758f0 (thiscall: point, normal,
+// depth, land material, volume material) and the eContact it makes
+// (ctor 0x10070a80: bodies, point, normal, depth, friction, restitution).
+Interceptor.attach(s(0x100758f0), {
+  onEnter(a) { log({ ev: 'oc', t: now(), sim: this.context.ecx.toString(), p: us(a[0], 3), n: us(a[1], 3), d: a[2].toUInt32(), ml: a[3].toString(), mv: a[4].toString() }); },
+});
+Interceptor.attach(s(0x10070a80), {
+  onEnter(a) { log({ ev: 'ct', t: now(), b0: a[0].toString(), b1: a[1].toString(), d: a[4].toUInt32(), mu: a[5].toUInt32(), e: a[6].toUInt32() }); },
 });
 Interceptor.attach(ptr(0x540f60), {
   onEnter() { this.x = this.context.ecx; this.r0 = this.x.add(0x8c).readU8(); },

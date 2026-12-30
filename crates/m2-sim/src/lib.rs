@@ -14,6 +14,7 @@ pub mod fsm;
 pub mod pather;
 pub mod pnet;
 pub mod pquery;
+pub mod contact;
 pub mod rigid;
 pub mod storage;
 pub mod terrain;
