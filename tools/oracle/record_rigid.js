@@ -13,6 +13,8 @@
 //       sl = +0x1c0 sleep timer, st = +0x1f4 stable after
 //   {ev:"sb", t, sim, pts, rng0, rng1}  SimulateBody 0x10075eb0: contact
 //       points of the ground volumes after (vector 0x101b0998, 16 bytes)
+//       p = the first 16 points (x y z), c = the first 16 ground contacts
+//       (list 0x101b0988, 32 bytes: point xyz, plane normal xyz, depth)
 //   {ev:"cq", t, n, dt}                 contact quant 0x10071210 (n = list
 //       size on entry, list at this+0x14, 0x1a4 bytes a contact)
 //   {ev:"solve", t, n, a:[relax, dt, slop, k]}  0x10078fd0
@@ -55,9 +57,16 @@ Interceptor.attach(s(0x10073430), {
 Interceptor.attach(s(0x10075eb0), {
   onEnter() { this.sim = this.context.ecx; this.r0 = rng(); },
   onLeave() {
-    let pts = -1;
-    try { const b = s(0x101b0998).readPointer(), e = s(0x101b099c).readPointer(); pts = b.isNull() ? 0 : e.sub(b).toUInt32() / 16; } catch (x) { /* none */ }
-    log({ ev: 'sb', t: now(), sim: this.sim.toString(), pts, rng0: this.r0, rng1: rng() });
+    let pts = -1, p = [], c = [];
+    try {
+      const b = s(0x101b0998).readPointer(), e = s(0x101b099c).readPointer();
+      pts = b.isNull() ? 0 : e.sub(b).toUInt32() / 16;
+      for (let i = 0; i < Math.min(pts, 16); i++) p.push(us(b.add(16 * i), 3));
+      const cb = s(0x101b0988).readPointer(), ce = s(0x101b098c).readPointer();
+      const n = cb.isNull() ? 0 : ce.sub(cb).toUInt32() / 32;
+      for (let i = 0; i < Math.min(n, 16); i++) c.push(us(cb.add(32 * i + 4), 7));
+    } catch (x) { /* none */ }
+    log({ ev: 'sb', t: now(), sim: this.sim.toString(), pts, p, c, rng0: this.r0, rng1: rng() });
   },
 });
 Interceptor.attach(s(0x10071210), {
